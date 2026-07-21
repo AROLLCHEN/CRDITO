@@ -1,0 +1,704 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Lcsc2Ad.Core.Models;
+using OriginalCircuit.Altium.Models.Pcb;
+using OriginalCircuit.Altium.Models.Sch;
+using OriginalCircuit.Altium.Serialization.Readers;
+using OriginalCircuit.Altium.Serialization.Writers;
+using OriginalCircuit.Eda.Primitives;
+using AltiumPadShape = OriginalCircuit.Altium.Models.Pcb.PadShape;
+using AltiumPinElectricalType = OriginalCircuit.Altium.Models.Sch.PinElectricalType;
+using AltiumPinOrientation = OriginalCircuit.Eda.Enums.PinOrientation;
+using CorePinElectricalType = Lcsc2Ad.Core.Models.PinElectricalType;
+using CorePinOrientation = Lcsc2Ad.Core.Models.PinOrientation;
+
+namespace Lcsc2Ad.Providers.Models;
+
+public sealed record AltiumLibraryExportResult(
+    string SchematicLibraryPath,
+    string PcbLibraryPath,
+    string ValidationReportPath,
+    int PinCount,
+    int PadCount);
+
+public static class AltiumLibraryExporter
+{
+    private const double CoordinateToleranceMm = 0.001;
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    public static AltiumLibraryExportResult Export(ComponentRecord component, string destinationDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
+        ValidateSource(component);
+
+        var destination = Path.GetFullPath(destinationDirectory);
+        Directory.CreateDirectory(destination);
+        var stem = SanitizeFileName(component.SourcePartId);
+        var temporaryDirectory = Path.Combine(destination, $".lcsc2ad-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(temporaryDirectory);
+
+        var temporarySchLib = Path.Combine(temporaryDirectory, $"{stem}.SchLib");
+        var temporaryPcbLib = Path.Combine(temporaryDirectory, $"{stem}.PcbLib");
+        var temporaryReport = Path.Combine(temporaryDirectory, $"{stem}.validation.json");
+        var targetSchLib = Path.Combine(destination, $"{stem}.SchLib");
+        var targetPcbLib = Path.Combine(destination, $"{stem}.PcbLib");
+        var targetReport = Path.Combine(destination, $"{stem}.validation.json");
+
+        try
+        {
+            WriteSchematicLibrary(component, temporarySchLib);
+            WritePcbLibrary(component, temporaryPcbLib);
+            var validation = ValidateWrittenLibraries(component, temporarySchLib, temporaryPcbLib);
+            File.WriteAllText(temporaryReport, JsonSerializer.Serialize(validation, JsonOptions));
+
+            File.Move(temporarySchLib, targetSchLib, true);
+            File.Move(temporaryPcbLib, targetPcbLib, true);
+            File.Move(temporaryReport, targetReport, true);
+
+            return new AltiumLibraryExportResult(
+                targetSchLib,
+                targetPcbLib,
+                targetReport,
+                component.Symbol!.Pins.Count,
+                component.Footprint!.Pads.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(temporaryDirectory))
+            {
+                Directory.Delete(temporaryDirectory, true);
+            }
+        }
+    }
+
+    private static void ValidateSource(ComponentRecord component)
+    {
+        var symbol = component.Symbol ?? throw new InvalidDataException("器件没有原理图模型，不能导出 SchLib。");
+        var footprint = component.Footprint ?? throw new InvalidDataException("器件没有封装模型，不能导出 PcbLib。");
+        if (symbol.UnitCount <= 0)
+        {
+            throw new InvalidDataException("原理图单元数量必须大于 0。");
+        }
+
+        if (symbol.Pins.Count == 0)
+        {
+            throw new InvalidDataException("原理图没有引脚信息，已拒绝导出。");
+        }
+
+        if (footprint.Pads.Count == 0)
+        {
+            throw new InvalidDataException("封装没有焊盘信息，已拒绝导出。");
+        }
+
+        if (symbol.BoundingBox.Width <= 0 || symbol.BoundingBox.Height <= 0)
+        {
+            throw new InvalidDataException("原理图边界无效，宽度和高度必须大于 0。");
+        }
+
+        if (footprint.BoundingBox.Width <= 0 || footprint.BoundingBox.Height <= 0)
+        {
+            throw new InvalidDataException("封装边界无效，宽度和高度必须大于 0。");
+        }
+
+        var pinNumbers = ValidateUniqueNumbers(symbol.Pins.Select(pin => pin.Number), "原理图引脚");
+        var electricalPads = footprint.Pads.Where(pad => !pad.IsMechanical).ToArray();
+        var padNumbers = ValidateUniqueNumbers(electricalPads.Select(pad => pad.Number), "封装电气焊盘");
+        var missingPads = pinNumbers.Except(padNumbers, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var missingPins = padNumbers.Except(pinNumbers, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (missingPads.Length > 0 || missingPins.Length > 0)
+        {
+            throw new InvalidDataException(
+                $"原理图与封装编号不一致。缺少焊盘: {JoinOrNone(missingPads)}；缺少引脚: {JoinOrNone(missingPins)}。");
+        }
+
+        foreach (var pin in symbol.Pins)
+        {
+            if (pin.LengthUm <= 0)
+            {
+                throw new InvalidDataException($"原理图引脚 {pin.Number} 的长度必须大于 0。");
+            }
+
+            if (pin.UnitIndex < 1 || pin.UnitIndex > symbol.UnitCount)
+            {
+                throw new InvalidDataException($"原理图引脚 {pin.Number} 的单元编号 {pin.UnitIndex} 超出 1..{symbol.UnitCount}。");
+            }
+        }
+
+        foreach (var line in symbol.Lines)
+        {
+            ValidateGraphicLine(line, symbol.UnitCount, "原理图线段");
+        }
+
+        foreach (var rectangle in symbol.Rectangles)
+        {
+            if (rectangle.WidthUm <= 0 || rectangle.TopLeft == rectangle.BottomRight)
+            {
+                throw new InvalidDataException("原理图矩形的线宽和几何尺寸必须有效。");
+            }
+
+            if (rectangle.UnitIndex < 1 || rectangle.UnitIndex > symbol.UnitCount)
+            {
+                throw new InvalidDataException($"原理图矩形单元编号 {rectangle.UnitIndex} 超出 1..{symbol.UnitCount}。");
+            }
+        }
+
+        foreach (var pad in footprint.Pads)
+        {
+            if (pad.Size.Width <= 0 || pad.Size.Height <= 0)
+            {
+                throw new InvalidDataException($"封装焊盘 {DisplayNumber(pad.Number)} 的尺寸必须大于 0。");
+            }
+
+            if (pad.Kind != PadKind.SurfaceMount && pad.HoleSize is not { Width: > 0, Height: > 0 })
+            {
+                throw new InvalidDataException($"通孔焊盘 {DisplayNumber(pad.Number)} 缺少有效孔径。");
+            }
+
+            if (pad.Kind == PadKind.SurfaceMount && pad.HoleSize is not null)
+            {
+                throw new InvalidDataException($"表贴焊盘 {DisplayNumber(pad.Number)} 不应包含钻孔。");
+            }
+
+            if (pad.IsMechanical != (pad.Kind == PadKind.NonPlatedThroughHole))
+            {
+                throw new InvalidDataException($"焊盘 {DisplayNumber(pad.Number)} 的机械孔标记与焊盘类型不一致。");
+            }
+
+            if (pad.IsMechanical && !string.IsNullOrWhiteSpace(pad.Number))
+            {
+                throw new InvalidDataException("机械孔不应带电气焊盘编号。");
+            }
+
+            if (pad.HoleSize is { } hole && (hole.Width > pad.Size.Width || hole.Height > pad.Size.Height))
+            {
+                throw new InvalidDataException($"焊盘 {DisplayNumber(pad.Number)} 的钻孔大于焊盘外形。");
+            }
+        }
+
+        foreach (var line in footprint.SilkScreen)
+        {
+            ValidateGraphicLine(line, 1, "封装丝印线段");
+        }
+    }
+
+    private static void ValidateGraphicLine(GraphicLine line, int unitCount, string kind)
+    {
+        if (line.WidthUm <= 0 || line.Start == line.End)
+        {
+            throw new InvalidDataException($"{kind}的线宽和几何长度必须大于 0。");
+        }
+
+        if (line.UnitIndex < 1 || line.UnitIndex > unitCount)
+        {
+            throw new InvalidDataException($"{kind}单元编号 {line.UnitIndex} 超出 1..{unitCount}。");
+        }
+    }
+
+    private static HashSet<string> ValidateUniqueNumbers(IEnumerable<string> numbers, string kind)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var number in numbers)
+        {
+            if (string.IsNullOrWhiteSpace(number))
+            {
+                throw new InvalidDataException($"{kind}存在空编号，已拒绝导出。");
+            }
+
+            if (!result.Add(number.Trim()))
+            {
+                throw new InvalidDataException($"{kind}编号 {number.Trim()} 重复，已拒绝导出。");
+            }
+        }
+
+        return result;
+    }
+
+    private static void WriteSchematicLibrary(ComponentRecord source, string path)
+    {
+        var symbol = source.Symbol!;
+        var component = new SchComponent
+        {
+            Name = source.ManufacturerPartNumber,
+            LibReference = source.ManufacturerPartNumber,
+            Description = source.Description ?? source.Name,
+            ShowHiddenPins = true,
+            PartCount = symbol.UnitCount,
+            AllPinCount = symbol.Pins.Count
+        };
+
+        foreach (var pin in symbol.Pins)
+        {
+            var root = PinInnerPoint(pin);
+            var altiumPin = new SchPin
+            {
+                Designator = pin.Number.Trim(),
+                Name = pin.Name ?? string.Empty,
+                Description = pin.Name ?? string.Empty,
+                // Altium stores the body root. The neutral model stores the
+                // external electrical tip and an inward-facing orientation.
+                Location = ToCoordPoint(root),
+                Length = ToCoord(pin.LengthUm),
+                Orientation = ToAltiumOrientation(Opposite(pin.Orientation)),
+                ElectricalType = ToAltiumElectricalType(pin.ElectricalType),
+                ShowName = true,
+                ShowDesignator = true,
+                IsHidden = !pin.IsVisible,
+                OwnerPartId = pin.UnitIndex,
+                OwnerPartDisplayMode = 0
+            };
+            component.AddPin(altiumPin);
+        }
+
+        foreach (var line in symbol.Lines)
+        {
+            component.AddLine(new SchLine
+            {
+                Start = ToCoordPoint(line.Start),
+                End = ToCoordPoint(line.End),
+                Width = ToCoord(Math.Max(1, line.WidthUm)),
+                OwnerPartId = line.UnitIndex,
+                OwnerPartDisplayMode = 0
+            });
+        }
+
+        foreach (var rectangle in symbol.Rectangles)
+        {
+            component.AddRectangle(new SchRectangle
+            {
+                Corner1 = ToCoordPoint(rectangle.TopLeft),
+                Corner2 = ToCoordPoint(rectangle.BottomRight),
+                LineWidth = ToCoord(Math.Max(1, rectangle.WidthUm)),
+                OwnerPartId = rectangle.UnitIndex,
+                OwnerPartDisplayMode = 0
+            });
+        }
+
+        var library = new SchLibrary();
+        library.Add(component);
+        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        new SchLibWriter().Write(library, output);
+    }
+
+    private static void WritePcbLibrary(ComponentRecord source, string path)
+    {
+        var footprint = source.Footprint!;
+        var component = new PcbComponent
+        {
+            Name = source.PackageName ?? source.SourcePartId,
+            Pattern = source.PackageName ?? source.SourcePartId,
+            Description = source.Description ?? source.Name
+        };
+
+        foreach (var sourcePad in footprint.Pads)
+        {
+            var projected = AltiumPadProjection.From(footprint, sourcePad);
+            var size = ToCoordPoint(projected.Size);
+            var shape = ToAltiumPadShape(projected.Shape);
+            var pad = new PcbPad
+            {
+                Designator = projected.Designator,
+                Location = ToCoordPoint(projected.ExportLocation),
+                SizeTop = size,
+                SizeMiddle = size,
+                SizeBottom = size,
+                ShapeTop = shape,
+                ShapeMiddle = shape,
+                ShapeBottom = shape,
+                Rotation = projected.RotationDegrees,
+                IsPlated = projected.IsPlated,
+                IsSurfaceMount = projected.IsSurfaceMount,
+                Layer = projected.LayerId
+            };
+
+            if (projected.CornerRadiusPercentage > 0)
+            {
+                pad.CornerRadiusPercentage = projected.CornerRadiusPercentage;
+                pad.HasSizeShapeBlock = true;
+                pad.HasRoundedRectByte = 1;
+                Array.Fill(pad.PerLayerShapes, (byte)AltiumPadShape.RoundedRectangle);
+                Array.Fill(pad.PerLayerCornerRadii, projected.CornerRadiusPercentage);
+            }
+
+            if (projected.Hole is { } hole)
+            {
+                pad.HoleSize = ToCoord(hole.DiameterUm);
+                pad.HoleSlotLength = ToCoord(hole.SlotLengthUm).ToRaw();
+                pad.HoleRotation = hole.RotationDegrees;
+                if (hole.Shape == AltiumPadHolePrimitiveShape.Slot)
+                {
+                    pad.HoleType = PadHoleType.Slot;
+                    pad.HasSizeShapeBlock = true;
+                }
+                else
+                {
+                    pad.HoleType = PadHoleType.Round;
+                }
+            }
+
+            component.AddPad(pad);
+        }
+
+        foreach (var sourceLine in footprint.SilkScreen)
+        {
+            component.AddTrack(new PcbTrack
+            {
+                Layer = 33,
+                Start = ToCoordPoint(Subtract(sourceLine.Start, footprint.Origin)),
+                End = ToCoordPoint(Subtract(sourceLine.End, footprint.Origin)),
+                Width = ToCoord(Math.Max(1, sourceLine.WidthUm))
+            });
+        }
+
+        var library = new PcbLibrary();
+        library.Add(component);
+        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        new PcbLibWriter().Write(library, output);
+    }
+
+    internal static object ValidateWrittenLibraries(
+        ComponentRecord source,
+        string schLibPath,
+        string pcbLibPath,
+        string? expectedComponentName = null,
+        string? expectedFootprintName = null)
+    {
+        using var schInput = File.OpenRead(schLibPath);
+        var schLibrary = new SchLibReader().Read(schInput);
+        if (schLibrary.Diagnostics.Count > 0)
+        {
+            throw new InvalidDataException($"SchLib 回读产生 {schLibrary.Diagnostics.Count} 条诊断，已拒绝发布。");
+        }
+
+        var schComponents = schLibrary.Components.Cast<SchComponent>().ToArray();
+        if (schComponents.Length != 1)
+        {
+            throw new InvalidDataException($"SchLib 回读得到 {schComponents.Length} 个器件，预期 1 个。");
+        }
+
+        RequireEqual(expectedComponentName ?? source.ManufacturerPartNumber, schComponents[0].Name, "SchLib 器件名称");
+        RequireEqual(source.Symbol!.UnitCount, schComponents[0].PartCount, "SchLib 单元数量");
+        var readPins = schComponents[0].Pins.Cast<SchPin>().ToArray();
+        ValidatePins(source.Symbol.Pins, readPins);
+        ValidateSchematicGraphics(source.Symbol, schComponents[0]);
+
+        using var pcbInput = File.OpenRead(pcbLibPath);
+        var pcbLibrary = new PcbLibReader().Read(pcbInput);
+        if (pcbLibrary.Diagnostics.Count > 0)
+        {
+            throw new InvalidDataException($"PcbLib 回读产生 {pcbLibrary.Diagnostics.Count} 条诊断，已拒绝发布。");
+        }
+
+        var pcbComponents = pcbLibrary.Components.Cast<PcbComponent>().ToArray();
+        if (pcbComponents.Length != 1)
+        {
+            throw new InvalidDataException($"PcbLib 回读得到 {pcbComponents.Length} 个封装，预期 1 个。");
+        }
+
+        RequireEqual(expectedFootprintName ?? source.PackageName ?? source.SourcePartId, pcbComponents[0].Name, "PcbLib 封装名称");
+        var readPads = pcbComponents[0].Pads.Cast<PcbPad>().ToArray();
+        ValidatePads(source.Footprint!, readPads);
+        ValidateSilkScreen(source.Footprint!, pcbComponents[0].Tracks.Cast<PcbTrack>().ToArray());
+        var pinNumbers = source.Symbol.Pins.Select(pin => pin.Number.Trim()).Order(StringComparer.Ordinal).ToArray();
+        return new
+        {
+            format = "LCSC2AD strict Altium library validation v1",
+            component = source.SourcePartId,
+            passed = true,
+            schematic = new
+            {
+                file = Path.GetFileName(schLibPath),
+                sha256 = HashFile(schLibPath),
+                componentCount = 1,
+                unitCount = schComponents[0].PartCount,
+                pinCount = readPins.Length,
+                lineCount = schComponents[0].Lines.Count,
+                rectangleCount = schComponents[0].Rectangles.Count,
+                pins = source.Symbol.Pins.OrderBy(pin => pin.Number, StringComparer.Ordinal).Select(pin => new
+                {
+                    number = pin.Number,
+                    name = pin.Name,
+                    electricalType = pin.ElectricalType.ToString(),
+                    orientation = pin.Orientation.ToString(),
+                    unit = pin.UnitIndex,
+                    visible = pin.IsVisible
+                }),
+                pinNumbers
+            },
+            footprint = new
+            {
+                file = Path.GetFileName(pcbLibPath),
+                sha256 = HashFile(pcbLibPath),
+                componentCount = 1,
+                padCount = readPads.Length,
+                electricalPadCount = source.Footprint!.Pads.Count(pad => !pad.IsMechanical),
+                mechanicalHoleCount = source.Footprint.Pads.Count(pad => pad.IsMechanical),
+                silkLineCount = pcbComponents[0].Tracks.Count,
+                pinPadMappingExact = true,
+                pads = source.Footprint.Pads.Select(pad =>
+                {
+                    var projection = AltiumPadProjection.From(source.Footprint, pad);
+                    return new
+                    {
+                        designator = projection.Designator,
+                        sourceCenterUm = new { x = projection.SourceCenter.X, y = projection.SourceCenter.Y },
+                        exportLocationUm = new { x = projection.ExportLocation.X, y = projection.ExportLocation.Y },
+                        sizeUm = new { width = projection.Size.Width, height = projection.Size.Height },
+                        shape = projection.Shape.ToString(),
+                        rotationDegrees = projection.RotationDegrees,
+                        cornerRadiusPercentage = projection.CornerRadiusPercentage,
+                        layerId = projection.LayerId,
+                        isSurfaceMount = projection.IsSurfaceMount,
+                        isPlated = projection.IsPlated,
+                        isMechanical = projection.IsMechanical,
+                        hole = projection.Hole is null
+                            ? null
+                            : new
+                            {
+                                shape = projection.Hole.Shape.ToString(),
+                                diameterUm = projection.Hole.DiameterUm,
+                                slotLengthUm = projection.Hole.SlotLengthUm,
+                                rotationDegrees = projection.Hole.RotationDegrees
+                            }
+                    };
+                })
+            }
+        };
+    }
+
+    private static void ValidatePins(IReadOnlyList<SymbolPin> expected, IReadOnlyList<SchPin> actual)
+    {
+        if (actual.Count != expected.Count)
+        {
+            throw new InvalidDataException($"SchLib 引脚数量回读不一致：写入 {expected.Count}，回读 {actual.Count}。");
+        }
+
+        var actualByNumber = actual.ToDictionary(pin => pin.Designator ?? string.Empty, StringComparer.Ordinal);
+        foreach (var pin in expected)
+        {
+            if (!actualByNumber.TryGetValue(pin.Number.Trim(), out var read))
+            {
+                throw new InvalidDataException($"SchLib 回读缺少引脚 {pin.Number}。");
+            }
+
+            RequireEqual(pin.Name ?? string.Empty, read.Name ?? string.Empty, $"引脚 {pin.Number} 名称");
+            var root = PinInnerPoint(pin);
+            RequireCoordinate(root.X, read.Location.X.ToMm(), $"引脚 {pin.Number} X");
+            RequireCoordinate(root.Y, read.Location.Y.ToMm(), $"引脚 {pin.Number} Y");
+            RequireCoordinate(pin.LengthUm, read.Length.ToMm(), $"引脚 {pin.Number} 长度");
+            RequireEqual(ToAltiumOrientation(Opposite(pin.Orientation)), read.Orientation, $"引脚 {pin.Number} 方向");
+            RequireEqual(ToAltiumElectricalType(pin.ElectricalType), read.ElectricalType, $"引脚 {pin.Number} 电气类型");
+            RequireEqual(pin.IsVisible, !read.IsHidden, $"引脚 {pin.Number} 可见性");
+            RequireEqual(pin.UnitIndex, read.OwnerPartId, $"引脚 {pin.Number} 单元编号");
+        }
+    }
+
+    private static void ValidateSchematicGraphics(SymbolModel expected, SchComponent actual)
+    {
+        var lines = actual.Lines.Cast<SchLine>().ToArray();
+        var rectangles = actual.Rectangles.Cast<SchRectangle>().ToArray();
+        RequireEqual(expected.Lines.Count, lines.Length, "SchLib 线段数量");
+        RequireEqual(expected.Rectangles.Count, rectangles.Length, "SchLib 矩形数量");
+
+        for (var index = 0; index < expected.Lines.Count; index++)
+        {
+            var source = expected.Lines[index];
+            var read = lines[index];
+            RequirePoint(source.Start, read.Start, $"原理图线段 {index + 1} 起点");
+            RequirePoint(source.End, read.End, $"原理图线段 {index + 1} 终点");
+            RequireSchematicLineWidth(source.WidthUm, read.Width.ToMm(), $"原理图线段 {index + 1} 线宽");
+            RequireEqual(source.UnitIndex, read.OwnerPartId, $"原理图线段 {index + 1} 单元编号");
+        }
+
+        for (var index = 0; index < expected.Rectangles.Count; index++)
+        {
+            var source = expected.Rectangles[index];
+            var read = rectangles[index];
+            RequirePoint(source.TopLeft, read.Corner1, $"原理图矩形 {index + 1} 第一角");
+            RequirePoint(source.BottomRight, read.Corner2, $"原理图矩形 {index + 1} 第二角");
+            RequireSchematicLineWidth(source.WidthUm, read.LineWidth.ToMm(), $"原理图矩形 {index + 1} 线宽");
+            RequireEqual(source.UnitIndex, read.OwnerPartId, $"原理图矩形 {index + 1} 单元编号");
+        }
+    }
+
+    internal static void ValidatePads(FootprintModel expected, IReadOnlyList<PcbPad> actual)
+    {
+        if (actual.Count != expected.Pads.Count)
+        {
+            throw new InvalidDataException($"PcbLib 焊盘数量回读不一致：写入 {expected.Pads.Count}，回读 {actual.Count}。");
+        }
+
+        var electricalActual = actual.Where(pad => !string.IsNullOrWhiteSpace(pad.Designator))
+            .ToDictionary(pad => pad.Designator!, StringComparer.Ordinal);
+        foreach (var pad in expected.Pads.Where(pad => !pad.IsMechanical))
+        {
+            if (!electricalActual.TryGetValue(pad.Number.Trim(), out var read))
+            {
+                throw new InvalidDataException($"PcbLib 回读缺少焊盘 {pad.Number}。");
+            }
+
+            ValidatePad(expected, pad, read);
+        }
+
+        var expectedMechanical = expected.Pads.Where(pad => pad.IsMechanical).ToArray();
+        var actualMechanical = actual.Where(pad => string.IsNullOrWhiteSpace(pad.Designator)).ToArray();
+        RequireEqual(expectedMechanical.Length, actualMechanical.Length, "PcbLib 机械孔数量");
+        for (var index = 0; index < expectedMechanical.Length; index++)
+        {
+            ValidatePad(expected, expectedMechanical[index], actualMechanical[index]);
+        }
+    }
+
+    private static void ValidatePad(FootprintModel footprint, PadModel expected, PcbPad actual)
+    {
+        var number = DisplayNumber(expected.Number);
+        var projected = AltiumPadProjection.From(footprint, expected);
+        RequireCoordinate(projected.ExportLocation.X, actual.Location.X.ToMm(), $"焊盘 {number} X");
+        RequireCoordinate(projected.ExportLocation.Y, actual.Location.Y.ToMm(), $"焊盘 {number} Y");
+        RequireCoordinate(projected.Size.Width, actual.SizeTop.X.ToMm(), $"焊盘 {number} 宽度");
+        RequireCoordinate(projected.Size.Height, actual.SizeTop.Y.ToMm(), $"焊盘 {number} 高度");
+        RequireEqual(ToAltiumPadShape(projected.Shape), actual.ShapeTop, $"焊盘 {number} 形状");
+        if (projected.Shape == AltiumPadPrimitiveShape.RoundedRectangle)
+        {
+            RequireEqual(projected.CornerRadiusPercentage, actual.CornerRadiusPercentage, $"焊盘 {number} 圆角比例");
+        }
+        if (Math.Abs(projected.RotationDegrees - NormalizeDegrees(actual.Rotation)) > 0.001)
+        {
+            throw new InvalidDataException($"焊盘 {number} 旋转角度回读不一致。");
+        }
+
+        RequireEqual(projected.LayerId, actual.Layer, $"焊盘 {number} 层");
+        RequireEqual(projected.IsPlated, actual.IsPlated, $"焊盘 {number} 电镀属性");
+        if (projected.Hole is { } hole)
+        {
+            RequireCoordinate(hole.DiameterUm, actual.HoleSize.ToMm(), $"焊盘 {number} 孔径");
+            if (hole.Shape == AltiumPadHolePrimitiveShape.Slot)
+            {
+                RequireEqual(PadHoleType.Slot, actual.HoleType, $"焊盘 {number} 槽孔形状");
+                RequireCoordinate(hole.SlotLengthUm, Coord.FromRaw(actual.HoleSlotLength).ToMm(), $"焊盘 {number} 槽孔长度");
+                RequireEqual(hole.RotationDegrees, actual.HoleRotation, $"焊盘 {number} 槽孔旋转");
+            }
+            else
+            {
+                RequireEqual(PadHoleType.Round, actual.HoleType, $"焊盘 {number} 圆孔形状");
+            }
+        }
+        else
+        {
+            RequireEqual(Coord.Zero, actual.HoleSize, $"焊盘 {number} 无孔");
+        }
+    }
+
+    private static void ValidateSilkScreen(FootprintModel expected, IReadOnlyList<PcbTrack> actual)
+    {
+        RequireEqual(expected.SilkScreen.Count, actual.Count, "PcbLib 丝印线段数量");
+        for (var index = 0; index < expected.SilkScreen.Count; index++)
+        {
+            var source = expected.SilkScreen[index];
+            var read = actual[index];
+            RequireEqual(33, read.Layer, $"丝印线段 {index + 1} 层");
+            RequirePoint(Subtract(source.Start, expected.Origin), read.Start, $"丝印线段 {index + 1} 起点");
+            RequirePoint(Subtract(source.End, expected.Origin), read.End, $"丝印线段 {index + 1} 终点");
+            RequireCoordinate(source.WidthUm, read.Width.ToMm(), $"丝印线段 {index + 1} 线宽");
+        }
+    }
+
+    private static void RequirePoint(PointUm expected, CoordPoint actual, string field)
+    {
+        RequireCoordinate(expected.X, actual.X.ToMm(), field + " X");
+        RequireCoordinate(expected.Y, actual.Y.ToMm(), field + " Y");
+    }
+
+    private static void RequireCoordinate(long expectedUm, double actualMm, string field)
+    {
+        var expectedMm = expectedUm / 1000d;
+        if (Math.Abs(expectedMm - actualMm) > CoordinateToleranceMm)
+        {
+            throw new InvalidDataException($"{field} 回读不一致：写入 {expectedMm:0.######} mm，回读 {actualMm:0.######} mm。");
+        }
+    }
+
+    private static void RequireSchematicLineWidth(long sourceUm, double actualMm, string field)
+    {
+        var sourceMils = sourceUm / 25.4;
+        var encodedMils = sourceMils >= 5 ? 6 : sourceMils >= 3 ? 4 : sourceMils >= 1.5 ? 2 : 1;
+        var expectedMm = encodedMils * 0.0254;
+        if (Math.Abs(expectedMm - actualMm) > CoordinateToleranceMm)
+        {
+            throw new InvalidDataException($"{field} 回读不一致：Altium 编码后应为 {expectedMm:0.######} mm，回读 {actualMm:0.######} mm。");
+        }
+    }
+
+    private static void RequireEqual<T>(T expected, T actual, string field) where T : notnull
+    {
+        if (!EqualityComparer<T>.Default.Equals(expected, actual))
+        {
+            throw new InvalidDataException($"{field} 回读不一致：写入 {expected}，回读 {actual}。");
+        }
+    }
+
+    private static Coord ToCoord(long micrometers) => Coord.FromMm(micrometers / 1000d);
+    private static CoordPoint ToCoordPoint(PointUm point) => new(Coord.FromMm(point.X / 1000d), Coord.FromMm(point.Y / 1000d));
+    private static CoordPoint ToCoordPoint(SizeUm size) => new(Coord.FromMm(size.Width / 1000d), Coord.FromMm(size.Height / 1000d));
+    private static PointUm Subtract(PointUm point, PointUm origin) => new(point.X - origin.X, point.Y - origin.Y);
+
+    private static PointUm PinInnerPoint(SymbolPin pin) => pin.Orientation switch
+    {
+        CorePinOrientation.Left => pin.ConnectionPoint with { X = pin.ConnectionPoint.X - pin.LengthUm },
+        CorePinOrientation.Right => pin.ConnectionPoint with { X = pin.ConnectionPoint.X + pin.LengthUm },
+        CorePinOrientation.Up => pin.ConnectionPoint with { Y = pin.ConnectionPoint.Y + pin.LengthUm },
+        CorePinOrientation.Down => pin.ConnectionPoint with { Y = pin.ConnectionPoint.Y - pin.LengthUm },
+        _ => pin.ConnectionPoint
+    };
+
+    private static CorePinOrientation Opposite(CorePinOrientation orientation) => orientation switch
+    {
+        CorePinOrientation.Left => CorePinOrientation.Right,
+        CorePinOrientation.Right => CorePinOrientation.Left,
+        CorePinOrientation.Up => CorePinOrientation.Down,
+        CorePinOrientation.Down => CorePinOrientation.Up,
+        _ => throw new ArgumentOutOfRangeException(nameof(orientation), orientation, null)
+    };
+
+    private static AltiumPinOrientation ToAltiumOrientation(CorePinOrientation orientation) => orientation switch
+    {
+        CorePinOrientation.Right => AltiumPinOrientation.Right,
+        CorePinOrientation.Left => AltiumPinOrientation.Left,
+        CorePinOrientation.Up => AltiumPinOrientation.Up,
+        CorePinOrientation.Down => AltiumPinOrientation.Down,
+        _ => throw new ArgumentOutOfRangeException(nameof(orientation), orientation, null)
+    };
+
+    private static AltiumPinElectricalType ToAltiumElectricalType(CorePinElectricalType type) => type switch
+    {
+        CorePinElectricalType.Input => AltiumPinElectricalType.Input,
+        CorePinElectricalType.Output => AltiumPinElectricalType.Output,
+        CorePinElectricalType.Bidirectional => AltiumPinElectricalType.InputOutput,
+        CorePinElectricalType.Power => AltiumPinElectricalType.Power,
+        _ => AltiumPinElectricalType.Passive
+    };
+
+    private static AltiumPadShape ToAltiumPadShape(AltiumPadPrimitiveShape shape) => shape switch
+    {
+        AltiumPadPrimitiveShape.Round => AltiumPadShape.Round,
+        AltiumPadPrimitiveShape.RoundedRectangle => AltiumPadShape.RoundedRectangle,
+        _ => AltiumPadShape.Rectangular
+    };
+
+    private static double NormalizeDegrees(double angle) => ((angle % 360) + 360) % 360;
+    private static string JoinOrNone(IReadOnlyCollection<string> values) => values.Count == 0 ? "无" : string.Join(", ", values);
+    private static string DisplayNumber(string number) => string.IsNullOrWhiteSpace(number) ? "<机械孔>" : number;
+
+    private static string HashFile(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+    }
+
+    private static string SanitizeFileName(string value)
+    {
+        var invalid = Path.GetInvalidFileNameChars().ToHashSet();
+        var sanitized = new string(value.Trim().Select(character => invalid.Contains(character) ? '_' : character).ToArray());
+        return string.IsNullOrWhiteSpace(sanitized) ? "component" : sanitized;
+    }
+}

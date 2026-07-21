@@ -1,0 +1,399 @@
+{
+  "source": "Mock",
+  "sourcePartId": "C-MOCK-DIP8-IC",
+  "manufacturerPartNumber": "LM358P",
+  "manufacturer": "LCSC2AD Test Fixtures",
+  "name": "DIP-8 双运放",
+  "description": "用于验证通孔、2.54 mm 网格和 1 脚标记的 Mock 数据。",
+  "category": "集成电路/运算放大器",
+  "packageName": "DIP-8",
+  "datasheetUrl": null,
+  "productUrl": null,
+  "stock": 9400,
+  "metadataUpdatedAt": "2026-01-01T00:00:00+00:00",
+  "supplyDataUpdatedAt": "2026-01-01T00:00:00+00:00",
+  "parameters": {
+    "通道数": "2",
+    "引脚数": "8",
+    "安装方式": "通孔",
+    "EnglishName": "DIP-8 IC",
+    "数据性质": "Mock，仅用于离线验证"
+  },
+  "priceTiers": [
+    {
+      "minimumQuantity": 1,
+      "unitPrice": 0.10,
+      "currency": "CNY"
+    },
+    {
+      "minimumQuantity": 100,
+      "unitPrice": 0.07,
+      "currency": "CNY"
+    }
+  ],
+  "symbol": {
+    "pins": [
+      {
+        "number": "1",
+        "name": "PIN_1",
+        "connectionPoint": {
+          "x": -6000,
+          "y": -1650
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "2",
+        "name": "PIN_2",
+        "connectionPoint": {
+          "x": -6000,
+          "y": -550
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "3",
+        "name": "PIN_3",
+        "connectionPoint": {
+          "x": -6000,
+          "y": 550
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "4",
+        "name": "PIN_4",
+        "connectionPoint": {
+          "x": -6000,
+          "y": 1650
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "5",
+        "name": "PIN_5",
+        "connectionPoint": {
+          "x": 6000,
+          "y": 1650
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "6",
+        "name": "PIN_6",
+        "connectionPoint": {
+          "x": 6000,
+          "y": 550
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "7",
+        "name": "PIN_7",
+        "connectionPoint": {
+          "x": 6000,
+          "y": -550
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "8",
+        "name": "PIN_8",
+        "connectionPoint": {
+          "x": 6000,
+          "y": -1650
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      }
+    ],
+    "lines": [],
+    "rectangles": [
+      {
+        "topLeft": {
+          "x": -3500,
+          "y": -4000
+        },
+        "bottomRight": {
+          "x": 3500,
+          "y": 4000
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      }
+    ],
+    "boundingBox": {
+      "minimumX": -6000,
+      "minimumY": -4000,
+      "maximumX": 6000,
+      "maximumY": 4000,
+      "width": 12000,
+      "height": 8000
+    },
+    "unitCount": 1
+  },
+  "footprint": {
+    "pads": [
+      {
+        "number": "1",
+        "center": {
+          "x": -3810,
+          "y": -3810
+        },
+        "size": {
+          "width": 1900,
+          "height": 1900
+        },
+        "kind": 1,
+        "shape": 1,
+        "rotationDegrees": 0,
+        "holeSize": {
+          "width": 900,
+          "height": 900
+        },
+        "isMechanical": false
+      },
+      {
+        "number": "8",
+        "center": {
+          "x": 3810,
+          "y": -3810
+        },
+        "size": {
+          "width": 1900,
+          "height": 1900
+        },
+        "kind": 1,
+        "shape": 3,
+        "rotationDegrees": 0,
+        "holeSize": {
+          "width": 900,
+          "height": 900
+        },
+        "isMechanical": false
+      },
+      {
+        "number": "2",
+        "center": {
+          "x": -3810,
+          "y": -1270
+        },
+        "size": {
+          "width": 1900,
+          "height": 1900
+        },
+        "kind": 1,
+        "shape": 3,
+        "rotationDegrees": 0,
+        "holeSize": {
+          "width": 900,
+          "height": 900
+        },
+        "isMechanical": false
+      },
+      {
+        "number": "7",
+        "center": {
+          "x": 3810,
+          "y": -1270
+        },
+        "size": {
+          "width": 1900,
+          "height": 1900
+        },
+        "kind": 1,
+        "shape": 3,
+        "rotationDegrees": 0,
+        "holeSize": {
+          "width": 900,
+          "height": 900
+        },
+        "isMechanical": false
+      },
+      {
+        "number": "3",
+        "center": {
+          "x": -3810,
+          "y": 1270
+        },
+        "size": {
+          "width": 1900,
+          "height": 1900
+        },
+        "kind": 1,
+        "shape": 3,
+        "rotationDegrees": 0,
+        "holeSize": {
+          "width": 900,
+          "height": 900
+        },
+        "isMechanical": false
+      },
+      {
+        "number": "6",
+        "center": {
+          "x": 3810,
+          "y": 1270
+        },
+        "size": {
+          "width": 1900,
+          "height": 1900
+        },
+        "kind": 1,
+        "shape": 3,
+        "rotationDegrees": 0,
+        "holeSize": {
+          "width": 900,
+          "height": 900
+        },
+        "isMechanical": false
+      },
+      {
+        "number": "4",
+        "center": {
+          "x": -3810,
+          "y": 3810
+        },
+        "size": {
+          "width": 1900,
+          "height": 1900
+        },
+        "kind": 1,
+        "shape": 3,
+        "rotationDegrees": 0,
+        "holeSize": {
+          "width": 900,
+          "height": 900
+        },
+        "isMechanical": false
+      },
+      {
+        "number": "5",
+        "center": {
+          "x": 3810,
+          "y": 3810
+        },
+        "size": {
+          "width": 1900,
+          "height": 1900
+        },
+        "kind": 1,
+        "shape": 3,
+        "rotationDegrees": 0,
+        "holeSize": {
+          "width": 900,
+          "height": 900
+        },
+        "isMechanical": false
+      }
+    ],
+    "silkScreen": [
+      {
+        "start": {
+          "x": -4760,
+          "y": -5080
+        },
+        "end": {
+          "x": 4760,
+          "y": -5080
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 4760,
+          "y": -5080
+        },
+        "end": {
+          "x": 4760,
+          "y": 5080
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 4760,
+          "y": 5080
+        },
+        "end": {
+          "x": -4760,
+          "y": 5080
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -4760,
+          "y": 5080
+        },
+        "end": {
+          "x": -4760,
+          "y": -5080
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -5010,
+          "y": 5080
+        },
+        "end": {
+          "x": -4260,
+          "y": 5080
+        },
+        "widthUm": 250,
+        "unitIndex": 1
+      }
+    ],
+    "boundingBox": {
+      "minimumX": -4760,
+      "minimumY": -5080,
+      "maximumX": 4760,
+      "maximumY": 5080,
+      "width": 9520,
+      "height": 10160
+    },
+    "origin": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "threeDModel": null,
+  "modelVersion": "mock-2",
+  "contentHash": "8398a7556adde93d324e8d78aa18ada08efab1650aeb275bb6a649b93ac41c5a"
+}

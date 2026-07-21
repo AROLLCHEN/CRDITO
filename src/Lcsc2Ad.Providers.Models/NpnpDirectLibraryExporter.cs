@@ -1,0 +1,421 @@
+using System.Diagnostics;
+using System.Net;
+using Lcsc2Ad.Core.Models;
+using OpenMcdf;
+using OriginalCircuit.Altium.Models.Pcb;
+using OriginalCircuit.Altium.Models.Sch;
+using OriginalCircuit.Altium.Serialization.Readers;
+using CorePinElectricalType = Lcsc2Ad.Core.Models.PinElectricalType;
+
+namespace Lcsc2Ad.Providers.Models;
+
+/// <summary>
+/// Invokes the bundled Apache-2.0 npnp backend to create Altium-compatible
+/// compound binary libraries without requiring Altium Designer to be running.
+/// </summary>
+public static class NpnpDirectLibraryExporter
+{
+    public static async Task<AltiumLibraryExportResult> ExportAsync(
+        ComponentRecord component,
+        string destinationDirectory,
+        CancellationToken cancellationToken = default,
+        string? symbolSourcePath = null,
+        string? footprintSourcePath = null,
+        string? stepPath = null,
+        string? componentName = null,
+        string? footprintName = null)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
+        if (component.Symbol is null || component.Footprint is null)
+        {
+            throw new InvalidDataException("器件必须同时包含原理图符号和 PCB 封装才能导出 AD 库。");
+        }
+
+        var backend = ResolveBackendPath();
+        var destination = Path.GetFullPath(destinationDirectory);
+        Directory.CreateDirectory(destination);
+        var staging = Path.Combine(destination, $".lcsc2ad-npnp-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        var resolvedComponentName = string.IsNullOrWhiteSpace(componentName)
+            ? SanitizeFileName(component.ManufacturerPartNumber)
+            : componentName.Trim();
+        var resolvedFootprintName = string.IsNullOrWhiteSpace(footprintName)
+            ? SanitizeFileName(component.PackageName ?? component.SourcePartId)
+            : footprintName.Trim();
+        var linkedPcbLibraryFile = string.IsNullOrWhiteSpace(componentName)
+            ? $"{SanitizeFileName(resolvedFootprintName)}.PcbLib"
+            : $"{SanitizeFileName(resolvedComponentName)}.PcbLib";
+        var sourceMode = !string.IsNullOrWhiteSpace(symbolSourcePath) ||
+                         !string.IsNullOrWhiteSpace(footprintSourcePath);
+        if (sourceMode &&
+            (string.IsNullOrWhiteSpace(symbolSourcePath) || !File.Exists(symbolSourcePath) ||
+             string.IsNullOrWhiteSpace(footprintSourcePath) || !File.Exists(footprintSourcePath)))
+        {
+            throw new InvalidDataException("NPNP 直接导出要求同时提供有效的原理图和封装源文件。");
+        }
+
+        try
+        {
+            string generatedSchLib;
+            string generatedPcbLib;
+            string outputLog;
+            if (sourceMode)
+            {
+                var schResult = await RunBackendAsync(
+                    backend,
+                    staging,
+                    [
+                        "export-schlib-source", "--input", Path.GetFullPath(symbolSourcePath!),
+                        "--component-name", resolvedComponentName,
+                        "--footprint-model-name", resolvedFootprintName,
+                        "--footprint-library-file", linkedPcbLibraryFile,
+                        "--output", staging, "--force"
+                    ],
+                    cancellationToken).ConfigureAwait(false);
+
+                var pcbArguments = new List<string>
+                {
+                    "export-pcblib-source", "--input", Path.GetFullPath(footprintSourcePath!),
+                    "--component-name", resolvedFootprintName,
+                    "--output", staging, "--force"
+                };
+                if (!string.IsNullOrWhiteSpace(stepPath) && File.Exists(stepPath))
+                {
+                    pcbArguments.Add("--step");
+                    pcbArguments.Add(Path.GetFullPath(stepPath));
+                }
+
+                var pcbResult = await RunBackendAsync(
+                    backend,
+                    staging,
+                    pcbArguments,
+                    cancellationToken).ConfigureAwait(false);
+                generatedSchLib = RequireSingle(
+                    staging,
+                    $"{SanitizeFileName(resolvedComponentName)}.SchLib",
+                    "SchLib",
+                    schResult.Error,
+                    schResult.Output);
+                generatedPcbLib = RequireSingle(
+                    staging,
+                    $"{SanitizeFileName(resolvedFootprintName)}.PcbLib",
+                    "PcbLib",
+                    pcbResult.Error,
+                    pcbResult.Output);
+                outputLog = LastUsefulLine(schResult.Error, schResult.Output, pcbResult.Error, pcbResult.Output);
+            }
+            else
+            {
+                var inputPath = Path.Combine(staging, "ids.txt");
+                await File.WriteAllTextAsync(
+                    inputPath,
+                    component.SourcePartId.Trim() + Environment.NewLine,
+                    cancellationToken).ConfigureAwait(false);
+                var batchResult = await RunBackendAsync(
+                    backend,
+                    staging,
+                    [
+                        "batch", "--input", inputPath, "--output", staging, "--full", "--force",
+                        "--continue-on-error", "--parallel", "1"
+                    ],
+                    cancellationToken).ConfigureAwait(false);
+                generatedSchLib = RequireSingle(staging, "*.SchLib", "SchLib", batchResult.Error, batchResult.Output);
+                generatedPcbLib = RequireSingle(staging, "*.PcbLib", "PcbLib", batchResult.Error, batchResult.Output);
+                outputLog = LastUsefulLine(batchResult.Error, batchResult.Output);
+            }
+
+            var targetSchLib = Path.Combine(destination, Path.GetFileName(generatedSchLib));
+            var targetPcbLib = Path.Combine(destination, Path.GetFileName(generatedPcbLib));
+            File.Move(generatedSchLib, targetSchLib, overwrite: true);
+            File.Move(generatedPcbLib, targetPcbLib, overwrite: true);
+
+            var counts = ValidateLibraries(
+                component,
+                targetSchLib,
+                targetPcbLib,
+                sourceMode ? resolvedComponentName : component.ManufacturerPartNumber,
+                sourceMode ? resolvedFootprintName : component.PackageName ?? component.SourcePartId,
+                sourceMode ? linkedPcbLibraryFile : Path.GetFileName(targetPcbLib));
+            var expectsEmbeddedStep = !string.IsNullOrWhiteSpace(stepPath) && File.Exists(stepPath);
+            if (expectsEmbeddedStep)
+            {
+                ValidateEmbeddedStepModel(targetPcbLib);
+            }
+            var reportPath = Path.Combine(
+                destination,
+                $"{SanitizeFileName(component.SourcePartId)}.direct-export.validation.txt");
+            await File.WriteAllTextAsync(
+                reportPath,
+                $"backend=npnp{Environment.NewLine}source={component.SourcePartId}{Environment.NewLine}" +
+                $"schlib={Path.GetFileName(targetSchLib)}{Environment.NewLine}units={counts.UnitCount}{Environment.NewLine}" +
+                $"pins={counts.PinCount}{Environment.NewLine}pcblib={Path.GetFileName(targetPcbLib)}{Environment.NewLine}" +
+                $"pads={counts.PadCount}{Environment.NewLine}embedded3d={(expectsEmbeddedStep ? "present" : "not-requested")}{Environment.NewLine}" +
+                $"log={outputLog}{Environment.NewLine}passed=true{Environment.NewLine}",
+                cancellationToken).ConfigureAwait(false);
+
+            return new AltiumLibraryExportResult(
+                targetSchLib,
+                targetPcbLib,
+                reportPath,
+                counts.PinCount,
+                counts.PadCount);
+        }
+        finally
+        {
+            if (Directory.Exists(staging))
+            {
+                Directory.Delete(staging, recursive: true);
+            }
+        }
+    }
+
+    public static string ResolveBackendPath()
+    {
+        var configured = Environment.GetEnvironmentVariable("LCSC2AD_NPNP_PATH");
+        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
+        {
+            return Path.GetFullPath(configured);
+        }
+
+        var candidates = new List<string>
+        {
+            Path.Combine(AppContext.BaseDirectory, "npnp.exe"),
+            Path.Combine(Directory.GetCurrentDirectory(), "external", "npnp", "target", "release", "npnp.exe")
+        };
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var depth = 0; depth < 8 && directory is not null; depth++, directory = directory.Parent)
+        {
+            candidates.Add(Path.Combine(directory.FullName, "external", "npnp", "target", "release", "npnp.exe"));
+        }
+
+        return candidates.FirstOrDefault(File.Exists) ??
+               throw new FileNotFoundException(
+                   "未找到 npnp.exe 直接写库后端。请重新构建应用或设置 LCSC2AD_NPNP_PATH。");
+    }
+
+    private static async Task<(string Output, string Error)> RunBackendAsync(
+        string backend,
+        string workingDirectory,
+        IReadOnlyCollection<string> arguments,
+        CancellationToken cancellationToken)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = backend,
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        using var process = Process.Start(startInfo) ??
+                            throw new InvalidOperationException("无法启动 NPNP 直接写库后端。");
+        var standardOutput = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var standardError = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+
+            throw;
+        }
+
+        var output = await standardOutput.ConfigureAwait(false);
+        var error = await standardError.ConfigureAwait(false);
+        if (process.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                $"NPNP 直接写库失败（退出码 {process.ExitCode}）：{LastUsefulLine(error, output)}");
+        }
+
+        return (output, error);
+    }
+
+    private static (int PinCount, int PadCount, int UnitCount) ValidateLibraries(
+        ComponentRecord source,
+        string schLibPath,
+        string pcbLibPath,
+        string expectedComponentName,
+        string expectedFootprintName,
+        string expectedPcbLibraryFile)
+    {
+        using var schInput = File.OpenRead(schLibPath);
+        var schLibrary = new SchLibReader().Read(schInput);
+        if (schLibrary.Diagnostics.Count != 0)
+        {
+            throw new InvalidDataException($"NPNP SchLib 有 {schLibrary.Diagnostics.Count} 条解析诊断。");
+        }
+        var schematic = AssertSingle(schLibrary.Components.Cast<SchComponent>().ToArray(), "SchLib 器件");
+        if (!string.Equals(expectedComponentName, schematic.Name, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException($"SchLib 器件名称不一致：预期 {expectedComponentName}，实际 {schematic.Name}。");
+        }
+        if (schematic.PartCount != source.Symbol!.UnitCount)
+        {
+            throw new InvalidDataException($"SchLib 分页数量不一致：预期 {source.Symbol.UnitCount}，实际 {schematic.PartCount}。");
+        }
+        ValidatePinsAllowingUnitTranslation(source.Symbol.Pins, schematic.Pins.Cast<SchPin>().ToArray());
+
+        var implementations = schematic.Implementations.Cast<SchImplementation>().ToArray();
+        var implementation = AssertSingle(implementations, "SchLib PCB 实现");
+        var decodedModelName = WebUtility.HtmlDecode(implementation.ModelName);
+        if (!string.Equals(decodedModelName, expectedFootprintName, StringComparison.Ordinal) ||
+            !string.Equals(implementation.ModelType, "PCBLIB", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                $"SchLib 封装关联不一致：预期 {expectedFootprintName}/PCBLIB，实际 {implementation.ModelName}/{implementation.ModelType}。");
+        }
+
+        var dataFileKind = AssertSingle(implementation.DataFileKinds.ToArray(), "SchLib PCB library kind");
+        var dataFileEntity = AssertSingle(implementation.DataFileEntities.ToArray(), "SchLib PCB library file");
+        if (!string.Equals(dataFileKind, "PCBLib", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(WebUtility.HtmlDecode(dataFileEntity), expectedPcbLibraryFile, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                $"SchLib PCB library link mismatch: expected {expectedPcbLibraryFile}/PCBLib, actual {dataFileEntity}/{dataFileKind}.");
+        }
+
+        using var pcbInput = File.OpenRead(pcbLibPath);
+        var pcbLibrary = new PcbLibReader().Read(pcbInput);
+        if (pcbLibrary.Diagnostics.Count != 0)
+        {
+            throw new InvalidDataException($"NPNP PcbLib 有 {pcbLibrary.Diagnostics.Count} 条解析诊断。");
+        }
+        var footprint = AssertSingle(pcbLibrary.Components.Cast<PcbComponent>().ToArray(), "PcbLib 封装");
+        var decodedFootprintName = WebUtility.HtmlDecode(footprint.Name);
+        if (!string.Equals(expectedFootprintName, decodedFootprintName, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException($"PcbLib 封装名称不一致：预期 {expectedFootprintName}，实际 {footprint.Name}。");
+        }
+        AltiumLibraryExporter.ValidatePads(source.Footprint!, footprint.Pads.Cast<PcbPad>().ToArray());
+        return (schematic.Pins.Count, footprint.Pads.Count, schematic.PartCount);
+    }
+
+    private static void ValidateEmbeddedStepModel(string pcbLibPath)
+    {
+        using var root = RootStorage.OpenRead(pcbLibPath, StorageModeFlags.None);
+        var libraryStorage = root.OpenStorage("Library");
+        var modelsStorage = libraryStorage.OpenStorage("Models");
+        using var modelsData = modelsStorage.OpenStream("Data");
+        using var compressedStep = modelsStorage.OpenStream("0");
+        if (modelsData.Length <= 0 || compressedStep.Length <= 8)
+        {
+            throw new InvalidDataException(
+                "NPNP PcbLib does not contain the STEP model supplied for export.");
+        }
+    }
+
+    private static void ValidatePinsAllowingUnitTranslation(
+        IReadOnlyList<SymbolPin> expected,
+        IReadOnlyList<SchPin> actual)
+    {
+        if (expected.Count != actual.Count)
+        {
+            throw new InvalidDataException($"SchLib 引脚数量不一致：预期 {expected.Count}，实际 {actual.Count}。");
+        }
+
+        var actualByNumber = actual.ToDictionary(pin => pin.Designator ?? string.Empty, StringComparer.Ordinal);
+        var offsets = new Dictionary<int, (double X, double Y)>();
+        foreach (var pin in expected)
+        {
+            if (!actualByNumber.TryGetValue(pin.Number.Trim(), out var read))
+            {
+                throw new InvalidDataException($"SchLib 缺少引脚 {pin.Number}。");
+            }
+            if (!string.Equals(pin.Name ?? string.Empty, read.Name ?? string.Empty, StringComparison.Ordinal) ||
+                pin.UnitIndex != read.OwnerPartId ||
+                !string.Equals(Opposite(pin.Orientation).ToString(), read.Orientation.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(ToAltiumElectricalTypeName(pin.ElectricalType), read.ElectricalType.ToString(), StringComparison.Ordinal) ||
+                pin.IsVisible == read.IsHidden ||
+                Math.Abs(pin.LengthUm / 1000d - read.Length.ToMm()) > 0.001)
+            {
+                throw new InvalidDataException(
+                    $"SchLib 引脚 {pin.Number} 不一致：name={pin.Name}/{read.Name}; unit={pin.UnitIndex}/{read.OwnerPartId}; " +
+                    $"orientation={pin.Orientation}/{read.Orientation}; electrical={ToAltiumElectricalTypeName(pin.ElectricalType)}/{read.ElectricalType}; " +
+                    $"visible={pin.IsVisible}/{!read.IsHidden}; length={pin.LengthUm / 1000d:0.###}/{read.Length.ToMm():0.###}。");
+            }
+
+            var root = PinInnerPoint(pin);
+            var offset = (read.Location.X.ToMm() - root.X / 1000d,
+                read.Location.Y.ToMm() - root.Y / 1000d);
+            if (!offsets.TryAdd(pin.UnitIndex, offset))
+            {
+                var expectedOffset = offsets[pin.UnitIndex];
+                if (Math.Abs(expectedOffset.X - offset.Item1) > 0.001 ||
+                    Math.Abs(expectedOffset.Y - offset.Item2) > 0.001)
+                {
+                    throw new InvalidDataException($"SchLib 分页 {pin.UnitIndex} 内引脚 {pin.Number} 的相对位置不一致。");
+                }
+            }
+        }
+    }
+
+    private static string ToAltiumElectricalTypeName(CorePinElectricalType type) => type switch
+    {
+        CorePinElectricalType.Input => "Input",
+        CorePinElectricalType.Output => "Output",
+        CorePinElectricalType.Bidirectional => "InputOutput",
+        CorePinElectricalType.Power => "Power",
+        _ => "Passive"
+    };
+
+    private static PointUm PinInnerPoint(SymbolPin pin) => pin.Orientation switch
+    {
+        PinOrientation.Left => pin.ConnectionPoint with { X = pin.ConnectionPoint.X - pin.LengthUm },
+        PinOrientation.Right => pin.ConnectionPoint with { X = pin.ConnectionPoint.X + pin.LengthUm },
+        PinOrientation.Up => pin.ConnectionPoint with { Y = pin.ConnectionPoint.Y + pin.LengthUm },
+        PinOrientation.Down => pin.ConnectionPoint with { Y = pin.ConnectionPoint.Y - pin.LengthUm },
+        _ => pin.ConnectionPoint
+    };
+
+    private static PinOrientation Opposite(PinOrientation orientation) => orientation switch
+    {
+        PinOrientation.Left => PinOrientation.Right,
+        PinOrientation.Right => PinOrientation.Left,
+        PinOrientation.Up => PinOrientation.Down,
+        PinOrientation.Down => PinOrientation.Up,
+        _ => throw new ArgumentOutOfRangeException(nameof(orientation), orientation, null)
+    };
+
+    private static T AssertSingle<T>(IReadOnlyList<T> values, string kind) => values.Count == 1
+        ? values[0]
+        : throw new InvalidDataException($"{kind}数量为 {values.Count}，预期为 1。");
+
+    private static string RequireSingle(string root, string pattern, string kind, params string[] logs)
+    {
+        var files = Directory.EnumerateFiles(root, pattern, SearchOption.AllDirectories).ToArray();
+        return files.Length == 1
+            ? files[0]
+            : throw new InvalidDataException(
+                $"NPNP 未生成唯一的 {kind} 文件（找到 {files.Length} 个）：{LastUsefulLine(logs)}");
+    }
+
+    private static string LastUsefulLine(params string[] values) => values
+        .SelectMany(value => value.Split(
+            ['\r', '\n'],
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        .LastOrDefault() ?? "没有更多日志";
+
+    private static string SanitizeFileName(string value)
+    {
+        var invalid = Path.GetInvalidFileNameChars().ToHashSet();
+        var sanitized = new string(value
+            .Select(character => invalid.Contains(character) ? '_' : character)
+            .ToArray())
+            .Trim();
+        return string.IsNullOrWhiteSpace(sanitized) ? "component" : sanitized;
+    }
+}

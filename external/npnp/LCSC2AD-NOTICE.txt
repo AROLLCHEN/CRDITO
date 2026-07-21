@@ -1,0 +1,8 @@
+LCSC2AD bundles the npnp direct Altium library export backend.
+
+npnp
+Copyright its contributors
+Licensed under the Apache License, Version 2.0.
+Source: https://github.com/yycx2016/npnp
+
+The complete license text is available in LICENSE-APACHE in this directory.

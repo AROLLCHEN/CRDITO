@@ -1,0 +1,161 @@
+using System.Text.Json;
+using Lcsc2Ad.Ipc;
+using Lcsc2Ad.Persistence;
+using Lcsc2Ad.Providers.Models;
+using Lcsc2Ad.Core.Models;
+using Lcsc2Ad.Core.Versioning;
+
+namespace Lcsc2Ad.Ipc.Tests;
+
+public sealed class AtomicJobWriterTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "Lcsc2Ad.Tests", Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task CreatePending_WritesCompleteAtomicJob()
+    {
+        var paths = new AppDataPaths(_root);
+        var writer = new AtomicJobWriter(paths);
+        var jobPath = await writer.CreatePendingAsync(MockComponentFactory.Create0603Resistor(), CancellationToken.None);
+
+        Assert.StartsWith(paths.JobsPending, jobPath, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(Path.Combine(jobPath, "manifest.json")));
+        Assert.True(File.Exists(Path.Combine(jobPath, "component.json")));
+        Assert.True(File.Exists(Path.Combine(jobPath, "validation.json")));
+        Assert.True(File.Exists(Path.Combine(jobPath, AltiumBridgeSerializer.FileName)));
+        Assert.True(File.Exists(Path.Combine(jobPath, "preview-symbol.svg")));
+        Assert.True(File.Exists(Path.Combine(jobPath, "preview-footprint.svg")));
+        Assert.True(File.Exists(Path.Combine(jobPath, "checksum.json")));
+        Assert.Empty(Directory.EnumerateDirectories(paths.Temp));
+
+        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(jobPath, "manifest.json"), CancellationToken.None));
+        Assert.Equal("pending", manifest.RootElement.GetProperty("state").GetString());
+        Assert.Equal(2, manifest.RootElement.GetProperty("pinCount").GetInt32());
+        Assert.Equal(2, manifest.RootElement.GetProperty("padCount").GetInt32());
+        Assert.Equal("2.0", manifest.RootElement.GetProperty("schemaVersion").GetString());
+        Assert.Equal("createNewVersion", manifest.RootElement.GetProperty("conflictPolicy").GetString());
+
+        var bridgeLines = await File.ReadAllLinesAsync(Path.Combine(jobPath, AltiumBridgeSerializer.FileName));
+        Assert.Equal("LCSC2AD_BRIDGE\t2.0", bridgeLines[0]);
+        Assert.Contains(bridgeLines, line => line.StartsWith("PIN\t1\t1\t", StringComparison.Ordinal));
+        Assert.Contains(bridgeLines, line => line.StartsWith("PAD\t1\t", StringComparison.Ordinal));
+        Assert.Contains(bridgeLines, line => line.StartsWith("TARGET\t", StringComparison.Ordinal) && line.EndsWith("\tCreateNewVersion", StringComparison.Ordinal));
+        Assert.Contains(bridgeLines, line => line.StartsWith("PARAM\tManufacturer Part Number\tRC0603FR-0710KL", StringComparison.Ordinal));
+        Assert.Contains(bridgeLines, line => line.StartsWith("PARAM\tSource Model Hash\t", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BreakingOverwrite_RequiresExplicitApprovalAndRecordsDiff()
+    {
+        var paths = new AppDataPaths(_root);
+        var writer = new AtomicJobWriter(paths);
+        var existing = MockComponentFactory.Create0603Resistor();
+        var pins = existing.Symbol!.Pins.ToArray();
+        pins[0] = pins[0] with { Number = "99" };
+        var pads = existing.Footprint!.Pads.ToArray();
+        pads[0] = pads[0] with { Number = "99" };
+        var changed = existing with
+        {
+            Symbol = existing.Symbol with { Pins = pins },
+            Footprint = existing.Footprint with { Pads = pads }
+        };
+
+        var blocked = await Assert.ThrowsAsync<ImportJobPolicyException>(() => writer.CreatePendingAsync(
+            changed,
+            new ImportJobOptions { ConflictPolicy = ImportConflictPolicy.Overwrite, ExistingComponent = existing }));
+        Assert.Equal("E_IMPORT_BREAKING_CHANGE", blocked.Code);
+
+        var jobPath = await writer.CreatePendingAsync(
+            changed,
+            new ImportJobOptions
+            {
+                ConflictPolicy = ImportConflictPolicy.Overwrite,
+                ExistingComponent = existing,
+                BreakingChangeExplicitlyApproved = true
+            });
+        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(jobPath, "manifest.json")));
+        Assert.Equal("overwrite", manifest.RootElement.GetProperty("conflictPolicy").GetString());
+        Assert.Contains(
+            manifest.RootElement.GetProperty("differences").EnumerateArray(),
+            change => change.GetProperty("kind").GetString() == "breakingChange");
+    }
+
+    [Fact]
+    public async Task IdenticalComponent_CanCreateRepeatedPlacementJobButNotDuplicateImport()
+    {
+        var paths = new AppDataPaths(_root);
+        var writer = new AtomicJobWriter(paths);
+        var component = MockComponentFactory.Create0603Resistor();
+
+        var blocked = await Assert.ThrowsAsync<ImportJobPolicyException>(() => writer.CreatePendingAsync(
+            component,
+            new ImportJobOptions
+            {
+                ExistingComponent = component,
+                ConflictPolicy = ImportConflictPolicy.CreateNewVersion
+            }));
+        Assert.Equal("IMPORT_IDENTICAL", blocked.Code);
+
+        var placement = await writer.CreatePendingAsync(
+            component,
+            new ImportJobOptions
+            {
+                ExistingComponent = component,
+                ConflictPolicy = ImportConflictPolicy.CreateNewVersion,
+                PlaceSchematicAfterImport = true
+            });
+
+        var bridgeLines = await File.ReadAllLinesAsync(Path.Combine(placement, AltiumBridgeSerializer.FileName));
+        Assert.Contains("ACTION\tPLACE_SCHEMATIC", bridgeLines);
+    }
+
+    [Fact]
+    public async Task EveryMockComponent_CreatesCompletePendingJob()
+    {
+        var paths = new AppDataPaths(_root);
+        var writer = new AtomicJobWriter(paths);
+        foreach (var component in MockComponentFactory.CreateAll())
+        {
+            var jobPath = await writer.CreatePendingAsync(component, CancellationToken.None);
+            Assert.True(File.Exists(Path.Combine(jobPath, "manifest.json")), component.SourcePartId);
+            Assert.True(File.Exists(Path.Combine(jobPath, "preview-symbol.svg")), component.SourcePartId);
+            Assert.True(File.Exists(Path.Combine(jobPath, "preview-footprint.svg")), component.SourcePartId);
+        }
+
+        Assert.Equal(10, Directory.EnumerateDirectories(paths.JobsPending).Count());
+    }
+
+    [Fact]
+    public async Task CreatePending_CarriesPrebuiltLibrariesAndBridgeMarker()
+    {
+        var paths = new AppDataPaths(_root);
+        var sourceDirectory = Path.Combine(_root, "prebuilt-source");
+        Directory.CreateDirectory(sourceDirectory);
+        var sch = Path.Combine(sourceDirectory, "source.SchLib");
+        var pcb = Path.Combine(sourceDirectory, "source.PcbLib");
+        await File.WriteAllBytesAsync(sch, new byte[2048]);
+        await File.WriteAllBytesAsync(pcb, new byte[2048]);
+
+        var job = await new AtomicJobWriter(paths).CreatePendingAsync(
+            MockComponentFactory.Create0603Resistor(),
+            new ImportJobOptions
+            {
+                PrebuiltSchematicLibraryPath = sch,
+                PrebuiltPcbLibraryPath = pcb
+            });
+
+        Assert.Equal(new byte[2048], await File.ReadAllBytesAsync(Path.Combine(job, "prebuilt.SchLib")));
+        Assert.Equal(new byte[2048], await File.ReadAllBytesAsync(Path.Combine(job, "prebuilt.PcbLib")));
+        Assert.Contains(
+            "LIBRARY_SOURCE\tPREBUILT\tprebuilt.SchLib\tprebuilt.PcbLib",
+            await File.ReadAllLinesAsync(Path.Combine(job, AltiumBridgeSerializer.FileName)));
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+}

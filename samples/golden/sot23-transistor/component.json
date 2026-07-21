@@ -1,0 +1,230 @@
+{
+  "source": "Mock",
+  "sourcePartId": "C-MOCK-SOT23-Q",
+  "manufacturerPartNumber": "MMBT3904",
+  "manufacturer": "LCSC2AD Test Fixtures",
+  "name": "NPN 三极管",
+  "description": "用于验证三引脚映射与 SOT-23 非对称焊盘布局的 Mock 数据。",
+  "category": "晶体管/NPN",
+  "packageName": "SOT-23",
+  "datasheetUrl": null,
+  "productUrl": null,
+  "stock": 42000,
+  "metadataUpdatedAt": "2026-01-01T00:00:00+00:00",
+  "supplyDataUpdatedAt": "2026-01-01T00:00:00+00:00",
+  "parameters": {
+    "类型": "NPN",
+    "Vceo": "40 V",
+    "Ic": "200 mA",
+    "EnglishName": "SOT-23 transistor",
+    "数据性质": "Mock，仅用于离线验证"
+  },
+  "priceTiers": [
+    {
+      "minimumQuantity": 1,
+      "unitPrice": 0.10,
+      "currency": "CNY"
+    },
+    {
+      "minimumQuantity": 100,
+      "unitPrice": 0.07,
+      "currency": "CNY"
+    }
+  ],
+  "symbol": {
+    "pins": [
+      {
+        "number": "1",
+        "name": "PIN_1",
+        "connectionPoint": {
+          "x": -5100,
+          "y": -550
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "2",
+        "name": "PIN_2",
+        "connectionPoint": {
+          "x": -5100,
+          "y": 550
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "3",
+        "name": "PIN_3",
+        "connectionPoint": {
+          "x": 5100,
+          "y": 0
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      }
+    ],
+    "lines": [],
+    "rectangles": [
+      {
+        "topLeft": {
+          "x": -2600,
+          "y": -2300
+        },
+        "bottomRight": {
+          "x": 2600,
+          "y": 2300
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      }
+    ],
+    "boundingBox": {
+      "minimumX": -5100,
+      "minimumY": -2300,
+      "maximumX": 5100,
+      "maximumY": 2300,
+      "width": 10200,
+      "height": 4600
+    },
+    "unitCount": 1
+  },
+  "footprint": {
+    "pads": [
+      {
+        "number": "1",
+        "center": {
+          "x": -1400,
+          "y": -950
+        },
+        "size": {
+          "width": 1000,
+          "height": 700
+        },
+        "kind": 0,
+        "shape": 1,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "2",
+        "center": {
+          "x": -1400,
+          "y": 950
+        },
+        "size": {
+          "width": 1000,
+          "height": 700
+        },
+        "kind": 0,
+        "shape": 1,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "3",
+        "center": {
+          "x": 1400,
+          "y": 0
+        },
+        "size": {
+          "width": 1000,
+          "height": 700
+        },
+        "kind": 0,
+        "shape": 1,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      }
+    ],
+    "silkScreen": [
+      {
+        "start": {
+          "x": -2000,
+          "y": -1500
+        },
+        "end": {
+          "x": 2000,
+          "y": -1500
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 2000,
+          "y": -1500
+        },
+        "end": {
+          "x": 2000,
+          "y": 1500
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 2000,
+          "y": 1500
+        },
+        "end": {
+          "x": -2000,
+          "y": 1500
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -2000,
+          "y": 1500
+        },
+        "end": {
+          "x": -2000,
+          "y": -1500
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -2250,
+          "y": 1500
+        },
+        "end": {
+          "x": -1500,
+          "y": 1500
+        },
+        "widthUm": 250,
+        "unitIndex": 1
+      }
+    ],
+    "boundingBox": {
+      "minimumX": -2000,
+      "minimumY": -1500,
+      "maximumX": 2000,
+      "maximumY": 1500,
+      "width": 4000,
+      "height": 3000
+    },
+    "origin": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "threeDModel": null,
+  "modelVersion": "mock-2",
+  "contentHash": "4d29013f46b71c4deef26f78bf9e6e33955ec0cbcfb4db9ca0df3d254509d245"
+}

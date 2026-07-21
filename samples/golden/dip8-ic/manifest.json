@@ -1,0 +1,20 @@
+{
+  "componentName": "DIP-8 双运放",
+  "sourcePartId": "C-MOCK-DIP8-IC",
+  "unitCount": 1,
+  "pinCount": 8,
+  "padCount": 8,
+  "electricalPadCount": 8,
+  "symbolPrimitiveCount": 9,
+  "footprintPrimitiveCount": 13,
+  "boundingBox": {
+    "minimumX": -4760,
+    "minimumY": -5080,
+    "maximumX": 4760,
+    "maximumY": 5080,
+    "width": 9520,
+    "height": 10160
+  },
+  "contentHash": "8398a7556adde93d324e8d78aa18ada08efab1650aeb275bb6a649b93ac41c5a",
+  "libraryVersion": "mock-2"
+}

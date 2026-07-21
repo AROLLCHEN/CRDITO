@@ -1,0 +1,19 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="OriginalCircuit.Altium" Version="2.0.0-alpha.1" />
+    <PackageReference Include="OpenMcdf" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Lcsc2Ad.Core\Lcsc2Ad.Core.csproj" />
+    <ProjectReference Include="..\Lcsc2Ad.ModelConversion\Lcsc2Ad.ModelConversion.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,13 @@
+[Design]
+Version=1.0
+HierarchyMode=0
+OutputPath=
+
+[Document1]
+DocumentPath=LCSC2ADBridge.pas
+AnnotationEnabled=1
+AnnotateStartValue=1
+AnnotationIgnoreSelected=0
+
+[Generic_ScriptingSystem]
+StartProcName=LCSC2ADBridge.pas>AutoGenerateLibraries

@@ -1,0 +1,20 @@
+{
+  "componentName": "肖特基二极管（有极性）",
+  "sourcePartId": "C-MOCK-DIODE",
+  "unitCount": 1,
+  "pinCount": 2,
+  "padCount": 2,
+  "electricalPadCount": 2,
+  "symbolPrimitiveCount": 6,
+  "footprintPrimitiveCount": 7,
+  "boundingBox": {
+    "minimumX": -3500,
+    "minimumY": -1800,
+    "maximumX": 3500,
+    "maximumY": 1800,
+    "width": 7000,
+    "height": 3600
+  },
+  "contentHash": "296ab11d51587b22c3ea4f9f66359ed3f414572f27eedb68862dda9862bf5f3d",
+  "libraryVersion": "mock-2"
+}

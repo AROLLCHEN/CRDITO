@@ -1,0 +1,119 @@
+using Lcsc2Ad.Ipc;
+using Lcsc2Ad.Providers.Models;
+
+namespace Lcsc2Ad.Ipc.Tests;
+
+public sealed class AltiumBridgeSerializerTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "Lcsc2Ad.Tests", Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task WriteAsync_PreservesUnicodeAndEscapesRecordDelimiters()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, AltiumBridgeSerializer.FileName);
+        var component = MockComponentFactory.Create0603Resistor() with
+        {
+            Description = "中文\t说明\r\n第二行"
+        };
+
+        await AltiumBridgeSerializer.WriteAsync(path, component, @"D:\AD_Libraries\LCSC");
+
+        var bytes = await File.ReadAllBytesAsync(path);
+        var lines = await File.ReadAllLinesAsync(path);
+        Assert.Equal(0xFF, bytes[0]);
+        Assert.Equal(0xFE, bytes[1]);
+        Assert.Contains(lines, line => line.Contains("中文\\t说明\\r\\n第二行", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains('\r') || line.Contains('\n'));
+    }
+
+    [Fact]
+    public async Task WriteAsync_EmitsEverySupportedPrimitiveType()
+    {
+        Directory.CreateDirectory(_root);
+        var recordKinds = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var component in MockComponentFactory.CreateAll())
+        {
+            var path = Path.Combine(_root, $"{index++}-{AltiumBridgeSerializer.FileName}");
+            await AltiumBridgeSerializer.WriteAsync(path, component, _root);
+            recordKinds.UnionWith((await File.ReadAllLinesAsync(path)).Select(line => line.Split('\t')[0]));
+        }
+
+        recordKinds = recordKinds
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("PIN", recordKinds);
+        Assert.Contains("SYMBOL_LINE", recordKinds);
+        Assert.Contains("SYMBOL_RECT", recordKinds);
+        Assert.Contains("PAD", recordKinds);
+        Assert.Contains("SILK_LINE", recordKinds);
+        Assert.Contains("PARAM", recordKinds);
+        Assert.Contains("END", recordKinds);
+    }
+
+    [Fact]
+    public async Task WriteAsync_EmitsExplicitSchematicPlacementAction()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, AltiumBridgeSerializer.FileName);
+
+        await AltiumBridgeSerializer.WriteAsync(
+            path,
+            MockComponentFactory.Create0603Resistor(),
+            _root,
+            Lcsc2Ad.Core.Versioning.ImportConflictPolicy.CreateNewVersion,
+            placeSchematicAfterImport: true);
+
+        var lines = await File.ReadAllLinesAsync(path);
+        Assert.Contains("ACTION\tPLACE_SCHEMATIC", lines);
+    }
+
+    [Fact]
+    public async Task WriteAsync_UsesVersionedStableLibraryHashAndPreservesSourceHash()
+    {
+        Directory.CreateDirectory(_root);
+        var component = MockComponentFactory.Create0603Resistor();
+        var firstPath = Path.Combine(_root, $"first-{AltiumBridgeSerializer.FileName}");
+        var secondPath = Path.Combine(_root, $"second-{AltiumBridgeSerializer.FileName}");
+
+        await AltiumBridgeSerializer.WriteAsync(firstPath, component, _root);
+        await AltiumBridgeSerializer.WriteAsync(secondPath, component, _root);
+
+        var firstLines = await File.ReadAllLinesAsync(firstPath);
+        var secondLines = await File.ReadAllLinesAsync(secondPath);
+        var firstLibraryHash = firstLines.Single(line => line.StartsWith("COMPONENT\t", StringComparison.Ordinal)).Split('\t')[7];
+        var secondLibraryHash = secondLines.Single(line => line.StartsWith("COMPONENT\t", StringComparison.Ordinal)).Split('\t')[7];
+
+        Assert.Equal(64, firstLibraryHash.Length);
+        Assert.NotEqual(component.ContentHash, firstLibraryHash);
+        Assert.Equal(firstLibraryHash, secondLibraryHash);
+        Assert.Equal("1.1.8", AltiumBridgeSerializer.LibraryGeneratorVersion);
+        Assert.Contains($"PARAM\tSource Model Hash\t{component.ContentHash}", firstLines);
+        Assert.Contains($"PARAM\tLibrary Generator Version\t{AltiumBridgeSerializer.LibraryGeneratorVersion}", firstLines);
+    }
+
+    [Fact]
+    public async Task WriteAsync_MarksPrebuiltLibrariesForBridgeStaging()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, AltiumBridgeSerializer.FileName);
+        await AltiumBridgeSerializer.WriteAsync(
+            path,
+            MockComponentFactory.Create0603Resistor(),
+            _root,
+            Lcsc2Ad.Core.Versioning.ImportConflictPolicy.CreateNewVersion,
+            placeSchematicAfterImport: true,
+            usePrebuiltLibraries: true);
+
+        var lines = await File.ReadAllLinesAsync(path);
+        Assert.Contains("LIBRARY_SOURCE\tPREBUILT\tprebuilt.SchLib\tprebuilt.PcbLib", lines);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+}

@@ -1,0 +1,221 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Lcsc2Ad.Core.Jobs;
+using Lcsc2Ad.Core.Models;
+using Lcsc2Ad.Core.Validation;
+using Lcsc2Ad.Core.Versioning;
+using Lcsc2Ad.Persistence;
+using Lcsc2Ad.Preview;
+
+namespace Lcsc2Ad.Ipc;
+
+public sealed class AtomicJobWriter
+{
+    private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
+    private readonly AppDataPaths _paths;
+    private readonly string _libraryRoot;
+
+    public AtomicJobWriter(AppDataPaths paths, string libraryRoot = @"D:\AD_Libraries\LCSC")
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentException.ThrowIfNullOrWhiteSpace(libraryRoot);
+        _paths = paths;
+        _libraryRoot = Path.GetFullPath(libraryRoot);
+    }
+
+    public Task<string> CreatePendingAsync(ComponentRecord component, CancellationToken cancellationToken = default) =>
+        CreatePendingAsync(component, new ImportJobOptions(), cancellationToken);
+
+    public async Task<string> CreatePendingAsync(
+        ComponentRecord component,
+        ImportJobOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        ArgumentNullException.ThrowIfNull(options);
+        if (component.Symbol is null || component.Footprint is null)
+        {
+            throw new InvalidOperationException("只有同时包含符号和封装的器件才能创建导入任务。");
+        }
+
+        var validation = ModelValidator.Validate(component);
+        if (!validation.CanImport)
+        {
+            var errors = string.Join("；", validation.Issues
+                .Where(issue => issue.Severity >= ValidationSeverity.Error)
+                .Select(issue => $"{issue.Code}: {issue.Message}"));
+            throw new InvalidOperationException($"模型校验失败：{errors}");
+        }
+
+        ComponentDiffResult? difference = null;
+        if (options.ExistingComponent is not null)
+        {
+            difference = ComponentDiffService.Compare(options.ExistingComponent, component);
+            // Importing identical content should not create another library
+            // version, but placing the already validated component is a
+            // repeatable editor action. The AD bridge reuses the published
+            // SchLib/PcbLib for this specific case.
+            if (!(options.PlaceSchematicAfterImport && difference.IsIdentical))
+            {
+                var policyResult = ImportConflictPolicyEvaluator.Evaluate(
+                    options.ConflictPolicy,
+                    difference,
+                    options.BreakingChangeExplicitlyApproved);
+                if (!policyResult.CanProceed)
+                {
+                    throw new ImportJobPolicyException(policyResult.Code, policyResult.Message);
+                }
+            }
+        }
+        else if (options.ConflictPolicy is ImportConflictPolicy.MetadataOnly or ImportConflictPolicy.CompareThenDecide ||
+                 options.ConflictPolicy == ImportConflictPolicy.Overwrite && !options.BreakingChangeExplicitlyApproved)
+        {
+            throw new ImportJobPolicyException(
+                "E_IMPORT_EXISTING_COMPONENT_REQUIRED",
+                $"{options.ConflictPolicy} 策略需要提供现有器件模型用于差异判断；无法读取旧模型时必须显式批准破坏性覆盖。");
+        }
+
+        _paths.EnsureCreated();
+        var hasPrebuiltSchLib = !string.IsNullOrWhiteSpace(options.PrebuiltSchematicLibraryPath);
+        var hasPrebuiltPcbLib = !string.IsNullOrWhiteSpace(options.PrebuiltPcbLibraryPath);
+        if (hasPrebuiltSchLib != hasPrebuiltPcbLib)
+        {
+            throw new InvalidOperationException("预生成 AD 库必须同时提供 SchLib 和 PcbLib。");
+        }
+        if (hasPrebuiltSchLib &&
+            (!File.Exists(options.PrebuiltSchematicLibraryPath!) ||
+             !File.Exists(options.PrebuiltPcbLibraryPath!)))
+        {
+            throw new FileNotFoundException("预生成的 SchLib/PcbLib 文件不存在，已拒绝创建任务。");
+        }
+        var jobId = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}";
+        var temporaryDirectory = Path.Combine(_paths.Temp, jobId);
+        var pendingDirectory = Path.Combine(_paths.JobsPending, jobId);
+        Directory.CreateDirectory(temporaryDirectory);
+
+        try
+        {
+            var stateMachine = new JobStateMachine();
+            stateMachine.TransitionTo(JobState.Validated);
+            stateMachine.TransitionTo(JobState.Pending);
+            var manifest = new ImportJobManifest(
+                jobId,
+                stateMachine.State,
+                DateTimeOffset.UtcNow,
+                component.Source,
+                component.SourcePartId,
+                component.Name,
+                component.Symbol.Pins.Count,
+                component.Footprint.Pads.Count,
+                component.Symbol.Lines.Count + component.Symbol.Rectangles.Count + component.Symbol.Pins.Count,
+                component.Footprint.SilkScreen.Count + component.Footprint.Pads.Count,
+                component.ContentHash,
+                options.ConflictPolicy,
+                difference?.Changes);
+
+            await WriteJsonAsync(Path.Combine(temporaryDirectory, "component.json"), component, cancellationToken);
+            await WriteJsonAsync(Path.Combine(temporaryDirectory, "symbol.json"), component.Symbol, cancellationToken);
+            await WriteJsonAsync(Path.Combine(temporaryDirectory, "footprint.json"), component.Footprint, cancellationToken);
+            await WriteJsonAsync(Path.Combine(temporaryDirectory, "parameters.json"), component.Parameters, cancellationToken);
+            await WriteJsonAsync(Path.Combine(temporaryDirectory, "validation.json"), validation, cancellationToken);
+            await WriteJsonAsync(Path.Combine(temporaryDirectory, "manifest.json"), manifest, cancellationToken);
+            if (hasPrebuiltSchLib)
+            {
+                await CopyLibraryAsync(options.PrebuiltSchematicLibraryPath!, Path.Combine(temporaryDirectory, "prebuilt.SchLib"), cancellationToken);
+                await CopyLibraryAsync(options.PrebuiltPcbLibraryPath!, Path.Combine(temporaryDirectory, "prebuilt.PcbLib"), cancellationToken);
+            }
+            await AltiumBridgeSerializer.WriteAsync(
+                Path.Combine(temporaryDirectory, AltiumBridgeSerializer.FileName),
+                component,
+                _libraryRoot,
+                options.ConflictPolicy,
+                options.PlaceSchematicAfterImport,
+                hasPrebuiltSchLib,
+                cancellationToken);
+            await File.WriteAllTextAsync(
+                Path.Combine(temporaryDirectory, "preview-symbol.svg"),
+                SvgPreviewRenderer.RenderSymbol(component),
+                cancellationToken);
+            for (var unitIndex = 2; unitIndex <= component.Symbol.UnitCount; unitIndex++)
+            {
+                await File.WriteAllTextAsync(
+                    Path.Combine(temporaryDirectory, $"preview-symbol.unit-{unitIndex:D2}.svg"),
+                    SvgPreviewRenderer.RenderSymbol(component, unitIndex: unitIndex),
+                    cancellationToken);
+            }
+            await File.WriteAllTextAsync(
+                Path.Combine(temporaryDirectory, "preview-footprint.svg"),
+                SvgPreviewRenderer.RenderFootprint(component),
+                cancellationToken);
+
+            if (component.ThreeDModel?.LocalPath is { Length: > 0 } stepPath && File.Exists(stepPath))
+            {
+                await CopyStepAsync(stepPath, Path.Combine(temporaryDirectory, "model.step"), cancellationToken);
+            }
+
+            var checksums = Directory.EnumerateFiles(temporaryDirectory)
+                .OrderBy(Path.GetFileName, StringComparer.Ordinal)
+                .ToDictionary(
+                    file => Path.GetFileName(file) ?? throw new InvalidOperationException("任务文件名无效。"),
+                    file => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant(),
+                    StringComparer.Ordinal);
+            await WriteJsonAsync(Path.Combine(temporaryDirectory, "checksum.json"), checksums, cancellationToken);
+
+            Directory.Move(temporaryDirectory, pendingDirectory);
+            return pendingDirectory;
+        }
+        catch
+        {
+            if (Directory.Exists(temporaryDirectory))
+            {
+                Directory.Delete(temporaryDirectory, recursive: true);
+            }
+
+            throw;
+        }
+    }
+
+    private static async Task WriteJsonAsync<T>(string path, T value, CancellationToken cancellationToken)
+    {
+        await using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 16_384, useAsync: true);
+        await JsonSerializer.SerializeAsync(stream, value, JsonOptions, cancellationToken);
+        await stream.FlushAsync(cancellationToken);
+    }
+
+    private static async Task CopyStepAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken)
+    {
+        const long maximumBytes = 64L * 1024 * 1024;
+        var source = new FileInfo(sourcePath);
+        if (source.Length is <= 0 or > maximumBytes)
+        {
+            throw new InvalidDataException($"STEP 文件大小无效：{source.Length} 字节。");
+        }
+
+        await using var input = new FileStream(source.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, true);
+        await using var output = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, true);
+        await input.CopyToAsync(output, 64 * 1024, cancellationToken);
+        await output.FlushAsync(cancellationToken);
+    }
+
+    private static async Task CopyLibraryAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken)
+    {
+        var source = new FileInfo(sourcePath);
+        if (source.Length < 1024 || source.Length > 256L * 1024 * 1024)
+        {
+            throw new InvalidDataException($"预生成 AD 库文件大小无效：{source.FullName}（{source.Length} 字节）。");
+        }
+
+        await using var input = new FileStream(source.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, true);
+        await using var output = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, true);
+        await input.CopyToAsync(output, 64 * 1024, cancellationToken);
+        await output.FlushAsync(cancellationToken);
+    }
+
+    private static JsonSerializerOptions CreateJsonOptions()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
+        options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+        return options;
+    }
+}

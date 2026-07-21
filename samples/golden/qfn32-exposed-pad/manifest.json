@@ -1,0 +1,20 @@
+{
+  "componentName": "QFN-32 微控制器（带散热焊盘）",
+  "sourcePartId": "C-MOCK-QFN32-IC",
+  "unitCount": 1,
+  "pinCount": 33,
+  "padCount": 33,
+  "electricalPadCount": 33,
+  "symbolPrimitiveCount": 34,
+  "footprintPrimitiveCount": 38,
+  "boundingBox": {
+    "minimumX": -3500,
+    "minimumY": -3500,
+    "maximumX": 3500,
+    "maximumY": 3500,
+    "width": 7000,
+    "height": 7000
+  },
+  "contentHash": "4a1b441e893fc18cb433a166e554c0766b907598a28c5e199121eac95e6d5587",
+  "libraryVersion": "mock-2"
+}

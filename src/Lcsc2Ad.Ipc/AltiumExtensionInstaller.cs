@@ -1,0 +1,287 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace Lcsc2Ad.Ipc;
+
+public sealed record AltiumExtensionRegistrationResult(
+    int RegistryCount,
+    int UpdatedRegistryCount,
+    IReadOnlyList<string> ExtensionDirectories);
+
+public static class AltiumExtensionInstaller
+{
+    public const string ExtensionGuid = "A4D6B994-2CB7-4C93-9971-2C55B1A761A8";
+
+    private const string ExtensionPrefix = "LCSC2ADPlacement-";
+
+    private static readonly string[] RequiredFiles =
+    [
+        "LCSC2ADPlacement.dll",
+        "LCSC2ADPlacement.ins",
+        "LCSC2ADPlacement.rcs",
+        "SDK.ticket"
+    ];
+
+    public static AltiumExtensionRegistrationResult Install(
+        string sourceDirectory,
+        string? altiumDataRoot = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceDirectory);
+        var source = Path.GetFullPath(sourceDirectory);
+        if (!Directory.Exists(source))
+        {
+            throw new DirectoryNotFoundException($"AD 扩展源目录不存在：{source}");
+        }
+
+        foreach (var requiredFile in RequiredFiles)
+        {
+            var requiredPath = Path.Combine(source, requiredFile);
+            if (!File.Exists(requiredPath))
+            {
+                throw new FileNotFoundException($"AD 扩展缺少必需文件：{requiredFile}", requiredPath);
+            }
+        }
+
+        var dataRoot = ResolveDataRoot(altiumDataRoot);
+        var registries = FindRegistries(dataRoot);
+        var installedDirectories = new List<string>();
+        var assemblyHash = Convert.ToHexString(
+            SHA256.HashData(File.ReadAllBytes(Path.Combine(source, "LCSC2ADPlacement.dll"))))[..12]
+            .ToLowerInvariant();
+
+        foreach (var registryPath in registries)
+        {
+            var extensionsRoot = Path.GetDirectoryName(registryPath)
+                ?? throw new InvalidDataException($"AD 扩展注册文件没有父目录：{registryPath}");
+            var extensionDirectory = Path.Combine(extensionsRoot, ExtensionPrefix + assemblyHash);
+            Directory.CreateDirectory(extensionDirectory);
+            foreach (var sourceFile in Directory.EnumerateFiles(source, "*", SearchOption.TopDirectoryOnly))
+            {
+                File.Copy(sourceFile, Path.Combine(extensionDirectory, Path.GetFileName(sourceFile)), overwrite: true);
+            }
+
+            UpdateRegistry(registryPath, extensionDirectory);
+            installedDirectories.Add(extensionDirectory);
+        }
+
+        return new AltiumExtensionRegistrationResult(
+            registries.Count,
+            installedDirectories.Count,
+            installedDirectories);
+    }
+
+    public static AltiumExtensionRegistrationResult Uninstall(string? altiumDataRoot = null)
+    {
+        var dataRoot = ResolveDataRoot(altiumDataRoot);
+        var registries = FindRegistries(dataRoot);
+        var removedDirectories = new List<string>();
+        var updatedCount = 0;
+
+        foreach (var registryPath in registries)
+        {
+            var extensionsRoot = Path.GetDirectoryName(registryPath)
+                ?? throw new InvalidDataException($"AD 扩展注册文件没有父目录：{registryPath}");
+            var document = XDocument.Load(registryPath, LoadOptions.PreserveWhitespace);
+            var root = document.Root
+                ?? throw new InvalidDataException($"AD 扩展注册文件没有根元素：{registryPath}");
+            var matchingItems = root.Elements("Item")
+                .Where(item => string.Equals(
+                    (string?)item.Attribute("Guid"),
+                    ExtensionGuid,
+                    StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            if (matchingItems.Length > 0)
+            {
+                foreach (var item in matchingItems)
+                {
+                    item.Remove();
+                }
+
+                SaveAtomically(document, registryPath);
+                updatedCount++;
+            }
+
+            foreach (var directory in Directory.EnumerateDirectories(
+                         extensionsRoot,
+                         ExtensionPrefix + "*",
+                         SearchOption.TopDirectoryOnly))
+            {
+                try
+                {
+                    Directory.Delete(directory, recursive: true);
+                    removedDirectories.Add(directory);
+                }
+                catch (IOException)
+                {
+                    // AD may still have the old assembly loaded. Registration is
+                    // already removed; Windows can delete the directory later.
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Keep uninstall best-effort when a running AD instance owns
+                    // the directory. No unrelated extension is ever removed.
+                }
+            }
+        }
+
+        return new AltiumExtensionRegistrationResult(
+            registries.Count,
+            updatedCount,
+            removedDirectories);
+    }
+
+    private static string ResolveDataRoot(string? altiumDataRoot)
+    {
+        var root = string.IsNullOrWhiteSpace(altiumDataRoot)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Altium")
+            : altiumDataRoot;
+        return Path.GetFullPath(root);
+    }
+
+    private static IReadOnlyList<string> FindRegistries(string dataRoot)
+    {
+        if (!Directory.Exists(dataRoot))
+        {
+            return [];
+        }
+
+        return Directory.EnumerateFiles(
+                dataRoot,
+                "ExtensionsRegistry.xml",
+                SearchOption.AllDirectories)
+            .Where(path => string.Equals(
+                Path.GetFileName(Path.GetDirectoryName(path)),
+                "Extensions",
+                StringComparison.OrdinalIgnoreCase))
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static void UpdateRegistry(string registryPath, string extensionDirectory)
+    {
+        var document = XDocument.Load(registryPath, LoadOptions.PreserveWhitespace);
+        var root = document.Root
+            ?? throw new InvalidDataException($"AD 扩展注册文件没有根元素：{registryPath}");
+        var matchingItems = root.Elements("Item")
+            .Where(item => string.Equals(
+                (string?)item.Attribute("Guid"),
+                ExtensionGuid,
+                StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var item = matchingItems.FirstOrDefault();
+        if (item is null)
+        {
+            item = new XElement("Item");
+            root.Add(item);
+        }
+
+        foreach (var duplicate in matchingItems.Skip(1))
+        {
+            duplicate.Remove();
+        }
+
+        item.SetAttributeValue("HRID", "LCSC2ADPlacement");
+        item.SetAttributeValue("Guid", ExtensionGuid);
+        var now = DateTime.UtcNow.ToOADate().ToString(CultureInfo.InvariantCulture);
+        var values = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Path"] = extensionDirectory,
+            ["Status"] = "0",
+            ["VaultGuid"] = string.Empty,
+            ["CreatedBy"] = "LCSC2AD",
+            ["CategoryGuid"] = "793A1F67-0B22-4E01-A5DE-3176A1E8C60D",
+            ["CategoryName"] = string.Empty,
+            ["ReadMe"] = string.Empty,
+            ["Help"] = string.Empty,
+            ["Requirements"] = string.Empty,
+            ["Title"] = "LCSC2AD placement bridge",
+            ["ShortDescription"] = "Places validated LCSC2AD symbols into the active schematic.",
+            ["LongDescription"] = "Resident local bridge for validated library generation and native schematic placement.",
+            ["SmallImage"] = string.Empty,
+            ["LargeImage"] = string.Empty,
+            ["Version"] = "1.0.0.0",
+            ["VersionGuid"] = "8D93B55E-90DE-4B54-A18D-9CDAC72D2539",
+            ["ReleasedDate"] = now,
+            ["ReleaseNotes"] = string.Empty,
+            ["DateInstalled"] = now
+        };
+        foreach (var (name, value) in values)
+        {
+            SetElementValue(item, name, value);
+        }
+
+        var platformVersions = item.Element("PlatformVersions");
+        if (platformVersions is null)
+        {
+            platformVersions = new XElement("PlatformVersions");
+            item.Add(platformVersions);
+        }
+
+        SetBuildNumber(platformVersions, "DXP", "1.0.16.17");
+        SetBuildNumber(platformVersions, "EDP", "10.0.16.17");
+        SetBuildNumber(platformVersions, "MaxDXP", "0.0.0.0");
+        SetBuildNumber(platformVersions, "MaxEDP", "0.0.0.0");
+        SaveAtomically(document, registryPath);
+    }
+
+    private static void SetElementValue(XElement parent, string name, string value)
+    {
+        var element = parent.Element(name);
+        if (element is null)
+        {
+            element = new XElement(name);
+            parent.Add(element);
+        }
+
+        element.Value = value;
+    }
+
+    private static void SetBuildNumber(XElement parent, string name, string buildNumber)
+    {
+        var element = parent.Element(name);
+        if (element is null)
+        {
+            element = new XElement(name);
+            parent.Add(element);
+        }
+
+        element.SetAttributeValue("BuildNumber", buildNumber);
+    }
+
+    private static void SaveAtomically(XDocument document, string registryPath)
+    {
+        var backupPath = registryPath + ".lcsc2ad.bak";
+        if (!File.Exists(backupPath))
+        {
+            File.Copy(registryPath, backupPath);
+        }
+
+        var temporaryPath = registryPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var settings = new XmlWriterSettings
+        {
+            Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            Indent = true,
+            NewLineChars = Environment.NewLine
+        };
+        try
+        {
+            using (var writer = XmlWriter.Create(temporaryPath, settings))
+            {
+                document.Save(writer);
+            }
+
+            File.Move(temporaryPath, registryPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+        }
+    }
+}

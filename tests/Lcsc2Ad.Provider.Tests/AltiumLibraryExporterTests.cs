@@ -1,0 +1,183 @@
+using System.Text.Json;
+using Lcsc2Ad.Core.Models;
+using Lcsc2Ad.Providers.Models;
+using OriginalCircuit.Altium.Models.Sch;
+using OriginalCircuit.Altium.Serialization.Readers;
+using AltiumPinOrientation = OriginalCircuit.Eda.Enums.PinOrientation;
+using CorePinElectricalType = Lcsc2Ad.Core.Models.PinElectricalType;
+
+namespace Lcsc2Ad.Provider.Tests;
+
+public sealed class AltiumLibraryExporterTests
+{
+    [Fact]
+    public void Export_WritesAndReadsBackStrictLibrariesWithPins()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"lcsc2ad-altium-{Guid.NewGuid():N}");
+        try
+        {
+            var result = AltiumLibraryExporter.Export(CreateComponent(), directory);
+
+            Assert.True(File.Exists(result.SchematicLibraryPath));
+            Assert.True(File.Exists(result.PcbLibraryPath));
+            Assert.True(File.Exists(result.ValidationReportPath));
+            Assert.Equal(2, result.PinCount);
+            Assert.Equal(3, result.PadCount);
+
+            using var input = File.OpenRead(result.SchematicLibraryPath);
+            var component = Assert.IsType<SchComponent>(Assert.Single(new SchLibReader().Read(input).Components));
+            Assert.Equal("STRICT-IC", component.Name);
+            Assert.Equal("STRICT-IC", component.LibReference);
+            var pins = component.Pins.Cast<SchPin>().OrderBy(pin => pin.Designator).ToArray();
+            Assert.Equal(["1", "2"], pins.Select(pin => pin.Designator));
+            Assert.Equal(["VIN", "GND"], pins.Select(pin => pin.Name));
+            Assert.Equal(-2.5, pins[0].Location.X.ToMm(), 3);
+            Assert.Equal(1, pins[0].Location.Y.ToMm(), 3);
+            Assert.Equal(AltiumPinOrientation.Left, pins[0].Orientation);
+            Assert.Equal(2.5, pins[1].Location.X.ToMm(), 3);
+            Assert.Equal(-1, pins[1].Location.Y.ToMm(), 3);
+            Assert.Equal(AltiumPinOrientation.Right, pins[1].Orientation);
+            Assert.All(pins, pin =>
+            {
+                Assert.True(pin.ShowName);
+                Assert.True(pin.ShowDesignator);
+            });
+
+            using var report = JsonDocument.Parse(File.ReadAllText(result.ValidationReportPath));
+            Assert.True(report.RootElement.GetProperty("passed").GetBoolean());
+            var footprintReport = report.RootElement.GetProperty("footprint");
+            Assert.True(footprintReport.GetProperty("pinPadMappingExact").GetBoolean());
+            var pads = footprintReport.GetProperty("pads").EnumerateArray().ToArray();
+            Assert.Equal(3, pads.Length);
+            Assert.Equal("1", pads[0].GetProperty("designator").GetString());
+            Assert.Equal("RoundedRectangle", pads[0].GetProperty("shape").GetString());
+            Assert.Equal(1200, pads[0].GetProperty("sizeUm").GetProperty("width").GetInt64());
+            Assert.Equal(600, pads[0].GetProperty("sizeUm").GetProperty("height").GetInt64());
+            Assert.Equal(25, pads[0].GetProperty("cornerRadiusPercentage").GetByte());
+            Assert.Equal(1, pads[0].GetProperty("layerId").GetInt32());
+            Assert.Equal(JsonValueKind.Null, pads[0].GetProperty("hole").ValueKind);
+            Assert.Equal("Round", pads[1].GetProperty("hole").GetProperty("shape").GetString());
+            Assert.Equal(700, pads[1].GetProperty("hole").GetProperty("diameterUm").GetInt64());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Export_RejectsPinPadNumberMismatchWithoutPublishingFiles()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"lcsc2ad-altium-{Guid.NewGuid():N}");
+        try
+        {
+            var component = CreateComponent();
+            component = component with
+            {
+                Footprint = component.Footprint! with
+                {
+                    Pads = component.Footprint.Pads.Select(pad => pad.Number == "2" ? pad with { Number = "3" } : pad).ToArray()
+                }
+            };
+
+            var error = Assert.Throws<InvalidDataException>(() => AltiumLibraryExporter.Export(component, directory));
+            Assert.Contains("编号不一致", error.Message);
+            Assert.Empty(Directory.Exists(directory) ? Directory.EnumerateFiles(directory) : []);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Export_PreservesMultipleSchematicUnitsInSchLib()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"lcsc2ad-altium-{Guid.NewGuid():N}");
+        try
+        {
+            var source = CreateComponent();
+            var component = source with
+            {
+                Symbol = source.Symbol! with
+                {
+                    Pins = source.Symbol.Pins.Select((pin, index) => pin with { UnitIndex = index + 1 }).ToArray(),
+                    Lines = source.Symbol.Lines.Select((line, index) => line with { UnitIndex = index + 1 }).ToArray(),
+                    Rectangles = source.Symbol.Rectangles.Select(rectangle => rectangle with { UnitIndex = 1 }).ToArray(),
+                    UnitCount = 2
+                }
+            };
+
+            var result = AltiumLibraryExporter.Export(component, directory);
+            using var input = File.OpenRead(result.SchematicLibraryPath);
+            var libraryComponent = Assert.IsType<SchComponent>(Assert.Single(new SchLibReader().Read(input).Components));
+            Assert.Equal(2, libraryComponent.PartCount);
+            Assert.Equal([1, 2], libraryComponent.Pins.Cast<SchPin>().OrderBy(pin => pin.Designator).Select(pin => pin.OwnerPartId));
+
+            using var report = JsonDocument.Parse(File.ReadAllText(result.ValidationReportPath));
+            Assert.Equal(2, report.RootElement.GetProperty("schematic").GetProperty("unitCount").GetInt32());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Export_RejectsDuplicatePinNumbers()
+    {
+        var component = CreateComponent();
+        component = component with
+        {
+            Symbol = component.Symbol! with
+            {
+                Pins = component.Symbol.Pins.Select(pin => pin with { Number = "1" }).ToArray()
+            }
+        };
+
+        var error = Assert.Throws<InvalidDataException>(() => AltiumLibraryExporter.Export(component, Path.GetTempPath()));
+        Assert.Contains("重复", error.Message);
+    }
+
+    private static ComponentRecord CreateComponent() => new()
+    {
+        Source = "test",
+        SourcePartId = "C-STRICT-1",
+        ManufacturerPartNumber = "STRICT-IC",
+        Manufacturer = "Test",
+        Name = "Strict test IC",
+        Description = "Exporter round-trip fixture",
+        PackageName = "TEST-SO2",
+        ModelVersion = "test-1",
+        ContentHash = "fixture",
+        Symbol = new SymbolModel(
+        [
+            new SymbolPin("1", "VIN", new PointUm(-5000, 1000), 2500, PinOrientation.Right, CorePinElectricalType.Input),
+            new SymbolPin("2", "GND", new PointUm(5000, -1000), 2500, PinOrientation.Left, CorePinElectricalType.Power)
+        ],
+        [
+            new GraphicLine(new PointUm(-2500, -2500), new PointUm(2500, -2500)),
+            new GraphicLine(new PointUm(2500, -2500), new PointUm(2500, 2500))
+        ],
+        [new GraphicRectangle(new PointUm(-2500, 2500), new PointUm(2500, -2500))],
+        new BoundingBoxUm(-5000, -2500, 5000, 2500)),
+        Footprint = new FootprintModel(
+        [
+            new PadModel("1", new PointUm(-1000, 0), new SizeUm(1200, 600), PadKind.SurfaceMount, PadShape.RoundedRectangle),
+            new PadModel("2", new PointUm(1000, 0), new SizeUm(1400, 1400), PadKind.ThroughHole, PadShape.Circle, HoleSize: new SizeUm(700, 700)),
+            new PadModel("", new PointUm(0, 2500), new SizeUm(1200, 1200), PadKind.NonPlatedThroughHole, PadShape.Circle, HoleSize: new SizeUm(800, 800), IsMechanical: true)
+        ],
+        [new GraphicLine(new PointUm(-2500, -1500), new PointUm(2500, -1500), 150)],
+        new BoundingBoxUm(-2500, -1500, 2500, 3100),
+        new PointUm(0, 0))
+    };
+}

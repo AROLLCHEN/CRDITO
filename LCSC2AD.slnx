@@ -1,0 +1,29 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Lcsc2Ad.App/Lcsc2Ad.App.csproj" />
+    <Project Path="src/Lcsc2Ad.BridgeHost/Lcsc2Ad.BridgeHost.csproj" />
+    <Project Path="src/Lcsc2Ad.Core/Lcsc2Ad.Core.csproj" />
+    <Project Path="src/Lcsc2Ad.Ipc/Lcsc2Ad.Ipc.csproj" />
+    <Project Path="src/Lcsc2Ad.ModelConversion/Lcsc2Ad.ModelConversion.csproj" />
+    <Project Path="src/Lcsc2Ad.Persistence/Lcsc2Ad.Persistence.csproj" />
+    <Project Path="src/Lcsc2Ad.Preview/Lcsc2Ad.Preview.csproj" />
+    <Project Path="src/Lcsc2Ad.Providers.Lcsc/Lcsc2Ad.Providers.Lcsc.csproj" />
+    <Project Path="src/Lcsc2Ad.Providers.Models/Lcsc2Ad.Providers.Models.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Lcsc2Ad.Conversion.Tests/Lcsc2Ad.Conversion.Tests.csproj" />
+    <Project Path="tests/Lcsc2Ad.Core.Tests/Lcsc2Ad.Core.Tests.csproj" />
+    <Project Path="tests/Lcsc2Ad.GoldenFile.Tests/Lcsc2Ad.GoldenFile.Tests.csproj" />
+    <Project Path="tests/Lcsc2Ad.Ipc.Tests/Lcsc2Ad.Ipc.Tests.csproj" />
+    <Project Path="tests/Lcsc2Ad.Persistence.Tests/Lcsc2Ad.Persistence.Tests.csproj" />
+    <Project Path="tests/Lcsc2Ad.Provider.Tests/Lcsc2Ad.Provider.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Lcsc2Ad.Acceptance/Lcsc2Ad.Acceptance.csproj" />
+    <Project Path="tools/Lcsc2Ad.GoldenGenerator/Lcsc2Ad.GoldenGenerator.csproj" />
+    <Project Path="tools/Lcsc2Ad.StepBenchmark/Lcsc2Ad.StepBenchmark.csproj" />
+  </Folder>
+  <Folder Name="/altium/">
+    <Project Path="altium/LCSC2ADPlacementExtension/LCSC2ADPlacementExtension.csproj" />
+  </Folder>
+</Solution>

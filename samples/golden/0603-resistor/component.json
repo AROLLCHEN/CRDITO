@@ -1,0 +1,285 @@
+{
+  "source": "Mock",
+  "sourcePartId": "C-MOCK-0603-R",
+  "manufacturerPartNumber": "RC0603FR-0710KL",
+  "manufacturer": "LCSC2AD Test Fixtures",
+  "name": "10 kΩ 0603 电阻",
+  "description": "用于离线开发的 10 kΩ、1%、0603 电阻测试数据，不代表实时商品信息。",
+  "category": "电阻/贴片电阻",
+  "packageName": "0603",
+  "datasheetUrl": null,
+  "productUrl": null,
+  "stock": 125000,
+  "metadataUpdatedAt": "2026-01-01T00:00:00+00:00",
+  "supplyDataUpdatedAt": "2026-01-01T00:00:00+00:00",
+  "parameters": {
+    "阻值": "10 kΩ",
+    "精度": "±1%",
+    "额定功率": "0.1 W",
+    "EnglishName": "0603 resistor",
+    "数据性质": "Mock，仅用于离线验证"
+  },
+  "priceTiers": [
+    {
+      "minimumQuantity": 1,
+      "unitPrice": 0.10,
+      "currency": "CNY"
+    },
+    {
+      "minimumQuantity": 100,
+      "unitPrice": 0.07,
+      "currency": "CNY"
+    }
+  ],
+  "symbol": {
+    "pins": [
+      {
+        "number": "1",
+        "name": "1",
+        "connectionPoint": {
+          "x": -5000,
+          "y": 0
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 0,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "2",
+        "name": "2",
+        "connectionPoint": {
+          "x": 5000,
+          "y": 0
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 0,
+        "isVisible": true,
+        "unitIndex": 1
+      }
+    ],
+    "lines": [
+      {
+        "start": {
+          "x": -2500,
+          "y": 0
+        },
+        "end": {
+          "x": -1800,
+          "y": 0
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -1800,
+          "y": 0
+        },
+        "end": {
+          "x": -1200,
+          "y": -1200
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -1200,
+          "y": -1200
+        },
+        "end": {
+          "x": -600,
+          "y": 1200
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -600,
+          "y": 1200
+        },
+        "end": {
+          "x": 0,
+          "y": -1200
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 0,
+          "y": -1200
+        },
+        "end": {
+          "x": 600,
+          "y": 1200
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 600,
+          "y": 1200
+        },
+        "end": {
+          "x": 1200,
+          "y": -1200
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 1200,
+          "y": -1200
+        },
+        "end": {
+          "x": 1800,
+          "y": 0
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 1800,
+          "y": 0
+        },
+        "end": {
+          "x": 2500,
+          "y": 0
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      }
+    ],
+    "rectangles": [],
+    "boundingBox": {
+      "minimumX": -5000,
+      "minimumY": -1500,
+      "maximumX": 5000,
+      "maximumY": 1500,
+      "width": 10000,
+      "height": 3000
+    },
+    "unitCount": 1
+  },
+  "footprint": {
+    "pads": [
+      {
+        "number": "1",
+        "center": {
+          "x": -800,
+          "y": 0
+        },
+        "size": {
+          "width": 900,
+          "height": 900
+        },
+        "kind": 0,
+        "shape": 1,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "2",
+        "center": {
+          "x": 800,
+          "y": 0
+        },
+        "size": {
+          "width": 900,
+          "height": 900
+        },
+        "kind": 0,
+        "shape": 1,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      }
+    ],
+    "silkScreen": [
+      {
+        "start": {
+          "x": -1600,
+          "y": -800
+        },
+        "end": {
+          "x": 1600,
+          "y": -800
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 1600,
+          "y": -800
+        },
+        "end": {
+          "x": 1600,
+          "y": 800
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 1600,
+          "y": 800
+        },
+        "end": {
+          "x": -1600,
+          "y": 800
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -1600,
+          "y": 800
+        },
+        "end": {
+          "x": -1600,
+          "y": -800
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -1850,
+          "y": 800
+        },
+        "end": {
+          "x": -1100,
+          "y": 800
+        },
+        "widthUm": 250,
+        "unitIndex": 1
+      }
+    ],
+    "boundingBox": {
+      "minimumX": -1600,
+      "minimumY": -800,
+      "maximumX": 1600,
+      "maximumY": 800,
+      "width": 3200,
+      "height": 1600
+    },
+    "origin": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "threeDModel": null,
+  "modelVersion": "mock-2",
+  "contentHash": "d9ec7699d41edf241f534e67587b762533fcbde50ddc04e8bb8a1acfbaf6f971"
+}

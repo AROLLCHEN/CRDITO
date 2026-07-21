@@ -1,0 +1,5 @@
+PL PLLCSC2ADPlacement:ProcessPendingPlacement Command='LCSC2ADPlacement:ProcessPendingPlacement' Caption='LCSC2AD Place Pending' Description='Place the newest LCSC2AD component request in the active schematic' End
+
+Insertion MNSchematic_LCSC2ADPlacement TargetID='MNSchematic_Tools10' InsertType='Before' RefID0='MNSchematic_Tools300'
+    Link MNSchematic_LCSC2ADPlacement1 PLID='PLLCSC2ADPlacement:ProcessPendingPlacement' End
+End

@@ -1,0 +1,44 @@
+namespace Lcsc2Ad.Core.Models;
+
+public sealed record SymbolPin(
+    string Number,
+    string Name,
+    PointUm ConnectionPoint,
+    long LengthUm,
+    PinOrientation Orientation,
+    PinElectricalType ElectricalType = PinElectricalType.Passive,
+    bool IsVisible = true,
+    int UnitIndex = 1);
+
+public sealed record GraphicLine(PointUm Start, PointUm End, long WidthUm = 100, int UnitIndex = 1);
+
+public sealed record GraphicRectangle(PointUm TopLeft, PointUm BottomRight, long WidthUm = 100, int UnitIndex = 1);
+
+public sealed record SymbolModel(
+    IReadOnlyList<SymbolPin> Pins,
+    IReadOnlyList<GraphicLine> Lines,
+    IReadOnlyList<GraphicRectangle> Rectangles,
+    BoundingBoxUm BoundingBox,
+    int UnitCount = 1);
+
+public sealed record PadModel(
+    string Number,
+    PointUm Center,
+    SizeUm Size,
+    PadKind Kind,
+    PadShape Shape,
+    long RotationDegrees = 0,
+    SizeUm? HoleSize = null,
+    bool IsMechanical = false);
+
+public sealed record FootprintModel(
+    IReadOnlyList<PadModel> Pads,
+    IReadOnlyList<GraphicLine> SilkScreen,
+    BoundingBoxUm BoundingBox,
+    PointUm Origin);
+
+public sealed record ThreeDModel(
+    string FileName,
+    string ContentHash,
+    string? LocalPath = null,
+    string? SourceUri = null);

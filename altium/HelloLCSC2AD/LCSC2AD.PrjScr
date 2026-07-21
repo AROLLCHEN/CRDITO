@@ -1,0 +1,13 @@
+[Design]
+Version=1.0
+HierarchyMode=0
+OutputPath=
+
+[Document1]
+DocumentPath=HelloLCSC2AD.pas
+AnnotationEnabled=1
+AnnotateStartValue=1
+AnnotationIgnoreSelected=0
+
+[Generic_ScriptingSystem]
+StartProcName=HelloLCSC2AD.pas>HelloLCSC2AD

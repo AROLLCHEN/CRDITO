@@ -1,0 +1,1327 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Lcsc2Ad.Core.Models;
+using Lcsc2Ad.Core.Providers;
+
+namespace Lcsc2Ad.Providers.Models;
+
+public sealed record JlcEdaResourceBundle(
+    ComponentRecord Component,
+    string? SymbolSourcePath,
+    string? FootprintSourcePath,
+    string? StepPath);
+
+/// <summary>
+/// 用户主动选择后使用的实验性嘉立创 EDA 在线模型源。
+/// 该源只执行按需查询，默认不启用，不读取 Cookie，也不绕过登录或验证码。
+/// </summary>
+public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposable
+{
+    public const string SourceName = "嘉立创EDA在线模型（实验）";
+
+    private const string ApiRoot = "https://pro.lceda.cn/api/";
+    private const string ModelRoot = "https://modules.lceda.cn/qAxj6KHrDKw4blvCG8QJPs7Y/";
+    private const int MaximumJsonBytes = 16 * 1024 * 1024;
+    private const long MaximumStepBytes = 64L * 1024 * 1024;
+    private static readonly JsonSerializerOptions ExportJsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
+    private readonly string _cacheRoot;
+    private readonly SemaphoreSlim _requestGate = new(1, 1);
+    private readonly Dictionary<string, JlcEdaResourceBundle> _bundles = new(StringComparer.OrdinalIgnoreCase);
+    private DateTimeOffset _lastRequestAt = DateTimeOffset.MinValue;
+
+    public JlcEdaOnlineProvider(string cacheRoot, HttpClient? httpClient = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(cacheRoot);
+        _cacheRoot = Path.GetFullPath(cacheRoot);
+        Directory.CreateDirectory(_cacheRoot);
+        _ownsHttpClient = httpClient is null;
+        _httpClient = httpClient ?? new HttpClient
+        {
+            BaseAddress = new Uri(ApiRoot),
+            Timeout = TimeSpan.FromSeconds(30)
+        };
+        _httpClient.DefaultRequestHeaders.UserAgent.Clear();
+        _httpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LCSC2AD", "1.1"));
+        _httpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("(+user-initiated-model-preview)"));
+    }
+
+    public async Task<SearchResult> SearchAsync(SearchQuery query, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (string.IsNullOrWhiteSpace(query.Text))
+        {
+            return new SearchResult([]);
+        }
+
+        using var document = await SearchProductsAsync(query.Text.Trim(), cancellationToken).ConfigureAwait(false);
+        var products = GetRequiredResult(document.RootElement).GetProperty("productList");
+        var items = products.EnumerateArray()
+            .Select(MapSearchProduct)
+            .Where(component => !query.InStockOnly || component.Stock > 0)
+            .Where(component => !query.HasEdaModelOnly || HasModelReference(component))
+            .OrderByDescending(component => string.Equals(component.SourcePartId, query.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        return new SearchResult(items);
+    }
+
+    public async Task<ComponentRecord> GetDetailsAsync(string sourcePartId, CancellationToken cancellationToken) =>
+        (await GetBundleAsync(sourcePartId, cancellationToken).ConfigureAwait(false)).Component;
+
+    public async Task<JlcEdaResourceBundle> GetBundleAsync(string sourcePartId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePartId);
+        var normalized = sourcePartId.Trim().ToUpperInvariant();
+        lock (_bundles)
+        {
+            if (_bundles.TryGetValue(normalized, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        using var search = await SearchProductsAsync(normalized, cancellationToken).ConfigureAwait(false);
+        var product = GetRequiredResult(search.RootElement).GetProperty("productList").EnumerateArray()
+            .FirstOrDefault(item => string.Equals(GetString(item, "code"), normalized, StringComparison.OrdinalIgnoreCase));
+        if (product.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new KeyNotFoundException($"未找到立创编号 {normalized}。请从搜索结果中选择准确编号。");
+        }
+
+        var baseComponent = MapSearchProduct(product);
+        var deviceUuid = GetString(product, "hasDevice");
+        if (string.IsNullOrWhiteSpace(deviceUuid))
+        {
+            throw new InvalidDataException($"器件 {normalized} 没有关联的 EDA Device。");
+        }
+
+        using var deviceDocument = await PostFormAsync(
+            "devices/searchByIds",
+            new Dictionary<string, string> { ["uuids[]"] = deviceUuid },
+            cancellationToken).ConfigureAwait(false);
+        var device = FirstResult(deviceDocument.RootElement);
+        var attributes = device.TryGetProperty("attributes", out var attributeElement) && attributeElement.ValueKind == JsonValueKind.Object
+            ? attributeElement
+            : throw new InvalidDataException($"器件 {normalized} 的 Device 响应缺少 attributes。");
+
+        var symbolUuid = GetString(attributes, "Symbol");
+        var footprintUuid = GetString(attributes, "Footprint");
+        var modelUuid = GetString(attributes, "3D Model");
+        var componentCache = Path.Combine(_cacheRoot, SanitizeFileName(normalized));
+        Directory.CreateDirectory(componentCache);
+
+        SymbolModel? symbol = null;
+        FootprintModel? footprint = null;
+        ThreeDModel? threeDModel = null;
+        string? symbolPath = null;
+        string? footprintPath = null;
+        string? stepPath = null;
+        var contentHashes = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(symbolUuid))
+        {
+            var resource = await TryGetComponentResourceAsync(symbolUuid, cancellationToken).ConfigureAwait(false);
+            symbolPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.symbol.easyeda-pro.jsonl");
+            if (resource is not null)
+            {
+                symbol = EasyEdaProParser.ParseSymbol(resource.DataStr);
+                await WriteTextIfChangedAsync(symbolPath, resource.DataStr, cancellationToken).ConfigureAwait(false);
+                contentHashes.Add(Sha256(resource.DataStr));
+            }
+            else
+            {
+                symbol = TryReadCachedSymbol(symbolPath);
+                if (symbol is null)
+                {
+                    symbolPath = null;
+                }
+                else
+                {
+                    contentHashes.Add(Sha256(await File.ReadAllTextAsync(symbolPath, cancellationToken).ConfigureAwait(false)));
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(footprintUuid))
+        {
+            var resource = await TryGetComponentResourceAsync(footprintUuid, cancellationToken).ConfigureAwait(false);
+            footprintPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.footprint.easyeda-pro.jsonl");
+            if (resource is not null)
+            {
+                footprint = EasyEdaProParser.ParseFootprint(resource.DataStr);
+                await WriteTextIfChangedAsync(footprintPath, resource.DataStr, cancellationToken).ConfigureAwait(false);
+                contentHashes.Add(Sha256(resource.DataStr));
+            }
+            else
+            {
+                footprint = TryReadCachedFootprint(footprintPath);
+                if (footprint is null)
+                {
+                    footprintPath = null;
+                }
+                else
+                {
+                    contentHashes.Add(Sha256(await File.ReadAllTextAsync(footprintPath, cancellationToken).ConfigureAwait(false)));
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(modelUuid))
+        {
+            var resource = await TryGetComponentResourceAsync(modelUuid, cancellationToken).ConfigureAwait(false);
+            if (resource is not null)
+            {
+                using var modelData = JsonDocument.Parse(resource.DataStr);
+                var modelFile = GetString(modelData.RootElement, "model");
+                if (!string.IsNullOrWhiteSpace(modelFile))
+                {
+                    var modelUrl = new Uri(ModelRoot + Uri.EscapeDataString(modelFile));
+                    stepPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}-{SanitizeFileName(modelFile)}.step");
+                    var stepHash = await DownloadStepIfNeededAsync(modelUrl, stepPath, cancellationToken).ConfigureAwait(false);
+                    threeDModel = new ThreeDModel(Path.GetFileName(stepPath), stepHash, stepPath, modelUrl.ToString());
+                    contentHashes.Add(stepHash);
+                }
+            }
+        }
+
+        var parameters = new Dictionary<string, string>(baseComponent.Parameters, StringComparer.Ordinal);
+        foreach (var property in attributes.EnumerateObject())
+        {
+            var value = PrimitiveToString(property.Value);
+            if (!string.IsNullOrWhiteSpace(value) && value.Length <= 4096)
+            {
+                parameters[property.Name] = value;
+            }
+        }
+
+        parameters["JLC EDA Device UUID"] = deviceUuid;
+        parameters["JLC EDA Symbol UUID"] = symbolUuid ?? string.Empty;
+        parameters["JLC EDA Footprint UUID"] = footprintUuid ?? string.Empty;
+        parameters["JLC EDA 3D UUID"] = modelUuid ?? string.Empty;
+        parameters["Online model mode"] = "Experimental, user initiated, cached";
+
+        var compositeHash = Sha256(string.Join("|", contentHashes.Prepend(baseComponent.ContentHash)));
+        var component = baseComponent with
+        {
+            Parameters = parameters,
+            Symbol = symbol,
+            Footprint = footprint,
+            ThreeDModel = threeDModel,
+            ModelVersion = "easyeda-pro-symbol-1.1-footprint-1.8",
+            ContentHash = compositeHash,
+            MetadataUpdatedAt = DateTimeOffset.UtcNow
+        };
+        var bundle = new JlcEdaResourceBundle(component, symbolPath, footprintPath, stepPath);
+        lock (_bundles)
+        {
+            _bundles[normalized] = bundle;
+        }
+
+        return bundle;
+    }
+
+    public async Task<IReadOnlyList<string>> ExportBundleAsync(
+        string sourcePartId,
+        string destinationDirectory,
+        CancellationToken cancellationToken = default,
+        string? componentName = null,
+        string? footprintName = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
+        var destination = Path.GetFullPath(destinationDirectory);
+        Directory.CreateDirectory(destination);
+        var bundle = await GetBundleAsync(sourcePartId, cancellationToken).ConfigureAwait(false);
+        var stem = SanitizeFileName(bundle.Component.SourcePartId);
+        var written = new List<string>();
+
+        CopyResource(bundle.SymbolSourcePath, Path.Combine(destination, $"{stem}.symbol.easyeda-pro.jsonl"), written);
+        CopyResource(bundle.FootprintSourcePath, Path.Combine(destination, $"{stem}.footprint.easyeda-pro.jsonl"), written);
+        CopyResource(bundle.StepPath, Path.Combine(destination, $"{stem}.step"), written);
+
+        var componentPath = Path.Combine(destination, $"{stem}.component.json");
+        await File.WriteAllTextAsync(
+            componentPath,
+            JsonSerializer.Serialize(bundle.Component, ExportJsonOptions),
+            Encoding.UTF8,
+            cancellationToken).ConfigureAwait(false);
+        written.Add(componentPath);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var altium = await NpnpDirectLibraryExporter.ExportAsync(
+            bundle.Component,
+            destination,
+            cancellationToken,
+            bundle.SymbolSourcePath,
+            bundle.FootprintSourcePath,
+            bundle.StepPath,
+            componentName,
+            footprintName).ConfigureAwait(false);
+        written.Add(altium.SchematicLibraryPath);
+        written.Add(altium.PcbLibraryPath);
+        written.Add(altium.ValidationReportPath);
+        return written;
+    }
+
+    private async Task<JsonDocument> SearchProductsAsync(string keyword, CancellationToken cancellationToken) =>
+        await PostFormAsync(
+            "eda/product/search",
+            new Dictionary<string, string>
+            {
+                ["keyword"] = keyword,
+                ["needAggs"] = "true",
+                ["currPage"] = "1",
+                ["pageSize"] = "10"
+            },
+            cancellationToken).ConfigureAwait(false);
+
+    private async Task<ComponentResource?> TryGetComponentResourceAsync(string uuid, CancellationToken cancellationToken)
+    {
+        using var document = await PostFormAsync(
+            "components/searchByIds?forceOnline=1",
+            new Dictionary<string, string>
+            {
+                ["uuids[]"] = uuid,
+                ["dataStr"] = "yes"
+            },
+            cancellationToken).ConfigureAwait(false);
+        var result = GetRequiredResult(document.RootElement);
+        if (result.ValueKind != JsonValueKind.Array || result.GetArrayLength() == 0)
+        {
+            return null;
+        }
+
+        var resource = result[0];
+        var dataStr = GetString(resource, "dataStr");
+        if (string.IsNullOrWhiteSpace(dataStr))
+        {
+            throw new InvalidDataException($"EDA 资源 {uuid} 没有返回 dataStr。");
+        }
+
+        return new ComponentResource(GetString(resource, "title") ?? uuid, dataStr);
+    }
+
+    private static SymbolModel? TryReadCachedSymbol(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return EasyEdaProParser.ParseSymbol(File.ReadAllText(path));
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    private static FootprintModel? TryReadCachedFootprint(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return EasyEdaProParser.ParseFootprint(File.ReadAllText(path));
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<JsonDocument> PostFormAsync(
+        string relativeUri,
+        IReadOnlyDictionary<string, string> fields,
+        CancellationToken cancellationToken)
+    {
+        await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var remaining = TimeSpan.FromMilliseconds(250) - (DateTimeOffset.UtcNow - _lastRequestAt);
+            if (remaining > TimeSpan.Zero)
+            {
+                await Task.Delay(remaining, cancellationToken).ConfigureAwait(false);
+            }
+
+            using var content = new FormUrlEncodedContent(fields);
+            using var response = await _httpClient.PostAsync(relativeUri, content, cancellationToken).ConfigureAwait(false);
+            _lastRequestAt = DateTimeOffset.UtcNow;
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                throw new HttpRequestException("嘉立创EDA在线接口触发限流，请稍后手动重试。", null, response.StatusCode);
+            }
+
+            response.EnsureSuccessStatusCode();
+            var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            if (bytes.Length == 0 || bytes.Length > MaximumJsonBytes)
+            {
+                throw new InvalidDataException($"EDA 接口响应大小异常：{bytes.Length} 字节。");
+            }
+
+            var document = JsonDocument.Parse(bytes);
+            if (document.RootElement.ValueKind == JsonValueKind.String && document.RootElement.GetString() is { Length: > 0 } nestedJson)
+            {
+                document.Dispose();
+                document = JsonDocument.Parse(nestedJson);
+            }
+
+            ValidateEnvelope(document.RootElement);
+            return document;
+        }
+        finally
+        {
+            _requestGate.Release();
+        }
+    }
+
+    private async Task<string> DownloadStepIfNeededAsync(Uri uri, string targetPath, CancellationToken cancellationToken)
+    {
+        if (File.Exists(targetPath))
+        {
+            return await HashFileAsync(targetPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        var temporaryPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentLength is > MaximumStepBytes)
+            {
+                throw new InvalidDataException($"STEP 文件超过 {MaximumStepBytes / 1024 / 1024} MB 安全上限。");
+            }
+
+            await using var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using var output = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, true);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = new byte[64 * 1024];
+            long total = 0;
+            while (true)
+            {
+                var read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+                if (total > MaximumStepBytes)
+                {
+                    throw new InvalidDataException($"STEP 文件超过 {MaximumStepBytes / 1024 / 1024} MB 安全上限。");
+                }
+
+                hash.AppendData(buffer, 0, read);
+                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            }
+
+            await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+            if (total < 128)
+            {
+                throw new InvalidDataException("下载的 STEP 文件内容过短。");
+            }
+
+            output.Close();
+            var prefixLength = (int)Math.Min(1024, total);
+            var prefix = new byte[prefixLength];
+            await using (var validation = File.OpenRead(temporaryPath))
+            {
+                _ = await validation.ReadAsync(prefix, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!Encoding.ASCII.GetString(prefix).Contains("ISO-10303-21", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("下载内容不是有效的 ISO-10303-21 STEP 文件。");
+            }
+
+            File.Move(temporaryPath, targetPath, overwrite: false);
+            return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+        }
+    }
+
+    private static ComponentRecord MapSearchProduct(JsonElement product)
+    {
+        var code = RequiredString(product, "code");
+        var model = GetString(product, "model") ?? code;
+        long? stock = long.TryParse(GetString(product, "stockNumber"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedStock)
+            ? parsedStock
+            : null;
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["JLC EDA Device UUID"] = GetString(product, "hasDevice") ?? string.Empty,
+            ["Package"] = GetString(product, "standard") ?? string.Empty,
+            ["Category"] = GetString(product, "catalogName") ?? string.Empty,
+            ["Experimental online source"] = "User initiated; no cookies; no background crawling"
+        };
+        var prices = new List<PriceTier>();
+        if (product.TryGetProperty("priceList", out var priceList) && priceList.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var price in priceList.EnumerateArray())
+            {
+                if (TryGetInt64(price, "startNumber", out var quantity) && TryGetDecimal(price, "price", out var unitPrice))
+                {
+                    prices.Add(new PriceTier(quantity, unitPrice, "CNY"));
+                }
+            }
+        }
+
+        var id = GetString(product, "id");
+        var pdf = GetString(product, "pdfFileUrl");
+        var datasheet = string.IsNullOrWhiteSpace(pdf)
+            ? null
+            : pdf.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                ? pdf
+                : "https://atta.szlcsc.com" + (pdf.StartsWith('/') ? pdf : "/" + pdf);
+        var snapshot = string.Join("|", code, model, GetString(product, "brandName"), stock, GetString(product, "updateTime"));
+        return new ComponentRecord
+        {
+            Source = SourceName,
+            SourcePartId = code,
+            ManufacturerPartNumber = model,
+            Manufacturer = GetString(product, "brandName") ?? "未知厂商",
+            Name = model,
+            Description = GetString(product, "name"),
+            Category = GetString(product, "catalogName"),
+            PackageName = GetString(product, "standard"),
+            DatasheetUrl = datasheet,
+            ProductUrl = string.IsNullOrWhiteSpace(id) ? null : $"https://item.szlcsc.com/{Uri.EscapeDataString(id)}.html",
+            Stock = stock,
+            MetadataUpdatedAt = DateTimeOffset.UtcNow,
+            SupplyDataUpdatedAt = DateTimeOffset.UtcNow,
+            Parameters = parameters,
+            PriceTiers = prices,
+            ModelVersion = "online-model-not-loaded",
+            ContentHash = Sha256(snapshot)
+        };
+    }
+
+    private static bool HasModelReference(ComponentRecord component) =>
+        component.Parameters.TryGetValue("JLC EDA Device UUID", out var uuid) && !string.IsNullOrWhiteSpace(uuid);
+
+    private static JsonElement GetRequiredResult(JsonElement root) =>
+        root.TryGetProperty("result", out var result)
+            ? result
+            : throw new InvalidDataException("EDA 接口响应缺少 result。");
+
+    private static JsonElement FirstResult(JsonElement root)
+    {
+        var result = GetRequiredResult(root);
+        if (result.ValueKind != JsonValueKind.Array || result.GetArrayLength() == 0)
+        {
+            throw new InvalidDataException("EDA 接口没有返回资源记录。");
+        }
+
+        return result[0];
+    }
+
+    private static void ValidateEnvelope(JsonElement root)
+    {
+        int? code = root.TryGetProperty("code", out var value) && value.TryGetInt32(out var parsed) ? parsed : null;
+        var success = root.TryGetProperty("success", out var successValue) && successValue.ValueKind == JsonValueKind.True;
+        var ok = root.TryGetProperty("ok", out var okValue) && okValue.ValueKind == JsonValueKind.True;
+        if (code is not (0 or 200) && !success && !ok)
+        {
+            throw new InvalidDataException($"EDA 接口返回失败状态 code={code?.ToString() ?? "missing"}。");
+        }
+    }
+
+    private static string RequiredString(JsonElement element, string name) =>
+        GetString(element, name) is { Length: > 0 } value
+            ? value
+            : throw new InvalidDataException($"EDA 响应缺少字段 {name}。");
+
+    private static string? GetString(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value)
+            ? PrimitiveToString(value)
+            : null;
+
+    private static string? PrimitiveToString(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => value.GetRawText(),
+        _ => null
+    };
+
+    private static bool TryGetInt64(JsonElement element, string name, out long value)
+    {
+        value = 0;
+        return element.TryGetProperty(name, out var property) &&
+               (property.TryGetInt64(out value) || long.TryParse(property.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value));
+    }
+
+    private static bool TryGetDecimal(JsonElement element, string name, out decimal value)
+    {
+        value = 0;
+        return element.TryGetProperty(name, out var property) &&
+               (property.TryGetDecimal(out value) || decimal.TryParse(property.ToString(), NumberStyles.Number, CultureInfo.InvariantCulture, out value));
+    }
+
+    private static async Task WriteTextIfChangedAsync(string path, string content, CancellationToken cancellationToken)
+    {
+        if (File.Exists(path) && string.Equals(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false), content, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await File.WriteAllTextAsync(temporaryPath, content, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+        }
+    }
+
+    private static async Task<string> HashFileAsync(string path, CancellationToken cancellationToken)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, true);
+        var hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static void CopyResource(string? source, string destination, ICollection<string> written)
+    {
+        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
+        {
+            return;
+        }
+
+        File.Copy(source, destination, overwrite: true);
+        written.Add(destination);
+    }
+
+    private static string SanitizeFileName(string value)
+    {
+        var invalid = Path.GetInvalidFileNameChars().ToHashSet();
+        var sanitized = new string(value.Select(character => invalid.Contains(character) ? '_' : character).ToArray()).Trim();
+        return string.IsNullOrWhiteSpace(sanitized) ? "component" : sanitized;
+    }
+
+    private static string Sha256(string value) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+
+    public void Dispose()
+    {
+        _requestGate.Dispose();
+        if (_ownsHttpClient)
+        {
+            _httpClient.Dispose();
+        }
+    }
+
+    private sealed record ComponentResource(string Title, string DataStr);
+}
+
+public static class EasyEdaProParser
+{
+    private const double SymbolUnitUm = 254.0;
+    private const double FootprintUnitUm = 25.4;
+
+    public static SymbolModel ParseSymbol(string dataStr)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataStr);
+        var pins = new Dictionary<string, MutablePin>(StringComparer.Ordinal);
+        var lines = new List<GraphicLine>();
+        var rectangles = new List<GraphicRectangle>();
+        var bounds = new List<PointUm>();
+        BoundingBoxUm? declaredBounds = null;
+        var currentUnit = 0;
+
+        foreach (var item in ParseLines(dataStr))
+        {
+            var type = GetArrayString(item, 0);
+            switch (type)
+            {
+                case "PART":
+                    // A single EasyEDA Pro symbol file may contain many PART records.
+                    // Each PART is an independently placeable schematic unit in Altium.
+                    currentUnit++;
+                    if (item.GetArrayLength() > 2 && item[2].ValueKind == JsonValueKind.Object && item[2].TryGetProperty("BBOX", out var bbox))
+                    {
+                        declaredBounds = ParseBoundingBox(bbox, SymbolUnitUm);
+                    }
+                    break;
+                case "PIN" when item.GetArrayLength() >= 8:
+                    {
+                        var id = GetArrayString(item, 1) ?? Guid.NewGuid().ToString("N");
+                        var point = Point(item[4].GetDouble(), item[5].GetDouble(), SymbolUnitUm);
+                        var length = Scale(item[6].GetDouble(), SymbolUnitUm);
+                        var rotation = item[7].GetDouble();
+                        pins[id] = new MutablePin(id, point, length, ToPinOrientation(rotation), Math.Max(1, currentUnit));
+                        bounds.Add(point);
+                        bounds.Add(PinInnerPoint(point, length, ToPinOrientation(rotation)));
+                        break;
+                    }
+                case "ATTR" when item.GetArrayLength() > 4:
+                    {
+                        var parent = GetArrayString(item, 2);
+                        if (parent is not null && pins.TryGetValue(parent, out var pin))
+                        {
+                            var name = GetArrayString(item, 3);
+                            var value = GetArrayString(item, 4) ?? string.Empty;
+                            if (string.Equals(name, "NAME", StringComparison.OrdinalIgnoreCase))
+                            {
+                                pin.Name = value;
+                            }
+                            else if (string.Equals(name, "NUMBER", StringComparison.OrdinalIgnoreCase))
+                            {
+                                pin.Number = value;
+                            }
+                            else if (string.Equals(name, "Pin Type", StringComparison.OrdinalIgnoreCase))
+                            {
+                                pin.ElectricalType = ToElectricalType(value);
+                            }
+                        }
+
+                        break;
+                    }
+                case "RECT" when item.GetArrayLength() >= 6:
+                    {
+                        var first = Point(item[2].GetDouble(), item[3].GetDouble(), SymbolUnitUm);
+                        var second = Point(item[4].GetDouble(), item[5].GetDouble(), SymbolUnitUm);
+                        rectangles.Add(new GraphicRectangle(first, second, UnitIndex: Math.Max(1, currentUnit)));
+                        bounds.Add(first);
+                        bounds.Add(second);
+                        break;
+                    }
+                case "ELLIPSE" when item.GetArrayLength() >= 6:
+                    AddEllipseAsLines(
+                        lines,
+                        item[2].GetDouble(),
+                        item[3].GetDouble(),
+                        item[4].GetDouble(),
+                        item[5].GetDouble(),
+                        SymbolUnitUm,
+                        bounds,
+                        Math.Max(1, currentUnit));
+                    break;
+                case "POLY":
+                    AddPathArrays(item, lines, SymbolUnitUm, bounds, Math.Max(1, currentUnit));
+                    break;
+            }
+        }
+
+        if (pins.Count == 0)
+        {
+            throw new InvalidDataException("EasyEDA Pro 原理图数据没有 PIN 图元。");
+        }
+
+        var symbolPins = pins.Values.Select(pin => new SymbolPin(
+            string.IsNullOrWhiteSpace(pin.Number) ? "?" : pin.Number,
+            pin.Name,
+            pin.Point,
+            pin.LengthUm,
+            pin.Orientation,
+            pin.ElectricalType,
+            UnitIndex: pin.UnitIndex)).ToArray();
+        if (declaredBounds is { } box)
+        {
+            bounds.Add(new PointUm(box.MinimumX, box.MinimumY));
+            bounds.Add(new PointUm(box.MaximumX, box.MaximumY));
+        }
+
+        // 嘉立创源文件中的 PART 就是原理图单元的唯一依据。不能根据引脚数量
+        // 自动拆分，否则预览、导出库和嘉立创原始分页会出现不一致。
+        return new SymbolModel(symbolPins, lines, rectangles, CalculateBounds(bounds), Math.Max(1, currentUnit));
+    }
+
+    public static FootprintModel ParseFootprint(string dataStr)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataStr);
+        var pads = new List<PadModel>();
+        var silk = new List<GraphicLine>();
+        var bounds = new List<PointUm>();
+        var documentCircleMarkers = new List<(double X, double Y, double Radius)>();
+        var multilayerFillCircles = new List<(double X, double Y, double Radius)>();
+
+        foreach (var item in ParseLines(dataStr))
+        {
+            var type = GetArrayString(item, 0);
+            switch (type)
+            {
+                case "PAD" when item.GetArrayLength() > 14:
+                    {
+                        var layer = item[4].TryGetInt32(out var parsedLayer) ? parsedLayer : 0;
+                        var number = GetArrayString(item, 5) ?? string.Empty;
+                        var center = Point(item[6].GetDouble(), item[7].GetDouble(), FootprintUnitUm, invertY: false);
+                        var shapeData = item[10];
+                        var (width, height) = ParsePadDimensions(shapeData, number);
+                        var explicitPlacementRotation = item[8].TryGetDouble(out var placementAngle)
+                            ? NormalizeAngle(placementAngle)
+                            : 0;
+                        var hasExplicitPlacementRotation = explicitPlacementRotation != 0;
+                        var sourceRotation = hasExplicitPlacementRotation
+                            ? explicitPlacementRotation
+                            : NormalizeAngle(item[14].GetDouble());
+                        var rotation = NormalizeAngle(sourceRotation);
+                        // Both EasyEDA Pro PAD encodings occur in real library files. Older
+                        // records leave item[8] at zero and store page-aligned width/height,
+                        // with the effective orientation in item[14]. Newer records provide the
+                        // actual placement angle in item[8] and retain local width/height. Only
+                        // the page-aligned variant needs its dimensions swapped at a quarter turn.
+                        var size = !hasExplicitPlacementRotation && IsQuarterTurn(sourceRotation)
+                            ? new SizeUm(Scale(height, FootprintUnitUm), Scale(width, FootprintUnitUm))
+                            : new SizeUm(Scale(width, FootprintUnitUm), Scale(height, FootprintUnitUm));
+                        // EasyEDA Pro currently emits both PAD layouts in production data:
+                        // older records store the drill after the copper shape (item 11), while
+                        // newer through-hole records store it before the copper shape (item 9).
+                        var hole = ParseHole(item[11]) ?? ParseHole(item[9]);
+                        if (hole is { } pageAlignedHole && !hasExplicitPlacementRotation && IsQuarterTurn(sourceRotation))
+                        {
+                            hole = new SizeUm(pageAlignedHole.Height, pageAlignedHole.Width);
+                        }
+                        var mechanical = string.IsNullOrWhiteSpace(number);
+                        var kind = hole is null
+                            ? PadKind.SurfaceMount
+                            : mechanical
+                                ? PadKind.NonPlatedThroughHole
+                                : PadKind.ThroughHole;
+                        var pad = new PadModel(
+                            number,
+                            center,
+                            size,
+                            kind,
+                            ToPadShape(GetArrayString(shapeData, 0)),
+                            rotation,
+                            hole,
+                            mechanical);
+                        pads.Add(pad);
+                        AddPadBounds(bounds, pad);
+                        _ = layer;
+                        break;
+                    }
+                case "POLY" when item.GetArrayLength() > 6 && IsLayer(item[4], 13):
+                    AddCircleShapes(item[6], documentCircleMarkers);
+                    break;
+                case "FILL" when item.GetArrayLength() > 7 && IsLayer(item[4], 12):
+                    AddCircleShapes(item[7], multilayerFillCircles);
+                    break;
+                case "POLY" when item.GetArrayLength() > 6 && IsPreviewLayer(item[4]):
+                    AddPathElement(item[6], silk, FootprintUnitUm, bounds, invertY: false);
+                    break;
+                case "FILL" when item.GetArrayLength() > 7 && IsPreviewLayer(item[4]):
+                    AddPathElement(item[7], silk, FootprintUnitUm, bounds, invertY: false);
+                    break;
+            }
+        }
+
+        foreach (var circle in multilayerFillCircles.Where(circle => HasMatchingCircleMarker(circle, documentCircleMarkers)))
+        {
+            var diameter = Scale(circle.Radius * 2, FootprintUnitUm);
+            var center = Point(circle.X, circle.Y, FootprintUnitUm, invertY: false);
+            var size = new SizeUm(diameter, diameter);
+            var pad = new PadModel(
+                string.Empty,
+                center,
+                size,
+                PadKind.NonPlatedThroughHole,
+                PadShape.Circle,
+                HoleSize: size,
+                IsMechanical: true);
+            pads.Add(pad);
+            AddPadBounds(bounds, pad);
+        }
+
+        if (pads.Count == 0)
+        {
+            throw new InvalidDataException("EasyEDA Pro PCB 封装数据没有 PAD 图元。");
+        }
+
+        return new FootprintModel(pads, silk, CalculateBounds(bounds), new PointUm(0, 0));
+    }
+
+    private static IEnumerable<JsonElement> ParseLines(string dataStr)
+    {
+        foreach (var line in dataStr.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            using var document = JsonDocument.Parse(line);
+            if (document.RootElement.ValueKind == JsonValueKind.Array && document.RootElement.GetArrayLength() > 0)
+            {
+                yield return document.RootElement.Clone();
+            }
+        }
+    }
+
+    private static void AddPathArrays(JsonElement item, ICollection<GraphicLine> lines, double scale, ICollection<PointUm> bounds, int unitIndex = 1)
+    {
+        for (var index = 1; index < item.GetArrayLength(); index++)
+        {
+            if (item[index].ValueKind == JsonValueKind.Array)
+            {
+                AddPathElement(item[index], lines, scale, bounds, unitIndex);
+            }
+        }
+    }
+
+    private static void AddPathElement(
+        JsonElement element,
+        ICollection<GraphicLine> lines,
+        double scale,
+        ICollection<PointUm> bounds,
+        int unitIndex = 1,
+        bool invertY = true)
+    {
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() == 0)
+        {
+            return;
+        }
+
+        if (element[0].ValueKind == JsonValueKind.Array)
+        {
+            foreach (var nested in element.EnumerateArray())
+            {
+                AddPathElement(nested, lines, scale, bounds, unitIndex, invertY);
+            }
+
+            return;
+        }
+
+        if (string.Equals(GetArrayString(element, 0), "CIRCLE", StringComparison.OrdinalIgnoreCase) && element.GetArrayLength() >= 4)
+        {
+            AddEllipseAsLines(lines, element[1].GetDouble(), element[2].GetDouble(), element[3].GetDouble(), element[3].GetDouble(), scale, bounds, unitIndex, invertY);
+            return;
+        }
+
+        if (element.GetArrayLength() >= 2 &&
+            element[0].ValueKind == JsonValueKind.Number &&
+            element[1].ValueKind == JsonValueKind.Number)
+        {
+            AddCommandPath(element, lines, scale, bounds, unitIndex, invertY);
+            return;
+        }
+
+        var numbers = element.EnumerateArray()
+            .Where(value => value.ValueKind == JsonValueKind.Number)
+            .Select(value => value.GetDouble())
+            .ToArray();
+        var points = new List<PointUm>();
+        for (var index = 0; index + 1 < numbers.Length; index += 2)
+        {
+            points.Add(Point(numbers[index], numbers[index + 1], scale, invertY));
+        }
+
+        for (var index = 1; index < points.Count; index++)
+        {
+            lines.Add(new GraphicLine(points[index - 1], points[index], UnitIndex: unitIndex));
+        }
+
+        foreach (var point in points)
+        {
+            bounds.Add(point);
+        }
+    }
+
+    private static void AddCommandPath(
+        JsonElement element,
+        ICollection<GraphicLine> lines,
+        double scale,
+        ICollection<PointUm> bounds,
+        int unitIndex,
+        bool invertY)
+    {
+        var currentX = element[0].GetDouble();
+        var currentY = element[1].GetDouble();
+        bounds.Add(Point(currentX, currentY, scale, invertY));
+        var index = 2;
+        while (index < element.GetArrayLength())
+        {
+            if (element[index].ValueKind == JsonValueKind.String)
+            {
+                var command = element[index].GetString();
+                if (string.Equals(command, "L", StringComparison.OrdinalIgnoreCase))
+                {
+                    index++;
+                    continue;
+                }
+
+                if (string.Equals(command, "ARC", StringComparison.OrdinalIgnoreCase) &&
+                    index + 3 < element.GetArrayLength() &&
+                    element[index + 1].ValueKind == JsonValueKind.Number &&
+                    element[index + 2].ValueKind == JsonValueKind.Number &&
+                    element[index + 3].ValueKind == JsonValueKind.Number)
+                {
+                    var sweep = element[index + 1].GetDouble();
+                    var endX = element[index + 2].GetDouble();
+                    var endY = element[index + 3].GetDouble();
+                    AddArcAsLines(lines, currentX, currentY, endX, endY, sweep, scale, bounds, unitIndex, invertY);
+                    currentX = endX;
+                    currentY = endY;
+                    index += 4;
+                    continue;
+                }
+
+                // 未知路径命令的参数布局不可靠；丢弃该路径剩余部分，避免生成跨封装的伪线段。
+                return;
+            }
+
+            if (index + 1 < element.GetArrayLength() &&
+                element[index].ValueKind == JsonValueKind.Number &&
+                element[index + 1].ValueKind == JsonValueKind.Number)
+            {
+                var endX = element[index].GetDouble();
+                var endY = element[index + 1].GetDouble();
+                var start = Point(currentX, currentY, scale, invertY);
+                var end = Point(endX, endY, scale, invertY);
+                lines.Add(new GraphicLine(start, end, UnitIndex: unitIndex));
+                bounds.Add(start);
+                bounds.Add(end);
+                currentX = endX;
+                currentY = endY;
+                index += 2;
+                continue;
+            }
+
+            index++;
+        }
+    }
+
+    private static void AddArcAsLines(
+        ICollection<GraphicLine> lines,
+        double startX,
+        double startY,
+        double endX,
+        double endY,
+        double sweepDegrees,
+        double scale,
+        ICollection<PointUm> bounds,
+        int unitIndex,
+        bool invertY)
+    {
+        var chordX = endX - startX;
+        var chordY = endY - startY;
+        var chord = Math.Sqrt(chordX * chordX + chordY * chordY);
+        var normalizedSweep = Math.Clamp(sweepDegrees, -359.999, 359.999);
+        var sweepRadians = normalizedSweep * Math.PI / 180.0;
+        if (chord < 1e-9 || Math.Abs(sweepRadians) < 1e-6 || Math.Abs(Math.Sin(sweepRadians / 2)) < 1e-9)
+        {
+            return;
+        }
+
+        var midpointX = (startX + endX) / 2;
+        var midpointY = (startY + endY) / 2;
+        var centerOffset = chord / (2 * Math.Tan(sweepRadians / 2));
+        var centerX = midpointX - chordY / chord * centerOffset;
+        var centerY = midpointY + chordX / chord * centerOffset;
+        var radius = Math.Sqrt(Math.Pow(startX - centerX, 2) + Math.Pow(startY - centerY, 2));
+        var startAngle = Math.Atan2(startY - centerY, startX - centerX);
+        var segments = Math.Clamp((int)Math.Ceiling(Math.Abs(normalizedSweep) / 12), 2, 64);
+        var previous = Point(startX, startY, scale, invertY);
+        bounds.Add(previous);
+        for (var segment = 1; segment <= segments; segment++)
+        {
+            var angle = startAngle + sweepRadians * segment / segments;
+            var next = segment == segments
+                ? Point(endX, endY, scale, invertY)
+                : Point(centerX + radius * Math.Cos(angle), centerY + radius * Math.Sin(angle), scale, invertY);
+            lines.Add(new GraphicLine(previous, next, UnitIndex: unitIndex));
+            bounds.Add(next);
+            previous = next;
+        }
+    }
+
+    private static void AddEllipseAsLines(
+        ICollection<GraphicLine> lines,
+        double centerX,
+        double centerY,
+        double radiusX,
+        double radiusY,
+        double scale,
+        ICollection<PointUm> bounds,
+        int unitIndex = 1,
+        bool invertY = true)
+    {
+        const int segments = 32;
+        var points = Enumerable.Range(0, segments)
+            .Select(index =>
+            {
+                var angle = 2 * Math.PI * index / segments;
+                return Point(centerX + radiusX * Math.Cos(angle), centerY + radiusY * Math.Sin(angle), scale, invertY);
+            })
+            .ToArray();
+        for (var index = 0; index < points.Length; index++)
+        {
+            lines.Add(new GraphicLine(points[index], points[(index + 1) % points.Length], UnitIndex: unitIndex));
+            bounds.Add(points[index]);
+        }
+    }
+
+    private static SizeUm? ParseHole(JsonElement holeData)
+    {
+        if (holeData.ValueKind != JsonValueKind.Array || holeData.GetArrayLength() < 2)
+        {
+            return null;
+        }
+
+        var numbers = holeData.EnumerateArray()
+            .Where(value => value.ValueKind == JsonValueKind.Number)
+            .Select(value => value.GetDouble())
+            .ToArray();
+        if (numbers.Length == 0)
+        {
+            return null;
+        }
+
+        var width = Scale(numbers[0], FootprintUnitUm);
+        var height = Scale(numbers.Length > 1 ? numbers[1] : numbers[0], FootprintUnitUm);
+        return new SizeUm(width, height);
+    }
+
+    private static (double Width, double Height) ParsePadDimensions(JsonElement shapeData, string designator)
+    {
+        if (shapeData.ValueKind != JsonValueKind.Array || shapeData.GetArrayLength() < 2)
+        {
+            throw new InvalidDataException($"EasyEDA Pro 焊盘 {designator} 缺少有效形状数据。");
+        }
+
+        if (shapeData.GetArrayLength() > 2 &&
+            shapeData[1].ValueKind == JsonValueKind.Number &&
+            shapeData[2].ValueKind == JsonValueKind.Number)
+        {
+            return (shapeData[1].GetDouble(), shapeData[2].GetDouble());
+        }
+
+        if (shapeData[1].ValueKind == JsonValueKind.Array)
+        {
+            var points = ReadPadPathPoints(shapeData[1]);
+            if (points.Count >= 2)
+            {
+                var width = points.Max(point => point.X) - points.Min(point => point.X);
+                var height = points.Max(point => point.Y) - points.Min(point => point.Y);
+                if (width > 0 && height > 0)
+                {
+                    return (width, height);
+                }
+            }
+        }
+
+        throw new InvalidDataException(
+            $"EasyEDA Pro 焊盘 {designator} 的 {GetArrayString(shapeData, 0) ?? "未知"} 形状尺寸无法解析。");
+    }
+
+    private static List<(double X, double Y)> ReadPadPathPoints(JsonElement path)
+    {
+        var points = new List<(double X, double Y)>();
+        if (path.ValueKind != JsonValueKind.Array)
+        {
+            return points;
+        }
+
+        if (path.GetArrayLength() > 0 && path[0].ValueKind == JsonValueKind.Array)
+        {
+            foreach (var nested in path.EnumerateArray())
+            {
+                points.AddRange(ReadPadPathPoints(nested));
+            }
+
+            return points;
+        }
+
+        var index = 0;
+        while (index < path.GetArrayLength())
+        {
+            if (path[index].ValueKind == JsonValueKind.String)
+            {
+                if (string.Equals(path[index].GetString(), "ARC", StringComparison.OrdinalIgnoreCase) &&
+                    index + 3 < path.GetArrayLength() &&
+                    path[index + 2].ValueKind == JsonValueKind.Number &&
+                    path[index + 3].ValueKind == JsonValueKind.Number)
+                {
+                    points.Add((path[index + 2].GetDouble(), path[index + 3].GetDouble()));
+                    index += 4;
+                    continue;
+                }
+
+                index++;
+                continue;
+            }
+
+            if (index + 1 < path.GetArrayLength() &&
+                path[index].ValueKind == JsonValueKind.Number &&
+                path[index + 1].ValueKind == JsonValueKind.Number)
+            {
+                points.Add((path[index].GetDouble(), path[index + 1].GetDouble()));
+                index += 2;
+                continue;
+            }
+
+            index++;
+        }
+
+        return points;
+    }
+
+    private static void AddPadBounds(ICollection<PointUm> bounds, PadModel pad)
+    {
+        var angle = pad.RotationDegrees * Math.PI / 180d;
+        var halfWidth = pad.Size.Width / 2d;
+        var halfHeight = pad.Size.Height / 2d;
+        var extentX = Math.Abs(halfWidth * Math.Cos(angle)) + Math.Abs(halfHeight * Math.Sin(angle));
+        var extentY = Math.Abs(halfWidth * Math.Sin(angle)) + Math.Abs(halfHeight * Math.Cos(angle));
+        bounds.Add(new PointUm(
+            checked((long)Math.Floor(pad.Center.X - extentX)),
+            checked((long)Math.Floor(pad.Center.Y - extentY))));
+        bounds.Add(new PointUm(
+            checked((long)Math.Ceiling(pad.Center.X + extentX)),
+            checked((long)Math.Ceiling(pad.Center.Y + extentY))));
+    }
+
+    private static BoundingBoxUm ParseBoundingBox(JsonElement element, double scale)
+    {
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() < 4)
+        {
+            throw new InvalidDataException("EasyEDA Pro PART.BBOX 无效。");
+        }
+
+        return CalculateBounds(
+        [
+            Point(element[0].GetDouble(), element[1].GetDouble(), scale),
+            Point(element[2].GetDouble(), element[3].GetDouble(), scale)
+        ]);
+    }
+
+    private static BoundingBoxUm CalculateBounds(IReadOnlyCollection<PointUm> points)
+    {
+        if (points.Count == 0)
+        {
+            throw new InvalidDataException("EasyEDA Pro 图元没有可计算的边界。");
+        }
+
+        return new BoundingBoxUm(points.Min(point => point.X), points.Min(point => point.Y), points.Max(point => point.X), points.Max(point => point.Y));
+    }
+
+    private static bool IsPreviewLayer(JsonElement element)
+    {
+        if (!element.TryGetInt32(out var layer))
+        {
+            return false;
+        }
+
+        return layer is 3 or 9 or 48 or 49;
+    }
+
+    private static bool IsLayer(JsonElement element, int expected) =>
+        element.TryGetInt32(out var layer) && layer == expected;
+
+    private static void AddCircleShapes(
+        JsonElement element,
+        ICollection<(double X, double Y, double Radius)> circles)
+    {
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() == 0)
+        {
+            return;
+        }
+
+        if (element[0].ValueKind == JsonValueKind.Array)
+        {
+            foreach (var nested in element.EnumerateArray())
+            {
+                AddCircleShapes(nested, circles);
+            }
+            return;
+        }
+
+        if (string.Equals(GetArrayString(element, 0), "CIRCLE", StringComparison.OrdinalIgnoreCase) &&
+            element.GetArrayLength() >= 4 &&
+            element[1].TryGetDouble(out var x) &&
+            element[2].TryGetDouble(out var y) &&
+            element[3].TryGetDouble(out var radius) &&
+            radius > 0)
+        {
+            circles.Add((x, y, radius));
+        }
+    }
+
+    private static bool HasMatchingCircleMarker(
+        (double X, double Y, double Radius) circle,
+        IReadOnlyCollection<(double X, double Y, double Radius)> markers) =>
+        markers.Any(marker =>
+            Math.Abs(marker.X - circle.X) < 0.001 &&
+            Math.Abs(marker.Y - circle.Y) < 0.001 &&
+            marker.Radius > 0 &&
+            marker.Radius <= circle.Radius);
+
+    private static PointUm Point(double x, double y, double scale, bool invertY = true) =>
+        new(Scale(x, scale), invertY ? -Scale(y, scale) : Scale(y, scale));
+    private static long Scale(double value, double scale) => checked((long)Math.Round(value * scale, MidpointRounding.AwayFromZero));
+    private static long NormalizeAngle(double angle) => checked((long)Math.Round(((angle % 360) + 360) % 360, MidpointRounding.AwayFromZero));
+    private static bool IsQuarterTurn(long angle) => angle % 180 == 90;
+
+    private static string? GetArrayString(JsonElement element, int index) =>
+        element.ValueKind == JsonValueKind.Array && index >= 0 && index < element.GetArrayLength() && element[index].ValueKind == JsonValueKind.String
+            ? element[index].GetString()
+            : null;
+
+    private static PinOrientation ToPinOrientation(double angle)
+    {
+        var normalized = NormalizeAngle(angle);
+        return normalized switch
+        {
+            >= 315 or < 45 => PinOrientation.Right,
+            >= 45 and < 135 => PinOrientation.Down,
+            >= 135 and < 225 => PinOrientation.Left,
+            _ => PinOrientation.Up
+        };
+    }
+
+    private static PinElectricalType ToElectricalType(string value) => value.ToUpperInvariant() switch
+    {
+        "INPUT" => PinElectricalType.Input,
+        "OUTPUT" => PinElectricalType.Output,
+        "BIDIRECTIONAL" or "I/O" => PinElectricalType.Bidirectional,
+        "POWER" or "POWER INPUT" => PinElectricalType.Power,
+        _ => PinElectricalType.Passive
+    };
+
+    private static PadShape ToPadShape(string? value) => value?.ToUpperInvariant() switch
+    {
+        "ELLIPSE" or "CIRCLE" or "ROUND" => PadShape.Circle,
+        "OVAL" => PadShape.Oval,
+        "ROUNDRECT" or "ROUNDED_RECT" => PadShape.RoundedRectangle,
+        _ => PadShape.Rectangle
+    };
+
+    private static PointUm PinInnerPoint(PointUm point, long length, PinOrientation orientation) => orientation switch
+    {
+        PinOrientation.Left => point with { X = point.X - length },
+        PinOrientation.Right => point with { X = point.X + length },
+        PinOrientation.Up => point with { Y = point.Y + length },
+        PinOrientation.Down => point with { Y = point.Y - length },
+        _ => point
+    };
+
+    private sealed class MutablePin(string id, PointUm point, long lengthUm, PinOrientation orientation, int unitIndex)
+    {
+        public string Id { get; } = id;
+        public PointUm Point { get; } = point;
+        public long LengthUm { get; } = lengthUm;
+        public PinOrientation Orientation { get; } = orientation;
+        public int UnitIndex { get; } = unitIndex;
+        public string Number { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public PinElectricalType ElectricalType { get; set; } = PinElectricalType.Passive;
+    }
+}

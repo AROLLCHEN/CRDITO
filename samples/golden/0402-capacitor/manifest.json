@@ -1,0 +1,20 @@
+{
+  "componentName": "100 nF 0402 电容",
+  "sourcePartId": "C-MOCK-0402-C",
+  "unitCount": 1,
+  "pinCount": 2,
+  "padCount": 2,
+  "electricalPadCount": 2,
+  "symbolPrimitiveCount": 6,
+  "footprintPrimitiveCount": 7,
+  "boundingBox": {
+    "minimumX": -1000,
+    "minimumY": -500,
+    "maximumX": 1000,
+    "maximumY": 500,
+    "width": 2000,
+    "height": 1000
+  },
+  "contentHash": "c04f7d6b56a87cb01b0869f4ab39fa20c7fa508d37e0ba5fb38f8b034335bcbe",
+  "libraryVersion": "mock-2"
+}

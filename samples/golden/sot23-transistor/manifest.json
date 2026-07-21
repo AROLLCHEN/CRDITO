@@ -1,0 +1,20 @@
+{
+  "componentName": "NPN 三极管",
+  "sourcePartId": "C-MOCK-SOT23-Q",
+  "unitCount": 1,
+  "pinCount": 3,
+  "padCount": 3,
+  "electricalPadCount": 3,
+  "symbolPrimitiveCount": 4,
+  "footprintPrimitiveCount": 8,
+  "boundingBox": {
+    "minimumX": -2000,
+    "minimumY": -1500,
+    "maximumX": 2000,
+    "maximumY": 1500,
+    "width": 4000,
+    "height": 3000
+  },
+  "contentHash": "4d29013f46b71c4deef26f78bf9e6e33955ec0cbcfb4db9ca0df3d254509d245",
+  "libraryVersion": "mock-2"
+}

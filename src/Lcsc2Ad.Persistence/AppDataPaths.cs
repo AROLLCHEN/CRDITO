@@ -1,0 +1,38 @@
+namespace Lcsc2Ad.Persistence;
+
+public sealed class AppDataPaths
+{
+    public AppDataPaths(string? root = null)
+    {
+        Root = Path.GetFullPath(root ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "LCSC2AD"));
+    }
+
+    public string Root { get; }
+    public string Config => Path.Combine(Root, "config");
+    public string CacheMetadata => Path.Combine(Root, "cache", "metadata");
+    public string CacheModels => Path.Combine(Root, "cache", "models");
+    public string CachePreviews => Path.Combine(Root, "cache", "previews");
+    public string Database => Path.Combine(Root, "database");
+    public string Jobs => Path.Combine(Root, "jobs");
+    public string JobsPending => Path.Combine(Jobs, "pending");
+    public string JobsProcessing => Path.Combine(Jobs, "processing");
+    public string JobsCompleted => Path.Combine(Jobs, "completed");
+    public string JobsFailed => Path.Combine(Jobs, "failed");
+    public string Logs => Path.Combine(Root, "logs");
+    public string Exports => Path.Combine(Root, "exports");
+    public string Temp => Path.Combine(Root, "temp");
+
+    public void EnsureCreated()
+    {
+        foreach (var path in new[]
+        {
+            Config, CacheMetadata, CacheModels, CachePreviews, Database, JobsPending,
+            JobsProcessing, JobsCompleted, JobsFailed, Logs, Exports, Temp
+        })
+        {
+            Directory.CreateDirectory(path);
+        }
+    }
+}

@@ -1,0 +1,106 @@
+using System.Windows;
+using System.Windows.Media;
+
+namespace Lcsc2Ad.App;
+
+/// <summary>
+/// A retained WPF drawing surface.  It avoids allocating one UI element per
+/// grid point, pad, pin and label; WPF submits the resulting drawing commands
+/// to its Direct3D compositor when hardware acceleration is available.
+/// </summary>
+public sealed class GpuPreviewSurface : FrameworkElement
+{
+    private static readonly DrawingBrush SchematicGridBrush = CreateGridBrush(schematic: true);
+    private static readonly DrawingBrush FootprintGridBrush = CreateGridBrush(schematic: false);
+    private DrawingGroup? _scene;
+    private bool _schematic;
+    private double _zoom = 1;
+    private Vector _pan;
+    private bool _mirrorHorizontally;
+
+    public void SetScene(bool schematic, Action<DrawingContext> renderer)
+    {
+        _schematic = schematic;
+        _scene = new DrawingGroup();
+        using var drawing = _scene.Open();
+        renderer(drawing);
+        InvalidateVisual();
+    }
+
+    public void ClearScene(bool schematic)
+    {
+        _schematic = schematic;
+        _scene = null;
+        InvalidateVisual();
+    }
+
+    public void SetView(double zoom, Vector pan, bool mirrorHorizontally = false)
+    {
+        _zoom = zoom;
+        _pan = pan;
+        _mirrorHorizontally = mirrorHorizontally;
+        InvalidateVisual();
+    }
+
+    protected override void OnRender(DrawingContext drawingContext)
+    {
+        base.OnRender(drawingContext);
+        var background = _schematic ? Color.FromRgb(255, 253, 247) : Color.FromRgb(23, 23, 23);
+        drawingContext.DrawRectangle(new SolidColorBrush(background), null, new Rect(0, 0, ActualWidth, ActualHeight));
+        if (_scene is null || ActualWidth <= 0 || ActualHeight <= 0)
+        {
+            return;
+        }
+
+        var center = new Point(ActualWidth / 2, ActualHeight / 2);
+        var matrix = Matrix.Identity;
+        matrix.Translate(-center.X, -center.Y);
+        matrix.Scale(_mirrorHorizontally ? -_zoom : _zoom, _zoom);
+        matrix.Translate(center.X + _pan.X, center.Y + _pan.Y);
+        drawingContext.PushTransform(new MatrixTransform(matrix));
+        drawingContext.DrawRectangle(
+            _schematic ? SchematicGridBrush : FootprintGridBrush,
+            null,
+            VisibleContentBounds(center));
+        drawingContext.DrawDrawing(_scene);
+        drawingContext.Pop();
+    }
+
+    private Rect VisibleContentBounds(Point center)
+    {
+        var horizontalScale = _mirrorHorizontally ? -_zoom : _zoom;
+        var left = center.X + (0 - center.X - _pan.X) / horizontalScale;
+        var right = center.X + (ActualWidth - center.X - _pan.X) / horizontalScale;
+        var top = center.Y + (0 - center.Y - _pan.Y) / _zoom;
+        var bottom = center.Y + (ActualHeight - center.Y - _pan.Y) / _zoom;
+        var margin = 32 / _zoom;
+        return new Rect(
+            Math.Min(left, right) - margin,
+            Math.Min(top, bottom) - margin,
+            Math.Abs(right - left) + margin * 2,
+            Math.Abs(bottom - top) + margin * 2);
+    }
+
+    private static DrawingBrush CreateGridBrush(bool schematic)
+    {
+        var group = new DrawingGroup();
+        using (var drawing = group.Open())
+        {
+            var color = schematic ? Color.FromRgb(205, 205, 205) : Color.FromRgb(58, 58, 58);
+            var radius = schematic ? 0.7 : 0.6;
+            drawing.DrawEllipse(new SolidColorBrush(color), null, new Point(0, 0), radius, radius);
+        }
+
+        var brush = new DrawingBrush(group)
+        {
+            TileMode = TileMode.Tile,
+            Viewport = new Rect(0, 0, 16, 16),
+            ViewportUnits = BrushMappingMode.Absolute,
+            Viewbox = new Rect(0, 0, 16, 16),
+            ViewboxUnits = BrushMappingMode.Absolute,
+            Stretch = Stretch.None
+        };
+        brush.Freeze();
+        return brush;
+    }
+}

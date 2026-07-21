@@ -1,0 +1,20 @@
+{
+  "componentName": "USB Type-C 24Pin 连接器",
+  "sourcePartId": "C-MOCK-USBC",
+  "unitCount": 1,
+  "pinCount": 24,
+  "padCount": 28,
+  "electricalPadCount": 24,
+  "symbolPrimitiveCount": 25,
+  "footprintPrimitiveCount": 33,
+  "boundingBox": {
+    "minimumX": -6000,
+    "minimumY": -4200,
+    "maximumX": 6000,
+    "maximumY": 4200,
+    "width": 12000,
+    "height": 8400
+  },
+  "contentHash": "e9ec5db6578b469af1f8dda14934899f60134215f4484cfbda0c10246ca8a217",
+  "libraryVersion": "mock-2"
+}

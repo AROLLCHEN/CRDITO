@@ -1,0 +1,1100 @@
+{
+  "source": "Mock",
+  "sourcePartId": "C-MOCK-QFN32-IC",
+  "manufacturerPartNumber": "STM32G031K8U6",
+  "manufacturer": "LCSC2AD Test Fixtures",
+  "name": "QFN-32 微控制器（带散热焊盘）",
+  "description": "用于验证四边细间距焊盘和 EP 散热焊盘的 Mock 数据。",
+  "category": "集成电路/微控制器",
+  "packageName": "QFN-32-EP",
+  "datasheetUrl": null,
+  "productUrl": null,
+  "stock": 12800,
+  "metadataUpdatedAt": "2026-01-01T00:00:00+00:00",
+  "supplyDataUpdatedAt": "2026-01-01T00:00:00+00:00",
+  "parameters": {
+    "引脚数": "32 + EP",
+    "间距": "0.5 mm",
+    "散热焊盘": "有",
+    "EnglishName": "QFN-32 exposed pad IC",
+    "数据性质": "Mock，仅用于离线验证"
+  },
+  "priceTiers": [
+    {
+      "minimumQuantity": 1,
+      "unitPrice": 0.10,
+      "currency": "CNY"
+    },
+    {
+      "minimumQuantity": 100,
+      "unitPrice": 0.07,
+      "currency": "CNY"
+    }
+  ],
+  "symbol": {
+    "pins": [
+      {
+        "number": "1",
+        "name": "PIN_1",
+        "connectionPoint": {
+          "x": -7500,
+          "y": -5200
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "2",
+        "name": "PIN_2",
+        "connectionPoint": {
+          "x": -7500,
+          "y": -4550
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "3",
+        "name": "PIN_3",
+        "connectionPoint": {
+          "x": -7500,
+          "y": -3900
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "4",
+        "name": "PIN_4",
+        "connectionPoint": {
+          "x": -7500,
+          "y": -3250
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "5",
+        "name": "PIN_5",
+        "connectionPoint": {
+          "x": -7500,
+          "y": -2600
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "6",
+        "name": "PIN_6",
+        "connectionPoint": {
+          "x": -7500,
+          "y": -1950
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "7",
+        "name": "PIN_7",
+        "connectionPoint": {
+          "x": -7500,
+          "y": -1300
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "8",
+        "name": "PIN_8",
+        "connectionPoint": {
+          "x": -7500,
+          "y": -650
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "9",
+        "name": "PIN_9",
+        "connectionPoint": {
+          "x": -7500,
+          "y": 0
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "10",
+        "name": "PIN_10",
+        "connectionPoint": {
+          "x": -7500,
+          "y": 650
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "11",
+        "name": "PIN_11",
+        "connectionPoint": {
+          "x": -7500,
+          "y": 1300
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "12",
+        "name": "PIN_12",
+        "connectionPoint": {
+          "x": -7500,
+          "y": 1950
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "13",
+        "name": "PIN_13",
+        "connectionPoint": {
+          "x": -7500,
+          "y": 2600
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "14",
+        "name": "PIN_14",
+        "connectionPoint": {
+          "x": -7500,
+          "y": 3250
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "15",
+        "name": "PIN_15",
+        "connectionPoint": {
+          "x": -7500,
+          "y": 3900
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "16",
+        "name": "PIN_16",
+        "connectionPoint": {
+          "x": -7500,
+          "y": 4550
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "17",
+        "name": "PIN_17",
+        "connectionPoint": {
+          "x": -7500,
+          "y": 5200
+        },
+        "lengthUm": 2500,
+        "orientation": 1,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "18",
+        "name": "PIN_18",
+        "connectionPoint": {
+          "x": 7500,
+          "y": 4875
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "19",
+        "name": "PIN_19",
+        "connectionPoint": {
+          "x": 7500,
+          "y": 4225
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "20",
+        "name": "PIN_20",
+        "connectionPoint": {
+          "x": 7500,
+          "y": 3575
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "21",
+        "name": "PIN_21",
+        "connectionPoint": {
+          "x": 7500,
+          "y": 2925
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "22",
+        "name": "PIN_22",
+        "connectionPoint": {
+          "x": 7500,
+          "y": 2275
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "23",
+        "name": "PIN_23",
+        "connectionPoint": {
+          "x": 7500,
+          "y": 1625
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "24",
+        "name": "PIN_24",
+        "connectionPoint": {
+          "x": 7500,
+          "y": 975
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "25",
+        "name": "PIN_25",
+        "connectionPoint": {
+          "x": 7500,
+          "y": 325
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "26",
+        "name": "PIN_26",
+        "connectionPoint": {
+          "x": 7500,
+          "y": -325
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "27",
+        "name": "PIN_27",
+        "connectionPoint": {
+          "x": 7500,
+          "y": -975
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "28",
+        "name": "PIN_28",
+        "connectionPoint": {
+          "x": 7500,
+          "y": -1625
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "29",
+        "name": "PIN_29",
+        "connectionPoint": {
+          "x": 7500,
+          "y": -2275
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "30",
+        "name": "PIN_30",
+        "connectionPoint": {
+          "x": 7500,
+          "y": -2925
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "31",
+        "name": "PIN_31",
+        "connectionPoint": {
+          "x": 7500,
+          "y": -3575
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "32",
+        "name": "PIN_32",
+        "connectionPoint": {
+          "x": 7500,
+          "y": -4225
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      },
+      {
+        "number": "EP",
+        "name": "PIN_EP",
+        "connectionPoint": {
+          "x": 7500,
+          "y": -4875
+        },
+        "lengthUm": 2500,
+        "orientation": 0,
+        "electricalType": 3,
+        "isVisible": true,
+        "unitIndex": 1
+      }
+    ],
+    "lines": [],
+    "rectangles": [
+      {
+        "topLeft": {
+          "x": -5000,
+          "y": -8000
+        },
+        "bottomRight": {
+          "x": 5000,
+          "y": 8000
+        },
+        "widthUm": 100,
+        "unitIndex": 1
+      }
+    ],
+    "boundingBox": {
+      "minimumX": -7500,
+      "minimumY": -8000,
+      "maximumX": 7500,
+      "maximumY": 8000,
+      "width": 15000,
+      "height": 16000
+    },
+    "unitCount": 1
+  },
+  "footprint": {
+    "pads": [
+      {
+        "number": "1",
+        "center": {
+          "x": -2700,
+          "y": -1750
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "9",
+        "center": {
+          "x": -1750,
+          "y": 2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "17",
+        "center": {
+          "x": 2700,
+          "y": 1750
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "25",
+        "center": {
+          "x": 1750,
+          "y": -2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "2",
+        "center": {
+          "x": -2700,
+          "y": -1250
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "10",
+        "center": {
+          "x": -1250,
+          "y": 2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "18",
+        "center": {
+          "x": 2700,
+          "y": 1250
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "26",
+        "center": {
+          "x": 1250,
+          "y": -2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "3",
+        "center": {
+          "x": -2700,
+          "y": -750
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "11",
+        "center": {
+          "x": -750,
+          "y": 2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "19",
+        "center": {
+          "x": 2700,
+          "y": 750
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "27",
+        "center": {
+          "x": 750,
+          "y": -2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "4",
+        "center": {
+          "x": -2700,
+          "y": -250
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "12",
+        "center": {
+          "x": -250,
+          "y": 2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "20",
+        "center": {
+          "x": 2700,
+          "y": 250
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "28",
+        "center": {
+          "x": 250,
+          "y": -2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "5",
+        "center": {
+          "x": -2700,
+          "y": 250
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "13",
+        "center": {
+          "x": 250,
+          "y": 2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "21",
+        "center": {
+          "x": 2700,
+          "y": -250
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "29",
+        "center": {
+          "x": -250,
+          "y": -2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "6",
+        "center": {
+          "x": -2700,
+          "y": 750
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "14",
+        "center": {
+          "x": 750,
+          "y": 2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "22",
+        "center": {
+          "x": 2700,
+          "y": -750
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "30",
+        "center": {
+          "x": -750,
+          "y": -2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "7",
+        "center": {
+          "x": -2700,
+          "y": 1250
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "15",
+        "center": {
+          "x": 1250,
+          "y": 2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "23",
+        "center": {
+          "x": 2700,
+          "y": -1250
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "31",
+        "center": {
+          "x": -1250,
+          "y": -2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "8",
+        "center": {
+          "x": -2700,
+          "y": 1750
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "16",
+        "center": {
+          "x": 1750,
+          "y": 2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "24",
+        "center": {
+          "x": 2700,
+          "y": -1750
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "32",
+        "center": {
+          "x": -1750,
+          "y": -2700
+        },
+        "size": {
+          "width": 1200,
+          "height": 260
+        },
+        "kind": 0,
+        "shape": 0,
+        "rotationDegrees": 90,
+        "holeSize": null,
+        "isMechanical": false
+      },
+      {
+        "number": "EP",
+        "center": {
+          "x": 0,
+          "y": 0
+        },
+        "size": {
+          "width": 3200,
+          "height": 3200
+        },
+        "kind": 0,
+        "shape": 1,
+        "rotationDegrees": 0,
+        "holeSize": null,
+        "isMechanical": false
+      }
+    ],
+    "silkScreen": [
+      {
+        "start": {
+          "x": -3500,
+          "y": -3500
+        },
+        "end": {
+          "x": 3500,
+          "y": -3500
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 3500,
+          "y": -3500
+        },
+        "end": {
+          "x": 3500,
+          "y": 3500
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": 3500,
+          "y": 3500
+        },
+        "end": {
+          "x": -3500,
+          "y": 3500
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -3500,
+          "y": 3500
+        },
+        "end": {
+          "x": -3500,
+          "y": -3500
+        },
+        "widthUm": 150,
+        "unitIndex": 1
+      },
+      {
+        "start": {
+          "x": -3750,
+          "y": 3500
+        },
+        "end": {
+          "x": -3000,
+          "y": 3500
+        },
+        "widthUm": 250,
+        "unitIndex": 1
+      }
+    ],
+    "boundingBox": {
+      "minimumX": -3500,
+      "minimumY": -3500,
+      "maximumX": 3500,
+      "maximumY": 3500,
+      "width": 7000,
+      "height": 7000
+    },
+    "origin": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "threeDModel": null,
+  "modelVersion": "mock-2",
+  "contentHash": "4a1b441e893fc18cb433a166e554c0766b907598a28c5e199121eac95e6d5587"
+}

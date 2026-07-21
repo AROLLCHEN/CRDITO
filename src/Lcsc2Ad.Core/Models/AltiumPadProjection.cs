@@ -1,0 +1,89 @@
+namespace Lcsc2Ad.Core.Models;
+
+public enum AltiumPadPrimitiveShape
+{
+    Rectangular,
+    Round,
+    RoundedRectangle
+}
+
+public enum AltiumPadHolePrimitiveShape
+{
+    Round,
+    Slot
+}
+
+public sealed record AltiumPadHoleProjection(
+    AltiumPadHolePrimitiveShape Shape,
+    long DiameterUm,
+    long SlotLengthUm,
+    double RotationDegrees);
+
+/// <summary>
+/// The exact pad fields shared by the Altium PcbLib writer and all previews.
+/// This is the single projection from the neutral model to Altium semantics.
+/// </summary>
+public sealed record AltiumPadProjection(
+    string Designator,
+    PointUm SourceCenter,
+    PointUm ExportLocation,
+    SizeUm Size,
+    AltiumPadPrimitiveShape Shape,
+    double RotationDegrees,
+    byte CornerRadiusPercentage,
+    int LayerId,
+    bool IsSurfaceMount,
+    bool IsPlated,
+    bool IsMechanical,
+    AltiumPadHoleProjection? Hole)
+{
+    public static AltiumPadProjection From(FootprintModel footprint, PadModel pad)
+    {
+        ArgumentNullException.ThrowIfNull(footprint);
+        ArgumentNullException.ThrowIfNull(pad);
+
+        var shape = pad.Shape switch
+        {
+            PadShape.Circle => AltiumPadPrimitiveShape.Round,
+            PadShape.Oval or PadShape.RoundedRectangle => AltiumPadPrimitiveShape.RoundedRectangle,
+            _ => AltiumPadPrimitiveShape.Rectangular
+        };
+        var hole = pad.Kind != PadKind.SurfaceMount && pad.HoleSize is { } holeSize
+            ? CreateHole(holeSize)
+            : null;
+
+        return new AltiumPadProjection(
+            pad.IsMechanical ? string.Empty : pad.Number.Trim(),
+            pad.Center,
+            new PointUm(pad.Center.X - footprint.Origin.X, pad.Center.Y - footprint.Origin.Y),
+            pad.Size,
+            shape,
+            NormalizeDegrees(pad.RotationDegrees),
+            pad.Shape switch
+            {
+                PadShape.Oval => (byte)100,
+                PadShape.RoundedRectangle => (byte)25,
+                _ => (byte)0
+            },
+            pad.Kind == PadKind.SurfaceMount ? 1 : 74,
+            pad.Kind == PadKind.SurfaceMount,
+            pad.Kind == PadKind.ThroughHole,
+            pad.IsMechanical,
+            hole);
+    }
+
+    private static AltiumPadHoleProjection CreateHole(SizeUm size)
+    {
+        var diameter = Math.Min(size.Width, size.Height);
+        var slotLength = Math.Max(size.Width, size.Height);
+        return size.Width == size.Height
+            ? new AltiumPadHoleProjection(AltiumPadHolePrimitiveShape.Round, diameter, diameter, 0)
+            : new AltiumPadHoleProjection(
+                AltiumPadHolePrimitiveShape.Slot,
+                diameter,
+                slotLength,
+                size.Height > size.Width ? 90 : 0);
+    }
+
+    private static double NormalizeDegrees(double angle) => ((angle % 360) + 360) % 360;
+}

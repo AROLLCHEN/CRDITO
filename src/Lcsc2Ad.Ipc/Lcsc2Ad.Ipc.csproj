@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Lcsc2Ad.Core\Lcsc2Ad.Core.csproj" />
+    <ProjectReference Include="..\Lcsc2Ad.Persistence\Lcsc2Ad.Persistence.csproj" />
+    <ProjectReference Include="..\Lcsc2Ad.Preview\Lcsc2Ad.Preview.csproj" />
+  </ItemGroup>
+
+</Project>

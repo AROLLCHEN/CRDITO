@@ -1,0 +1,335 @@
+using Lcsc2Ad.Core.Models;
+using Lcsc2Ad.Core.Validation;
+using Lcsc2Ad.Providers.Models;
+using OriginalCircuit.Altium.Models.Sch;
+using OriginalCircuit.Altium.Serialization.Readers;
+
+namespace Lcsc2Ad.Provider.Tests;
+
+public sealed class EasyEdaProParserTests
+{
+    [Fact]
+    public void ParseSymbol_MapsPinsAttributesGeometryAndUnits()
+    {
+        const string source = """
+            ["DOCTYPE","SYMBOL","1.1"]
+            ["PART","TEST.1",{"BBOX":[-10,-10,10,10]}]
+            ["RECT","e1",-10,10,10,-10,0,0,0,"st1",0]
+            ["PIN","p1",1,null,-20,0,10,0,null,0,0,1]
+            ["ATTR","a1","p1","NAME","IN",false,true,0,0,0,"st",0]
+            ["ATTR","a2","p1","NUMBER","1",false,true,0,0,0,"st",0]
+            """;
+
+        var symbol = EasyEdaProParser.ParseSymbol(source);
+
+        var pin = Assert.Single(symbol.Pins);
+        Assert.Equal("1", pin.Number);
+        Assert.Equal("IN", pin.Name);
+        Assert.Equal(new PointUm(-5080, 0), pin.ConnectionPoint);
+        Assert.Equal(2540, pin.LengthUm);
+        Assert.Equal(PinOrientation.Right, pin.Orientation);
+        Assert.Equal(-5080, symbol.BoundingBox.MinimumX);
+        Assert.Equal(2540, symbol.BoundingBox.MaximumX);
+        Assert.Single(symbol.Rectangles);
+    }
+
+    [Fact]
+    public void ParseSymbol_PreservesEasyEdaPartBoundariesAsAltiumUnits()
+    {
+        const string source = """
+            ["DOCTYPE","SYMBOL","1.1"]
+            ["PART","FPGA.1",{"BBOX":[-10,-10,10,10]}]
+            ["RECT","r1",-10,10,10,-10,0,0,0,"st1",0]
+            ["PIN","p1",1,null,-20,0,10,0,null,0,0,1]
+            ["ATTR","a1","p1","NAME","BANK0",false,true,0,0,0,"st",0]
+            ["ATTR","a2","p1","NUMBER","A1",false,true,0,0,0,"st",0]
+            ["PART","FPGA.2",{"BBOX":[-10,-10,10,10]}]
+            ["RECT","r2",-10,10,10,-10,0,0,0,"st1",0]
+            ["PIN","p2",1,null,20,0,10,180,null,0,0,1]
+            ["ATTR","a3","p2","NAME","BANK1",false,true,0,0,0,"st",0]
+            ["ATTR","a4","p2","NUMBER","B1",false,true,0,0,0,"st",0]
+            """;
+
+        var symbol = EasyEdaProParser.ParseSymbol(source);
+
+        Assert.Equal(2, symbol.UnitCount);
+        Assert.Equal(["A1", "B1"], symbol.Pins.Select(pin => pin.Number));
+        Assert.Equal([1, 2], symbol.Pins.Select(pin => pin.UnitIndex));
+        Assert.Equal([1, 2], symbol.Rectangles.Select(rectangle => rectangle.UnitIndex));
+    }
+
+    [Fact]
+    public void ParseFootprint_MapsPadsSilkAndMilCoordinates()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["POLY","s1",0,"",3,2,[-20,-20,"L",20,-20,20,20,-20,20,-20,-20],0]
+            ["PAD","p1",0,"",1,"1",-10,-5,0,null,["OVAL",10,20],[],0,0,90,1,0,0,0,0,0,0]
+            ["PAD","p2",0,"",12,"2",10,5,0,null,["RECT",20,20],["ROUND",8],0,0,0,1,0,0,0,0,0,0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        Assert.Equal(2, footprint.Pads.Count);
+        Assert.Equal(new PointUm(-254, -127), footprint.Pads[0].Center);
+        Assert.Equal(new SizeUm(508, 254), footprint.Pads[0].Size);
+        Assert.Equal(PadShape.Oval, footprint.Pads[0].Shape);
+        Assert.Equal(90, footprint.Pads[0].RotationDegrees);
+        Assert.Equal(PadKind.ThroughHole, footprint.Pads[1].Kind);
+        Assert.Equal(new SizeUm(203, 203), footprint.Pads[1].HoleSize);
+        Assert.NotEmpty(footprint.SilkScreen);
+    }
+
+    [Fact]
+    public void ParseFootprint_RecognizesHoleStoredBeforeCopperShape()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",12,"1",0,0,0,["OVAL",31.496,47.244],["OVAL",57.48,78.74],[],0,0,0,1,0,null,null,null,null,0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        var pad = Assert.Single(footprint.Pads);
+        Assert.Equal(PadKind.ThroughHole, pad.Kind);
+        Assert.Equal(PadShape.Oval, pad.Shape);
+        Assert.Equal(new SizeUm(1460, 2000), pad.Size);
+        Assert.Equal(new SizeUm(800, 1200), pad.HoleSize);
+    }
+
+    [Fact]
+    public void ParseFootprint_AddsOnlyMarkedMultilayerFillCirclesAsMechanicalHoles()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",1,"1",0,0,0,null,["RECT",20,20],[],0,0,0,1]
+            ["POLY","m1",0,"",13,9.843,["CIRCLE",114.17,47.465,4.92],0]
+            ["POLY","m2",0,"",13,9.843,["CIRCLE",-114.17,47.465,4.92],0]
+            ["FILL","h1",0,"",12,0.2,0,["CIRCLE",114.17,47.465,14.764],0]
+            ["FILL","h2",0,"",12,0.2,0,[["CIRCLE",-114.17,47.465,14.764]],0]
+            ["FILL","copper",0,"",12,0.2,0,["CIRCLE",0,0,20],0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        Assert.Equal(3, footprint.Pads.Count);
+        var holes = footprint.Pads.Where(pad => pad.IsMechanical).ToArray();
+        Assert.Equal(2, holes.Length);
+        Assert.All(holes, hole =>
+        {
+            Assert.Equal(PadKind.NonPlatedThroughHole, hole.Kind);
+            Assert.Equal(PadShape.Circle, hole.Shape);
+            Assert.Equal(new SizeUm(750, 750), hole.Size);
+            Assert.Equal(hole.Size, hole.HoleSize);
+            Assert.True(string.IsNullOrEmpty(hole.Number));
+        });
+    }
+
+    [Fact]
+    public void ParseFootprint_BoundsPolygonPadsInsteadOfReadingNestedPathAsNumber()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",1,"A1B12",0,0,0,null,["POLY",[-10,-20,"L",10,-20,10,20,-10,20]],[],0,0,90,1,0,2,2,-3937,-3937,0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        var pad = Assert.Single(footprint.Pads);
+        Assert.Equal(PadKind.SurfaceMount, pad.Kind);
+        Assert.Equal(PadShape.Rectangle, pad.Shape);
+        Assert.Equal(new SizeUm(1016, 508), pad.Size);
+        Assert.Equal(90, pad.RotationDegrees);
+    }
+
+    [Fact]
+    public void ParseFootprint_RotatesPageAlignedSlotFromNewPadLayout()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",12,"1",0,0,0,["SLOT",12,8],["OVAL",20,30],[],0,0,90,1,0,null,null,null,null,0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        var pad = Assert.Single(footprint.Pads);
+        Assert.Equal(PadKind.ThroughHole, pad.Kind);
+        Assert.Equal(new SizeUm(762, 508), pad.Size);
+        Assert.Equal(new SizeUm(203, 305), pad.HoleSize);
+        Assert.Equal(90, pad.RotationDegrees);
+    }
+
+    [Fact]
+    public void ParseFootprint_NormalizesPageAlignedSizeBeforeApplyingPadRotation()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","bottom",0,"",1,"1",0,-100,0,null,["OVAL",10,60],[],0,0,90,1,0,0,0,0,0,0]
+            ["PAD","right",0,"",1,"2",100,0,0,null,["OVAL",60,10],[],0,0,0,1,0,0,0,0,0,0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        Assert.Equal(new SizeUm(1524, 254), footprint.Pads[0].Size);
+        Assert.Equal(90, footprint.Pads[0].RotationDegrees);
+        Assert.Equal(new SizeUm(1524, 254), footprint.Pads[1].Size);
+        Assert.Equal(0, footprint.Pads[1].RotationDegrees);
+    }
+
+    [Fact]
+    public void ParseFootprint_UsesExplicitPlacementRotationForLocalSizePads()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","top",0,"",1,"1",0,-100,180,null,["OVAL",11,35],[],0,0,90,1,0,0,0,0,0,0]
+            ["PAD","right",0,"",1,"15",100,0,90,null,["OVAL",11,35],[],0,0,90,1,0,0,0,0,0,0]
+            ["PAD","bottom",0,"",1,"29",0,100,180,null,["OVAL",11,35],[],0,0,90,1,0,0,0,0,0,0]
+            ["PAD","left",0,"",1,"43",-100,0,90,null,["OVAL",11,35],[],0,0,90,1,0,0,0,0,0,0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        Assert.All(footprint.Pads, pad => Assert.Equal(new SizeUm(279, 889), pad.Size));
+        Assert.Equal(180, Assert.Single(footprint.Pads, pad => pad.Number == "1").RotationDegrees);
+        Assert.Equal(90, Assert.Single(footprint.Pads, pad => pad.Number == "15").RotationDegrees);
+        Assert.Equal(180, Assert.Single(footprint.Pads, pad => pad.Number == "29").RotationDegrees);
+        Assert.Equal(90, Assert.Single(footprint.Pads, pad => pad.Number == "43").RotationDegrees);
+    }
+
+    [Fact]
+    public void ParseFootprint_PreservesBgaA1InSourceTopLeftQuadrant()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","a1",0,"",1,"A1",-330.71,330.71,0,null,["ELLIPSE",15.748,15.748],[],0,0,0,1,0,1.9685,1.9685,-3937,-3937,0]
+            ["PAD","ab1",0,"",1,"AB1",-330.71,-330.71,0,null,["ELLIPSE",15.748,15.748],[],0,0,0,1,0,1.9685,1.9685,-3937,-3937,0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+        var a1 = Assert.Single(footprint.Pads, pad => pad.Number == "A1");
+        var ab1 = Assert.Single(footprint.Pads, pad => pad.Number == "AB1");
+
+        Assert.True(a1.Center.X < 0);
+        Assert.True(a1.Center.Y > 0);
+        Assert.True(a1.Center.Y > ab1.Center.Y);
+        Assert.Equal(0, a1.RotationDegrees);
+    }
+
+    [Fact]
+    public void ParseFootprint_ArcPathIsTessellatedWithoutSpuriousLongLine()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",1,"1",0,0,0,null,["RECT",20,20],[],0,0,0,1,0,0,0,0,0,0]
+            ["POLY","arc1",0,"",3,1,[-133.464,-159.842,"ARC",359.27234,-133.364,-159.842],0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        Assert.True(footprint.SilkScreen.Count >= 20);
+        Assert.All(footprint.SilkScreen, line =>
+        {
+            Assert.InRange(Math.Abs(line.Start.X - line.End.X), 0, 500);
+            Assert.InRange(Math.Abs(line.Start.Y - line.End.Y), 0, 500);
+        });
+    }
+
+    [Fact]
+    public async Task OnlineProvider_C139948_ResolvesOrientsAndExportsAllResources_WhenExplicitlyEnabled()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("LCSC2AD_RUN_ONLINE_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var cache = Path.Combine(Path.GetTempPath(), "lcsc2ad-online-provider-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(cache);
+            var search = await provider.SearchAsync(new("C139948", HasEdaModelOnly: true), CancellationToken.None);
+            Assert.Contains(search.Items, item => item.SourcePartId == "C139948");
+
+            var bundle = await provider.GetBundleAsync("C139948");
+            Assert.Equal("GD32F350CBT6", bundle.Component.ManufacturerPartNumber);
+            Assert.Equal(48, bundle.Component.Symbol?.Pins.Count);
+            Assert.Equal(48, bundle.Component.Footprint?.Pads.Count);
+            var pad1 = Assert.Single(bundle.Component.Footprint!.Pads, pad => pad.Number == "1");
+            Assert.Equal(new SizeUm(1500, 270), pad1.Size);
+            Assert.Equal(90, pad1.RotationDegrees);
+            var projectedPad1 = AltiumPadProjection.From(bundle.Component.Footprint, pad1);
+            Assert.Equal(AltiumPadPrimitiveShape.RoundedRectangle, projectedPad1.Shape);
+            Assert.Equal(100, projectedPad1.CornerRadiusPercentage);
+            var pad13 = Assert.Single(bundle.Component.Footprint.Pads, pad => pad.Number == "13");
+            Assert.Equal(new SizeUm(1500, 270), pad13.Size);
+            Assert.Equal(0, pad13.RotationDegrees);
+            Assert.NotNull(bundle.Component.ThreeDModel);
+            Assert.True(File.Exists(bundle.StepPath));
+            Assert.True(new FileInfo(bundle.StepPath!).Length > 1_000_000);
+
+            var exportDirectory = Path.Combine(cache, "export");
+            var exported = await provider.ExportBundleAsync("C139948", exportDirectory);
+            Assert.Equal(7, exported.Count);
+            Assert.All(exported, path => Assert.True(File.Exists(path), path));
+            Assert.Contains(exported, path => path.EndsWith(".SchLib", StringComparison.Ordinal));
+            Assert.Contains(exported, path => path.EndsWith(".PcbLib", StringComparison.Ordinal));
+            Assert.Contains(exported, path => path.EndsWith(".direct-export.validation.txt", StringComparison.Ordinal));
+            Assert.Contains(exported, path => path.EndsWith(".symbol.easyeda-pro.jsonl", StringComparison.Ordinal));
+            Assert.Contains(exported, path => path.EndsWith(".footprint.easyeda-pro.jsonl", StringComparison.Ordinal));
+            Assert.Contains(exported, path => path.EndsWith(".step", StringComparison.Ordinal));
+            Assert.Contains(exported, path => path.EndsWith(".component.json", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(cache))
+            {
+                Directory.Delete(cache, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task OnlineProvider_C653458_ExportsSourceDefinedSchLibUnits_WhenExplicitlyEnabled()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("LCSC2AD_RUN_ONLINE_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var cache = Path.Combine(Path.GetTempPath(), "lcsc2ad-online-provider-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(cache);
+            var bundle = await provider.GetBundleAsync("C653458");
+            Assert.Equal(1, bundle.Component.Symbol?.UnitCount);
+            Assert.Equal(144, bundle.Component.Symbol?.Pins.Count);
+            var validation = ModelValidator.Validate(bundle.Component);
+            Assert.True(
+                validation.CanImport,
+                string.Join(Environment.NewLine, validation.Issues.Select(issue => $"{issue.Code}: {issue.Message}")));
+
+            var exportDirectory = Path.Combine(cache, "export");
+            var exported = await provider.ExportBundleAsync("C653458", exportDirectory);
+            var schlibPath = Assert.Single(exported, path => path.EndsWith(".SchLib", StringComparison.Ordinal));
+            using var input = File.OpenRead(schlibPath);
+            var library = new SchLibReader().Read(input);
+            Assert.Empty(library.Diagnostics);
+            var symbol = Assert.Single(library.Components.Cast<SchComponent>());
+            Assert.Equal(1, symbol.PartCount);
+            Assert.Equal(144, symbol.Pins.Count);
+
+            var exportedUnits = symbol.Pins.Cast<SchPin>()
+                .ToDictionary(pin => pin.Designator ?? string.Empty, pin => pin.OwnerPartId, StringComparer.Ordinal);
+            foreach (var sourcePin in bundle.Component.Symbol!.Pins)
+            {
+                Assert.Equal(sourcePin.UnitIndex, exportedUnits[sourcePin.Number]);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(cache))
+            {
+                Directory.Delete(cache, recursive: true);
+            }
+        }
+    }
+}

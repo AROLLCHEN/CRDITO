@@ -1,0 +1,20 @@
+{
+  "componentName": "SOIC-8 定时器",
+  "sourcePartId": "C-MOCK-SOIC8-IC",
+  "unitCount": 1,
+  "pinCount": 8,
+  "padCount": 8,
+  "electricalPadCount": 8,
+  "symbolPrimitiveCount": 9,
+  "footprintPrimitiveCount": 13,
+  "boundingBox": {
+    "minimumX": -3850,
+    "minimumY": -2500,
+    "maximumX": 3850,
+    "maximumY": 2500,
+    "width": 7700,
+    "height": 5000
+  },
+  "contentHash": "b50ebcefed811ef00e307d3a84c600f319cf4636a7ef6e569537eea28efb42c1",
+  "libraryVersion": "mock-2"
+}

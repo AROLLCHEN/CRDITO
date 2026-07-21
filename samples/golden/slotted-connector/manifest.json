@@ -1,0 +1,20 @@
+{
+  "componentName": "双针长槽孔连接器",
+  "sourcePartId": "C-MOCK-SLOT-CONN",
+  "unitCount": 1,
+  "pinCount": 2,
+  "padCount": 2,
+  "electricalPadCount": 2,
+  "symbolPrimitiveCount": 6,
+  "footprintPrimitiveCount": 7,
+  "boundingBox": {
+    "minimumX": -4200,
+    "minimumY": -2400,
+    "maximumX": 4200,
+    "maximumY": 2400,
+    "width": 8400,
+    "height": 4800
+  },
+  "contentHash": "12a3fb5aee87b6d10bdfafd629ff3104d32a08f523be263e1195396043884960",
+  "libraryVersion": "mock-2"
+}

@@ -1,0 +1,18 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Lcsc2Ad.Core\Lcsc2Ad.Core.csproj" />
+    <ProjectReference Include="..\..\src\Lcsc2Ad.Ipc\Lcsc2Ad.Ipc.csproj" />
+    <ProjectReference Include="..\..\src\Lcsc2Ad.Persistence\Lcsc2Ad.Persistence.csproj" />
+    <ProjectReference Include="..\..\src\Lcsc2Ad.Preview\Lcsc2Ad.Preview.csproj" />
+    <ProjectReference Include="..\..\src\Lcsc2Ad.Providers.Models\Lcsc2Ad.Providers.Models.csproj" />
+  </ItemGroup>
+
+</Project>

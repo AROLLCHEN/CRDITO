@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Lcsc2Ad.Ipc\Lcsc2Ad.Ipc.csproj" />
+    <ProjectReference Include="..\Lcsc2Ad.Persistence\Lcsc2Ad.Persistence.csproj" />
+  </ItemGroup>
+
+</Project>

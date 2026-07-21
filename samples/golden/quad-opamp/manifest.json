@@ -1,0 +1,20 @@
+{
+  "componentName": "四单元运算放大器",
+  "sourcePartId": "C-MOCK-QUAD-OPAMP",
+  "unitCount": 5,
+  "pinCount": 14,
+  "padCount": 14,
+  "electricalPadCount": 14,
+  "symbolPrimitiveCount": 19,
+  "footprintPrimitiveCount": 19,
+  "boundingBox": {
+    "minimumX": -3850,
+    "minimumY": -4400,
+    "maximumX": 3850,
+    "maximumY": 4400,
+    "width": 7700,
+    "height": 8800
+  },
+  "contentHash": "3153d5c38514d6034a02fa1ed126eb22d6b01b46539159c67e3348c83f64f9b3",
+  "libraryVersion": "mock-2"
+}
