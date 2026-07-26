@@ -479,6 +479,9 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         var stopwatch = Stopwatch.StartNew();
         try
         {
+            // Keep the desktop application foreground while conversion and strict
+            // validation run. AD is activated only after the atomic job exists.
+            var altiumActivated = false;
             AltiumLibraryExportResult? prebuilt = null;
             if (SelectedDataSource == JlcEdaOnlineProvider.SourceName)
             {
@@ -509,9 +512,16 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     BreakingChangeExplicitlyApproved = BreakingChangeApproved,
                     PlaceSchematicAfterImport = placeSchematicAfterImport,
                     PrebuiltSchematicLibraryPath = prebuilt?.SchematicLibraryPath,
-                    PrebuiltPcbLibraryPath = prebuilt?.PcbLibraryPath
+                    PrebuiltPcbLibraryPath = prebuilt?.PcbLibraryPath,
+                    PrebuiltLibrariesDirectlyValidated = prebuilt is not null,
+                    PrebuiltValidationReportPath = prebuilt?.ValidationReportPath
                 });
-            var altiumActivated = !placeSchematicAfterImport || await AltiumWindowActivator.TryActivateAsync();
+            if (placeSchematicAfterImport)
+            {
+                // Activate AD only after the job is visible. The resident extension
+                // then waits for a fresh click in the foreground SchDoc.
+                altiumActivated = await AltiumWindowActivator.TryActivateAsync();
+            }
 
             StatusMessage = placeSchematicAfterImport
                 ? altiumActivated

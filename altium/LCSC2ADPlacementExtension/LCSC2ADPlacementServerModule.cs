@@ -5,7 +5,6 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using DXP;
 
 namespace CSharpPlugin
@@ -21,18 +20,33 @@ namespace CSharpPlugin
     public class PluginServerModule : ServerModule
     {
         private static readonly TimeSpan ScanInterval = TimeSpan.FromMilliseconds(300);
+        private static readonly TimeSpan SchematicClickLifetime = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan FailedDispatchRetryPeriod = TimeSpan.FromMinutes(1);
+        private const int WhMouseLl = 14;
+        private const int WmLButtonDown = 0x0201;
+        private const uint LlmhfInjected = 0x00000001;
+        private const uint LlmhfLowerIlInjected = 0x00000002;
+        private static readonly LowLevelMouseProc MouseHookCallback = OnMouseHook;
+        private static IntPtr _mouseHook;
+        private static long _lastSchematicClickUtcTicks;
+        private static int _hostProcessId;
         private readonly IClient _client;
         private bool _dispatchInProgress;
         private DateTime _nextScanUtc = DateTime.MinValue;
         private string _lastDispatchedJob;
         private DateTime _lastDispatchUtc = DateTime.MinValue;
+        private bool _lastDispatchFailed;
+        private string _armedPlacementJob;
+        private DateTime _armedPlacementNotBeforeUtc = DateTime.MinValue;
 
         public PluginServerModule(IClient client, string moduleName)
             : base(client, moduleName)
         {
             _client = client ?? throw new ArgumentNullException(nameof(client));
+            _hostProcessId = Process.GetCurrentProcess().Id;
+            InstallMouseHook();
             WriteDiagnostic("extension loaded");
-            WriteDiagnostic("placement idle polling started");
+            WriteDiagnostic("placement idle polling started; waiting for a foreground SchDoc left click");
         }
 
         protected override IServerDocument NewDocumentInstance(string argKind, string argFileName) => null;
@@ -62,7 +76,14 @@ namespace CSharpPlugin
                     return;
                 }
 
-                if (!HasActiveSchematicDocument())
+                ArmPlacementJob(pendingJob);
+
+                if (!IsAutomaticPlacementReady())
+                {
+                    return;
+                }
+
+                if (!TryConsumeRecentSchematicClick(_armedPlacementNotBeforeUtc))
                 {
                     return;
                 }
@@ -70,9 +91,10 @@ namespace CSharpPlugin
                 _dispatchInProgress = true;
                 try
                 {
-                    DispatchBridge(pendingJob);
                     _lastDispatchedJob = pendingJob;
                     _lastDispatchUtc = DateTime.UtcNow;
+                    _lastDispatchFailed = false;
+                    DispatchBridge(pendingJob);
                 }
                 finally
                 {
@@ -81,7 +103,7 @@ namespace CSharpPlugin
             }
             catch (Exception exception)
             {
-                _lastDispatchedJob = FindPendingPlacementJob();
+                _lastDispatchFailed = true;
                 _lastDispatchUtc = DateTime.UtcNow;
                 WriteDiagnostic($"dispatch failure: {exception.GetType().Name}: {exception.Message}");
             }
@@ -112,6 +134,7 @@ namespace CSharpPlugin
             DispatchBridge(pendingJob);
             _lastDispatchedJob = pendingJob;
             _lastDispatchUtc = DateTime.UtcNow;
+            _lastDispatchFailed = false;
         }
 
         private string FindPendingPlacementJob()
@@ -151,7 +174,117 @@ namespace CSharpPlugin
 
         private bool IsRecentlyDispatched(string jobPath) =>
             string.Equals(jobPath, _lastDispatchedJob, StringComparison.OrdinalIgnoreCase) &&
-            DateTime.UtcNow - _lastDispatchUtc < TimeSpan.FromSeconds(4);
+            DateTime.UtcNow - _lastDispatchUtc <
+            (_lastDispatchFailed ? FailedDispatchRetryPeriod : TimeSpan.FromSeconds(4));
+
+        private bool IsAutomaticPlacementReady()
+        {
+            if (!IsCurrentApplicationForeground())
+            {
+                return false;
+            }
+
+            // ApplicationIdle is raised while AD is still restoring its workspace.
+            // Do not call ShowDocument from this path: doing so can start the bridge
+            // before the shell has presented its main window and block AD startup.
+            var currentView = _client.GetCurrentView();
+            var document = currentView?.Internal_GetOwnerDocument() as IServerDocument;
+            return IsSchematicDocument(document);
+        }
+
+        private void ArmPlacementJob(string jobPath)
+        {
+            if (string.Equals(jobPath, _armedPlacementJob, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var bridgePath = Path.Combine(jobPath, "altium-bridge.tsv");
+            _armedPlacementJob = jobPath;
+            _armedPlacementNotBeforeUtc = File.GetLastWriteTimeUtc(bridgePath);
+            WriteDiagnostic($"placement job armed; waiting for a SchDoc left click after {_armedPlacementNotBeforeUtc:O}; job={Path.GetFileName(jobPath)}");
+        }
+
+        private static bool IsCurrentApplicationForeground()
+        {
+            var foreground = GetForegroundWindow();
+            if (foreground == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            GetWindowThreadProcessId(foreground, out var foregroundProcessId);
+            return foregroundProcessId == (uint)_hostProcessId;
+        }
+
+        private static void InstallMouseHook()
+        {
+            if (_mouseHook != IntPtr.Zero)
+            {
+                return;
+            }
+
+            _mouseHook = SetWindowsHookEx(WhMouseLl, MouseHookCallback, IntPtr.Zero, 0);
+            if (_mouseHook == IntPtr.Zero)
+            {
+                WriteDiagnostic($"could not install schematic click hook; win32={Marshal.GetLastWin32Error()}");
+            }
+        }
+
+        private static IntPtr OnMouseHook(int code, IntPtr message, IntPtr data)
+        {
+            if (code >= 0 && message.ToInt64() == WmLButtonDown &&
+                TryGetPhysicalMouseClick(data, out var point) &&
+                IsCurrentApplicationForeground() && IsClickInsideHostClientArea(point))
+            {
+                System.Threading.Interlocked.Exchange(ref _lastSchematicClickUtcTicks, DateTime.UtcNow.Ticks);
+            }
+
+            return CallNextHookEx(_mouseHook, code, message, data);
+        }
+
+        private static bool TryGetPhysicalMouseClick(IntPtr data, out Point point)
+        {
+            point = default;
+            if (data == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            var mouse = Marshal.PtrToStructure<MsllHookStruct>(data);
+            if ((mouse.Flags & (LlmhfInjected | LlmhfLowerIlInjected)) != 0)
+            {
+                return false;
+            }
+
+            point = mouse.Point;
+            return true;
+        }
+
+        private static bool IsClickInsideHostClientArea(Point screenPoint)
+        {
+            var hostWindow = Process.GetCurrentProcess().MainWindowHandle;
+            if (hostWindow == IntPtr.Zero || !ScreenToClient(hostWindow, ref screenPoint) ||
+                !GetClientRect(hostWindow, out var clientRect))
+            {
+                return false;
+            }
+
+            return screenPoint.X >= clientRect.Left && screenPoint.X < clientRect.Right &&
+                   screenPoint.Y >= clientRect.Top && screenPoint.Y < clientRect.Bottom;
+        }
+
+        private static bool TryConsumeRecentSchematicClick(DateTime notBeforeUtc)
+        {
+            var ticks = System.Threading.Interlocked.Exchange(ref _lastSchematicClickUtcTicks, 0);
+            if (ticks <= 0)
+            {
+                return false;
+            }
+
+            var clickedAtUtc = new DateTime(ticks, DateTimeKind.Utc);
+            return clickedAtUtc >= notBeforeUtc && DateTime.UtcNow - clickedAtUtc <= SchematicClickLifetime;
+        }
 
         private bool HasActiveSchematicDocument(IServerDocumentView preferredView = null)
         {
@@ -229,10 +362,8 @@ namespace CSharpPlugin
                 parameterCapacity);
             launcher.LaunchCommand(command, parameters, parameterCapacity, runtimeClient.GetCurrentView());
             WriteDiagnostic($"bridge script returned for placement job {Path.GetFileName(jobPath)}");
-
-            var artifact = WaitForCompletedPlacement(jobPath);
-            WriteDiagnostic($"completed direct schematic placement; job={Path.GetFileName(jobPath)}; " +
-                $"schlib={artifact.SchematicLibraryPath}; pcblib={artifact.PcbLibraryPath}; component={designItemId}");
+            WriteDiagnostic($"direct schematic placement command completed; job={Path.GetFileName(jobPath)}; " +
+                $"component={designItemId}");
         }
 
         private static void EnsurePerUserBridgeHost()
@@ -319,6 +450,52 @@ namespace CSharpPlugin
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool ScreenToClient(IntPtr hWnd, ref Point point);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr hWnd, out Rect rect);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc callback, IntPtr module, uint threadId);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+
+        private delegate IntPtr LowLevelMouseProc(int code, IntPtr message, IntPtr data);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Point
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Rect
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MsllHookStruct
+        {
+            public Point Point;
+            public uint MouseData;
+            public uint Flags;
+            public uint Time;
+            public IntPtr ExtraInfo;
+        }
+
         private static string ReadBridgeDesignItemId(string jobPath)
         {
             var bridgePath = Path.Combine(jobPath, "altium-bridge.tsv");
@@ -341,55 +518,6 @@ namespace CSharpPlugin
             }
 
             throw new InvalidDataException("Placement bridge metadata has no TARGET design item id.");
-        }
-
-        private static PlacementArtifact WaitForCompletedPlacement(string jobPath)
-        {
-            var jobId = Path.GetFileName(jobPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            if (string.IsNullOrWhiteSpace(jobId))
-            {
-                throw new InvalidDataException("Placement job has no stable id.");
-            }
-
-            var completedDirectory = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "LCSC2AD", "jobs", "completed", jobId);
-            var resultPath = Path.Combine(completedDirectory, "result.json");
-            for (var attempt = 0; attempt < 100; attempt++)
-            {
-                if (File.Exists(resultPath))
-                {
-                    var result = File.ReadAllText(resultPath, Encoding.UTF8);
-                    var state = ReadJsonString(result, "state");
-                    if (!string.Equals(state, "completed", StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidOperationException(
-                            $"Altium library generation failed for {jobId}: {ReadJsonString(result, "message") ?? "unknown error"}");
-                    }
-
-                    var schematic = ReadJsonString(result, "schematicLibraryPath");
-                    var pcb = ReadJsonString(result, "pcbLibraryPath");
-                    if (!string.IsNullOrWhiteSpace(schematic) &&
-                        !string.IsNullOrWhiteSpace(pcb) &&
-                        File.Exists(schematic) && File.Exists(pcb))
-                    {
-                        return new PlacementArtifact(schematic, pcb);
-                    }
-
-                    throw new InvalidDataException("Completed placement result is missing valid SchLib/PcbLib paths.");
-                }
-
-                System.Threading.Thread.Sleep(100);
-            }
-
-            throw new TimeoutException($"Timed out waiting for completed placement job {jobId}.");
-        }
-
-        private static string ReadJsonString(string json, string propertyName)
-        {
-            var pattern = "\\\"" + Regex.Escape(propertyName) + "\\\"\\s*:\\s*\\\"((?:\\\\.|[^\\\"\\\\])*)\\\"";
-            var match = Regex.Match(json, pattern, RegexOptions.CultureInvariant);
-            return match.Success ? Regex.Unescape(match.Groups[1].Value) : null;
         }
 
         private static string UnescapeBridgeField(string value)
@@ -421,19 +549,6 @@ namespace CSharpPlugin
             }
 
             return builder.ToString();
-        }
-
-        private sealed class PlacementArtifact
-        {
-            public PlacementArtifact(string schematicLibraryPath, string pcbLibraryPath)
-            {
-                SchematicLibraryPath = schematicLibraryPath;
-                PcbLibraryPath = pcbLibraryPath;
-            }
-
-            public string SchematicLibraryPath { get; }
-
-            public string PcbLibraryPath { get; }
         }
 
         internal static void WriteDiagnostic(string message)

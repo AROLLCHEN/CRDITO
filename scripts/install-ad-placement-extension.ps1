@@ -71,7 +71,18 @@ $deployedPrivateInterfacesPath = Join-Path $extensionPath 'Altium.SDK.Interfaces
 if (Test-Path -LiteralPath $deployedPrivateInterfacesPath) {
     Remove-Item -LiteralPath $deployedPrivateInterfacesPath -Force
 }
-Get-ChildItem -LiteralPath $buildPath -Filter '*.dll' -File | Copy-Item -Destination $extensionPath -Force
+Get-ChildItem -LiteralPath $buildPath -Filter '*.dll' -File | ForEach-Object {
+    $destination = Join-Path $extensionPath $_.Name
+    if (Test-Path -LiteralPath $destination) {
+        $sourceHash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+        $destinationHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+        if ($sourceHash -eq $destinationHash) {
+            return
+        }
+    }
+
+    Copy-Item -LiteralPath $_.FullName -Destination $destination -Force
+}
 Copy-Item -LiteralPath (Join-Path $workspaceRoot 'altium\LCSC2ADPlacementExtension\LCSC2ADPlacement.ins') -Destination $extensionPath -Force
 Copy-Item -LiteralPath (Join-Path $workspaceRoot 'altium\LCSC2ADPlacementExtension\LCSC2ADPlacement.rcs') -Destination $extensionPath -Force
 Copy-Item -LiteralPath (Join-Path $workspaceRoot 'altium\LCSC2ADPlacementExtension\SDK.ticket') -Destination $extensionPath -Force

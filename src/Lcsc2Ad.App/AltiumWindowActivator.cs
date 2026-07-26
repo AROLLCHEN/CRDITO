@@ -31,8 +31,9 @@ internal static class AltiumWindowActivator
             return false;
         }
 
+        GetWindowThreadProcessId(target, out var targetProcessId);
         ShowWindowAsync(target, ShowWindowRestore);
-        if (SetForegroundWindow(target) && GetForegroundWindow() == target)
+        if (SetForegroundWindow(target) && IsProcessForeground(targetProcessId))
         {
             return true;
         }
@@ -64,7 +65,15 @@ internal static class AltiumWindowActivator
             }
         }
 
-        return GetForegroundWindow() == target;
+        return IsProcessForeground(targetProcessId);
+    }
+
+    private static bool IsProcessForeground(uint processId)
+    {
+        var foreground = GetForegroundWindow();
+        return foreground != IntPtr.Zero &&
+               GetWindowThreadProcessId(foreground, out var foregroundProcessId) != 0 &&
+               foregroundProcessId == processId;
     }
 
     private static IntPtr FindAltiumWindow()

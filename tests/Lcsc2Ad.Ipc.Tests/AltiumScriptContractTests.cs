@@ -47,6 +47,17 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("Pin.ShowDesignator := True;", script, StringComparison.Ordinal);
         Assert.Contains("eImplementation", script, StringComparison.Ordinal);
         Assert.Contains("library-output", script, StringComparison.Ordinal);
+        Assert.Contains("'PREBUILT_VALIDATED'", script, StringComparison.Ordinal);
+        Assert.Contains("PrebuiltLibrariesDirectlyValidated := TextEquals(Field(Line, 1), 'PREBUILT_VALIDATED');", script, StringComparison.Ordinal);
+        Assert.Contains("If Not PrebuiltLibrariesDirectlyValidated Then", script, StringComparison.Ordinal);
+        Assert.Contains("NPNP direct read-back validation accepted; skipping duplicate AD library traversal.", script, StringComparison.Ordinal);
+        var directlyValidatedPlacement = script.IndexOf(
+            "NPNP direct read-back validation accepted; skipping duplicate AD library traversal.",
+            StringComparison.Ordinal);
+        var finalValidation = script.IndexOf("CurrentPhase := 'validate-final-schlib'", StringComparison.Ordinal);
+        Assert.True(
+            directlyValidatedPlacement >= 0 && directlyValidatedPlacement < finalValidation,
+            "已严格回读校验的预生成库必须在最终 AD 遍历前直接进入放置；普通导入仍执行最终校验。");
         Assert.Contains("CompletionCode = 'IMPORT_SKIPPED'", script, StringComparison.Ordinal);
         Assert.Contains("CompletionCode = 'IMPORT_IDENTICAL'", script, StringComparison.Ordinal);
         Assert.Contains("Procedure PrepareProjectValidation;", script, StringComparison.Ordinal);
@@ -242,6 +253,24 @@ public sealed class AltiumScriptContractTests
 
         Assert.Contains("protected override void ApplicationIdleImpl()", extension, StringComparison.Ordinal);
         Assert.Contains("TryProcessPendingPlacement();", extension, StringComparison.Ordinal);
+        Assert.Contains("SchematicClickLifetime", extension, StringComparison.Ordinal);
+        Assert.Contains("IsAutomaticPlacementReady()", extension, StringComparison.Ordinal);
+        Assert.Contains("ArmPlacementJob(pendingJob);", extension, StringComparison.Ordinal);
+        Assert.Contains("TryConsumeRecentSchematicClick(_armedPlacementNotBeforeUtc)", extension, StringComparison.Ordinal);
+        Assert.Contains("File.GetLastWriteTimeUtc(bridgePath)", extension, StringComparison.Ordinal);
+        Assert.Contains("placement job armed; waiting for a SchDoc left click after", extension, StringComparison.Ordinal);
+        Assert.Contains("SetWindowsHookEx", extension, StringComparison.Ordinal);
+        Assert.Contains("WmLButtonDown", extension, StringComparison.Ordinal);
+        Assert.Contains("LlmhfInjected", extension, StringComparison.Ordinal);
+        Assert.Contains("TryGetPhysicalMouseClick(data, out var point)", extension, StringComparison.Ordinal);
+        Assert.Contains("Marshal.PtrToStructure<MsllHookStruct>(data)", extension, StringComparison.Ordinal);
+        Assert.Contains("IsClickInsideHostClientArea(point)", extension, StringComparison.Ordinal);
+        Assert.Contains("ScreenToClient(hostWindow, ref screenPoint)", extension, StringComparison.Ordinal);
+        Assert.Contains("IsCurrentApplicationForeground()", extension, StringComparison.Ordinal);
+        Assert.Contains("GetForegroundWindow", extension, StringComparison.Ordinal);
+        Assert.Contains("FailedDispatchRetryPeriod", extension, StringComparison.Ordinal);
+        Assert.DoesNotContain("WaitForCompletedPlacement", extension, StringComparison.Ordinal);
+        Assert.DoesNotContain("Thread.Sleep", extension, StringComparison.Ordinal);
         Assert.DoesNotContain("System.Windows.Forms.Timer", extension, StringComparison.Ordinal);
         Assert.DoesNotContain("_pollTimer", extension, StringComparison.Ordinal);
         Assert.Contains("_client.LastActiveDocumentOfType(\"SCH\")", extension, StringComparison.Ordinal);

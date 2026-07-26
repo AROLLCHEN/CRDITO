@@ -88,6 +88,13 @@ public sealed class AtomicJobWriter
         {
             throw new FileNotFoundException("预生成的 SchLib/PcbLib 文件不存在，已拒绝创建任务。");
         }
+        if (options.PrebuiltLibrariesDirectlyValidated &&
+            (!hasPrebuiltSchLib || string.IsNullOrWhiteSpace(options.PrebuiltValidationReportPath) ||
+             !File.Exists(options.PrebuiltValidationReportPath)))
+        {
+            throw new InvalidOperationException("Directly validated prebuilt libraries require a validation report.");
+        }
+
         var jobId = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}";
         var temporaryDirectory = Path.Combine(_paths.Temp, jobId);
         var pendingDirectory = Path.Combine(_paths.JobsPending, jobId);
@@ -123,6 +130,15 @@ public sealed class AtomicJobWriter
             {
                 await CopyLibraryAsync(options.PrebuiltSchematicLibraryPath!, Path.Combine(temporaryDirectory, "prebuilt.SchLib"), cancellationToken);
                 await CopyLibraryAsync(options.PrebuiltPcbLibraryPath!, Path.Combine(temporaryDirectory, "prebuilt.PcbLib"), cancellationToken);
+                if (options.PrebuiltLibrariesDirectlyValidated)
+                {
+                    var report = await File.ReadAllTextAsync(options.PrebuiltValidationReportPath!, cancellationToken);
+                    if (!report.Contains("passed=true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException("The direct export validation report is not successful.");
+                    }
+                    await File.WriteAllTextAsync(Path.Combine(temporaryDirectory, "prebuilt.validation.txt"), report, cancellationToken);
+                }
             }
             await AltiumBridgeSerializer.WriteAsync(
                 Path.Combine(temporaryDirectory, AltiumBridgeSerializer.FileName),
@@ -131,6 +147,7 @@ public sealed class AtomicJobWriter
                 options.ConflictPolicy,
                 options.PlaceSchematicAfterImport,
                 hasPrebuiltSchLib,
+                options.PrebuiltLibrariesDirectlyValidated,
                 cancellationToken);
             await File.WriteAllTextAsync(
                 Path.Combine(temporaryDirectory, "preview-symbol.svg"),

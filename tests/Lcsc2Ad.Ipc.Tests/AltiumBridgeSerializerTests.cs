@@ -109,6 +109,24 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         Assert.Contains("LIBRARY_SOURCE\tPREBUILT\tprebuilt.SchLib\tprebuilt.PcbLib", lines);
     }
 
+    [Fact]
+    public async Task WriteAsync_MarksDirectlyValidatedPrebuiltLibraries()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, AltiumBridgeSerializer.FileName);
+        await AltiumBridgeSerializer.WriteAsync(
+            path,
+            MockComponentFactory.Create0603Resistor(),
+            _root,
+            Lcsc2Ad.Core.Versioning.ImportConflictPolicy.CreateNewVersion,
+            placeSchematicAfterImport: true,
+            usePrebuiltLibraries: true,
+            prebuiltLibrariesDirectlyValidated: true);
+
+        var lines = await File.ReadAllLinesAsync(path);
+        Assert.Contains("LIBRARY_SOURCE\tPREBUILT_VALIDATED\tprebuilt.SchLib\tprebuilt.PcbLib", lines);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

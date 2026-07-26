@@ -27,7 +27,7 @@ public static class AltiumBridgeSerializer
         string libraryRoot,
         ImportConflictPolicy conflictPolicy,
         CancellationToken cancellationToken = default) =>
-        await WriteAsync(path, component, libraryRoot, conflictPolicy, placeSchematicAfterImport: false, usePrebuiltLibraries: false, cancellationToken).ConfigureAwait(false);
+        await WriteAsync(path, component, libraryRoot, conflictPolicy, placeSchematicAfterImport: false, usePrebuiltLibraries: false, prebuiltLibrariesDirectlyValidated: false, cancellationToken).ConfigureAwait(false);
 
     public static Task WriteAsync(
         string path,
@@ -36,7 +36,7 @@ public static class AltiumBridgeSerializer
         ImportConflictPolicy conflictPolicy,
         bool placeSchematicAfterImport,
         CancellationToken cancellationToken = default) =>
-        WriteAsync(path, component, libraryRoot, conflictPolicy, placeSchematicAfterImport, false, cancellationToken);
+        WriteAsync(path, component, libraryRoot, conflictPolicy, placeSchematicAfterImport, false, false, cancellationToken);
 
     public static async Task WriteAsync(
         string path,
@@ -45,6 +45,7 @@ public static class AltiumBridgeSerializer
         ImportConflictPolicy conflictPolicy,
         bool placeSchematicAfterImport,
         bool usePrebuiltLibraries,
+        bool prebuiltLibrariesDirectlyValidated = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -53,6 +54,11 @@ public static class AltiumBridgeSerializer
         if (component is not { Symbol: { } symbol, Footprint: { } footprint })
         {
             throw new InvalidOperationException("Altium 桥接载荷要求符号和封装同时存在。");
+        }
+
+        if (prebuiltLibrariesDirectlyValidated && !usePrebuiltLibraries)
+        {
+            throw new InvalidOperationException("Only prebuilt libraries can be marked as directly validated.");
         }
 
         var designItemId = GetDesignItemId(component);
@@ -69,7 +75,11 @@ public static class AltiumBridgeSerializer
         };
         if (usePrebuiltLibraries)
         {
-            lines.Add(Join("LIBRARY_SOURCE", "PREBUILT", "prebuilt.SchLib", "prebuilt.PcbLib"));
+            lines.Add(Join(
+                "LIBRARY_SOURCE",
+                prebuiltLibrariesDirectlyValidated ? "PREBUILT_VALIDATED" : "PREBUILT",
+                "prebuilt.SchLib",
+                "prebuilt.PcbLib"));
         }
 
         lines.AddRange(symbol.Pins.Select(pin => Join(

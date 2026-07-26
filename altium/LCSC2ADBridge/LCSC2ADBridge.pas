@@ -12,6 +12,7 @@ Var
     ContentHash;
     ConflictPolicy;
     UsePrebuiltLibraries;
+    PrebuiltLibrariesDirectlyValidated;
     ExpectedPinCount;
     ExpectedPadCount;
     CurrentPhase;
@@ -225,6 +226,7 @@ Begin
     ContentHash := '';
     ConflictPolicy := 'CreateNewVersion';
     UsePrebuiltLibraries := False;
+    PrebuiltLibrariesDirectlyValidated := False;
     ExpectedPinCount := -1;
     ExpectedPadCount := -1;
     PlaceSchematicAfterImport := False;
@@ -248,7 +250,11 @@ Begin
         Else If RecordKind(Line) = 'ACTION' Then
             PlaceSchematicAfterImport := Field(Line, 1) = 'PLACE_SCHEMATIC'
         Else If RecordKind(Line) = 'LIBRARY_SOURCE' Then
-            UsePrebuiltLibraries := TextEquals(Field(Line, 1), 'PREBUILT')
+        Begin
+            UsePrebuiltLibraries := TextEquals(Field(Line, 1), 'PREBUILT') Or
+                                    TextEquals(Field(Line, 1), 'PREBUILT_VALIDATED');
+            PrebuiltLibrariesDirectlyValidated := TextEquals(Field(Line, 1), 'PREBUILT_VALIDATED');
+        End
         Else If RecordKind(Line) = 'END' Then
         Begin
             ExpectedPinCount := StrToInt(Field(Line, 1));
@@ -1994,32 +2000,35 @@ Begin
         CreateSchematicLibrary(SchematicPath, PcbPath);
     End;
 
-    CurrentPhase := 'close-staged-libraries';
-    If ActiveSchematicDocument <> Nil Then Client.CloseDocument(ActiveSchematicDocument);
-    If ActivePcbDocument <> Nil Then Client.CloseDocument(ActivePcbDocument);
-    ActiveSchematicDocument := Nil;
-    ActivePcbDocument := Nil;
-    { AD26 releases recently closed library file handles asynchronously.  Give
-      the editor a short grace period before BridgeHost publishes the job by
-      moving its processing directory. BridgeHost also retries this move. }
-    Sleep(1000);
-    CurrentPhase := 'validate-staged-schlib';
-    ValidateSchematicLibrary(SchematicPath, StagedPinCount,
-        StagedSymbolPrimitiveCount, StagedImplementationCount);
-    CurrentPhase := 'validate-staged-pcblib';
-    ValidatePcbLibrary(PcbPath, StagedPadCount, StagedFootprintPrimitiveCount);
-    AssertObjectCounts(StagedPinCount, StagedPadCount, StagedImplementationCount, 'Staged');
-    WriteLog('Staged validation PASS; pins=' + IntToStr(StagedPinCount) +
-        '; pads=' + IntToStr(StagedPadCount) + '; sch-primitives=' +
-        IntToStr(StagedSymbolPrimitiveCount) + '; pcb-primitives=' +
-        IntToStr(StagedFootprintPrimitiveCount));
+    If Not PrebuiltLibrariesDirectlyValidated Then
+    Begin
+        CurrentPhase := 'close-staged-libraries';
+        If ActiveSchematicDocument <> Nil Then Client.CloseDocument(ActiveSchematicDocument);
+        If ActivePcbDocument <> Nil Then Client.CloseDocument(ActivePcbDocument);
+        ActiveSchematicDocument := Nil;
+        ActivePcbDocument := Nil;
+        { AD26 releases recently closed library file handles asynchronously.  Give
+          the editor a short grace period before BridgeHost publishes the job by
+          moving its processing directory. BridgeHost also retries this move. }
+        Sleep(1000);
+        CurrentPhase := 'validate-staged-schlib';
+        ValidateSchematicLibrary(SchematicPath, StagedPinCount,
+            StagedSymbolPrimitiveCount, StagedImplementationCount);
+        CurrentPhase := 'validate-staged-pcblib';
+        ValidatePcbLibrary(PcbPath, StagedPadCount, StagedFootprintPrimitiveCount);
+        AssertObjectCounts(StagedPinCount, StagedPadCount, StagedImplementationCount, 'Staged');
+        WriteLog('Staged validation PASS; pins=' + IntToStr(StagedPinCount) +
+            '; pads=' + IntToStr(StagedPadCount) + '; sch-primitives=' +
+            IntToStr(StagedSymbolPrimitiveCount) + '; pcb-primitives=' +
+            IntToStr(StagedFootprintPrimitiveCount));
+    End;
 
     { A previous placement keeps the fixed PcbLib loaded for ECO resolution.
       Close both hidden documents before BridgeHost replaces the pair. }
     CurrentPhase := 'release-unified-library-handles';
     CloseDocumentAtPath(TargetRoot + '\LCSC2AD.SchLib');
     CloseDocumentAtPath(TargetRoot + '\LCSC2AD.PcbLib');
-    Sleep(1000);
+    If Not PrebuiltLibrariesDirectlyValidated Then Sleep(1000);
     CurrentPhase := 'publish-libraries';
     CompleteResult := RunHost('complete --job ' + QuoteArg(JobPath) +
         ' --output ' + QuoteArg(OutputPath));
@@ -2031,6 +2040,12 @@ Begin
     CompletionCode := Field(CompleteResult, 4);
     If (CompletedJobPath = '') Or (FinalSchematicPath = '') Or (FinalPcbPath = '') Then
         Raise('Completion response is missing published library paths: ' + CompleteResult);
+    If PrebuiltLibrariesDirectlyValidated Then
+    Begin
+        WriteLog('NPNP direct read-back validation accepted; skipping duplicate AD library traversal.');
+        PlaceSchematicComponent(FinalSchematicPath, FinalPcbPath);
+        Exit;
+    End;
     If (CompletionCode = 'IMPORT_SKIPPED') Or
        (CompletionCode = 'IMPORT_IDENTICAL') Then
     Begin

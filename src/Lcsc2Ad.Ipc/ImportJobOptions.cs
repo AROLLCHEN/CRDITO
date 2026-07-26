@@ -19,6 +19,8 @@ public sealed record ImportJobOptions
     /// </summary>
     public string? PrebuiltSchematicLibraryPath { get; init; }
     public string? PrebuiltPcbLibraryPath { get; init; }
+    public bool PrebuiltLibrariesDirectlyValidated { get; init; }
+    public string? PrebuiltValidationReportPath { get; init; }
 }
 
 public sealed class ImportJobPolicyException(string code, string message) : InvalidOperationException(message)
