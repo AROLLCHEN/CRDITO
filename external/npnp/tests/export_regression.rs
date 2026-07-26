@@ -105,6 +105,7 @@ fn local_source_exports_preserve_requested_component_and_footprint_names() {
         &footprint_source,
         "FCBGA_484_C1521826",
         None,
+        None,
         &output_dir,
         true,
     )

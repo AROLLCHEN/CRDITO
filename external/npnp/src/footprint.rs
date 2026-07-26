@@ -601,10 +601,25 @@ pub fn build_pcblib_from_payload(
             .map(|model| model.title.as_str())
             .filter(|title| !title.trim().is_empty())
             .unwrap_or(component_name);
-        let (rotation_x, rotation_y, rotation_z) = model_3d
+        let (rotation_x, rotation_y, rotation_z, offset_x, offset_y, offset_z) = model_3d
             .as_ref()
-            .map(|model| (model.rotation_x, model.rotation_y, model.rotation_z))
-            .unwrap_or((0.0, 0.0, 0.0));
+            .map(|model| {
+                (
+                    model.rotation_x,
+                    model.rotation_y,
+                    model.rotation_z,
+                    model.offset_x_mil,
+                    model.offset_y_mil,
+                    model.offset_z_mil,
+                )
+            })
+            .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+        let altium_rotation_z = normalize_angle(rotation_z);
+        // EasyEDA Pro's Z translation uses the opposite board-normal direction
+        // from Altium's MODEL.3D.DZ. Convert the sign so through-hole leads
+        // intersect the PCB plane instead of leaving the whole STEP body on one
+        // side of it.
+        let altium_offset_z = -offset_z;
         let model_id = stable_guid(&format!("{}|{}", component_name, model_key));
         let model_name = choose_step_model_name(component_name, model_title);
         component.bodies.push(PcbComponentBody {
@@ -623,12 +638,12 @@ pub fn build_pcblib_from_payload(
             body_projection: 0,
             model_id: model_id.clone(),
             model_embed: true,
-            model_2d_location: CoordPoint::new(0, 0),
+            model_2d_location: CoordPoint::new(raw_from_mils(offset_x), raw_from_mils(offset_y)),
             model_2d_rotation: 0.0,
             model_3d_rot_x: rotation_x,
             model_3d_rot_y: rotation_y,
-            model_3d_rot_z: rotation_z,
-            model_3d_dz_raw: 0,
+            model_3d_rot_z: altium_rotation_z,
+            model_3d_dz_raw: raw_from_mils(altium_offset_z),
             model_checksum: 0,
             model_name: model_name.clone(),
             model_type: 1,
@@ -648,8 +663,8 @@ pub fn build_pcblib_from_payload(
             model_source: "Undefined".to_string(),
             rotation_x,
             rotation_y,
-            rotation_z,
-            dz_raw: 0,
+            rotation_z: altium_rotation_z,
+            dz_raw: raw_from_mils(altium_offset_z),
             checksum: 0,
             step_data: step_data.to_vec(),
         });
@@ -765,6 +780,9 @@ fn parse_footprint_3d_model(payload: &Value) -> Option<Model3dRaw> {
         rotation_x: 0.0,
         rotation_y: 0.0,
         rotation_z: 0.0,
+        offset_x_mil: 0.0,
+        offset_y_mil: 0.0,
+        offset_z_mil: 0.0,
     };
     let parts: Vec<&str> = transform
         .split(',')
@@ -772,9 +790,18 @@ fn parse_footprint_3d_model(payload: &Value) -> Option<Model3dRaw> {
         .filter(|part| !part.is_empty())
         .collect();
     if parts.len() >= 6 {
-        result.rotation_x = parts[3].parse().unwrap_or(0.0);
-        result.rotation_y = parts[4].parse().unwrap_or(0.0);
-        result.rotation_z = parts[5].parse().unwrap_or(0.0);
+        // EasyEDA Pro's transform is model-span XYZ, rotation ZXY, then
+        // placement offset XYZ in mil. Rotation index 3 is the board-plane
+        // angle; interpreting it as X is what turns TSSOP models 90 degrees
+        // away from their copper pads in Altium.
+        result.rotation_z = parts[3].parse().unwrap_or(0.0);
+        result.rotation_x = parts[4].parse().unwrap_or(0.0);
+        result.rotation_y = parts[5].parse().unwrap_or(0.0);
+    }
+    if parts.len() >= 9 {
+        result.offset_x_mil = parts[6].parse().unwrap_or(0.0);
+        result.offset_y_mil = parts[7].parse().unwrap_or(0.0);
+        result.offset_z_mil = parts[8].parse().unwrap_or(0.0);
     }
     Some(result)
 }
@@ -1479,6 +1506,9 @@ struct Model3dRaw {
     rotation_x: f64,
     rotation_y: f64,
     rotation_z: f64,
+    offset_x_mil: f64,
+    offset_y_mil: f64,
+    offset_z_mil: f64,
 }
 #[derive(Debug, Clone, Copy)]
 struct Extents {
@@ -1757,7 +1787,7 @@ mod tests {
 ["PAD","e1",0,"",1,"1",10,20,90,null,["OVAL",30,40],[],0,0,0,1]
 ["TRACK","t1",0,"",3,6,0,0,10,0]
 ["CIRCLE","c1",0,"",3,2,5,5,2]
-["FILL","f1",0,"",49,0.2,0,[[0,0,"L",10,0,10,10,0,10,0,0]],0]"#, "model_3d": {"title":"BODY-H1.2", "uri":"modeluuid", "transform":"0,0,0,1,2,3"}}});
+["FILL","f1",0,"",49,0.2,0,[[0,0,"L",10,0,10,10,0,10,0,0]],0]"#, "model_3d": {"title":"BODY-H1.2", "uri":"modeluuid", "transform":"100,200,0,90,10,20,1.5,-2,3"}}});
         let library =
             build_pcblib_from_payload(&payload, "TEST", Some(b"ISO-10303-21;END-ISO-10303-21;"))
                 .unwrap();
@@ -1774,12 +1804,29 @@ mod tests {
         );
         assert_eq!(component.bodies.len(), 1);
         assert_eq!(library.models.len(), 1);
-        assert_eq!(component.bodies[0].model_3d_rot_x, 1.0);
-        assert_eq!(component.bodies[0].model_3d_rot_y, 2.0);
-        assert_eq!(component.bodies[0].model_3d_rot_z, 3.0);
-        assert_eq!(library.models[0].rotation_x, 1.0);
-        assert_eq!(library.models[0].rotation_y, 2.0);
-        assert_eq!(library.models[0].rotation_z, 3.0);
+        assert_eq!(component.bodies[0].model_3d_rot_x, 10.0);
+        assert_eq!(component.bodies[0].model_3d_rot_y, 20.0);
+        assert_eq!(component.bodies[0].model_3d_rot_z, 90.0);
+        assert_eq!(component.bodies[0].model_2d_location.x, 15_000);
+        assert_eq!(component.bodies[0].model_2d_location.y, -20_000);
+        assert_eq!(component.bodies[0].model_3d_dz_raw, -30_000);
+        assert_eq!(library.models[0].rotation_x, 10.0);
+        assert_eq!(library.models[0].rotation_y, 20.0);
+        assert_eq!(library.models[0].rotation_z, 90.0);
+        assert_eq!(library.models[0].dz_raw, -30_000);
+    }
+
+    #[test]
+    fn converts_negative_through_hole_model_z_offset_to_altium_axis() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e1",0,"",1,"1",0,0,0,null,["ELLIPSE",60,60],[],40,0,0,1]
+["FILL","body",0,"",49,0.2,0,[[-100,80,"L",100,80,100,-80,-100,-80,-100,80]],0]"#, "model_3d": {"title":"DIP-8", "uri":"modeluuid", "transform":"377.952,309.842,0,0,0,0,0,0,-137.795"}}});
+        let library =
+            build_pcblib_from_payload(&payload, "DIP-8", Some(b"ISO-10303-21;END-ISO-10303-21;"))
+                .unwrap();
+
+        assert_eq!(library.components[0].bodies[0].model_3d_dz_raw, 1_377_950);
+        assert_eq!(library.models[0].dz_raw, 1_377_950);
     }
 
     #[test]
@@ -1798,6 +1845,7 @@ mod tests {
         assert_eq!(library.models[0].step_data, step);
         assert_eq!(library.models[0].rotation_x, 0.0);
         assert_eq!(library.models[0].rotation_y, 0.0);
+        assert_eq!(component.bodies[0].model_3d_rot_z, 0.0);
         assert_eq!(library.models[0].rotation_z, 0.0);
     }
 

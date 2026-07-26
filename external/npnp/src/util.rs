@@ -69,6 +69,17 @@ pub fn repair_misdecoded_gbk_text(text: &str) -> String {
     decoded.into_owned()
 }
 
+pub fn normalize_pin_name(text: &str) -> String {
+    repair_misdecoded_gbk_text(text)
+        .chars()
+        .map(|character| match character {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}'
+            | '\u{ff0d}' => '-',
+            _ => character,
+        })
+        .collect()
+}
+
 fn windows_1252_byte(character: char) -> Option<u8> {
     match character {
         '\u{20AC}' => Some(0x80),
@@ -151,7 +162,9 @@ pub fn split_obj_and_mtl(content: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{repair_misdecoded_gbk_text, sanitize_filename, split_obj_and_mtl};
+    use super::{
+        normalize_pin_name, repair_misdecoded_gbk_text, sanitize_filename, split_obj_and_mtl,
+    };
 
     #[test]
     fn sanitizes_windows_unsafe_characters() {
@@ -175,5 +188,14 @@ mod tests {
             "\u{7535}\u{963b}"
         );
         assert_eq!(repair_misdecoded_gbk_text("10uF"), "10uF");
+        assert_eq!(repair_misdecoded_gbk_text("µ"), "µ");
+        assert_eq!(repair_misdecoded_gbk_text("电阻"), "电阻");
+    }
+
+    #[test]
+    fn normalizes_pin_minus_signs_for_altium_legacy_strings() {
+        assert_eq!(normalize_pin_name("–IN"), "-IN");
+        assert_eq!(normalize_pin_name("V−"), "V-");
+        assert_eq!(normalize_pin_name("VCC/GND"), "VCC/GND");
     }
 }

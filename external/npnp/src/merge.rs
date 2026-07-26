@@ -45,6 +45,139 @@ pub(crate) struct PcblibRecordLibrary {
     pub(crate) models: Vec<PcblibModelRecord>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalMergeSummary {
+    pub schematic_components: usize,
+    pub pcb_components: usize,
+    pub models: usize,
+}
+
+/// Merges already-generated Altium libraries without contacting EasyEDA/LCSC.
+/// The outputs must be separate staging files so callers can validate and
+/// atomically replace their persistent unified library pair.
+pub fn merge_local_libraries(
+    existing_schlib: Option<&Path>,
+    existing_pcblib: Option<&Path>,
+    incoming_schlib: &Path,
+    incoming_pcblib: &Path,
+    output_schlib: &Path,
+    output_pcblib: &Path,
+    replace: bool,
+) -> Result<LocalMergeSummary> {
+    if existing_schlib.is_some() != existing_pcblib.is_some() {
+        return Err(AppError::Other(
+            "existing unified libraries must be supplied as a SchLib/PcbLib pair".to_string(),
+        ));
+    }
+    if output_schlib == incoming_schlib || output_pcblib == incoming_pcblib {
+        return Err(AppError::Other(
+            "local merge outputs must not overwrite incoming libraries".to_string(),
+        ));
+    }
+
+    let incoming_schematic = read_schlib_records(incoming_schlib)?;
+    let incoming_pcb = read_pcblib_records(incoming_pcblib)?;
+    if incoming_schematic.is_empty() || incoming_pcb.components.is_empty() {
+        return Err(AppError::Other(
+            "incoming SchLib/PcbLib must both contain at least one component".to_string(),
+        ));
+    }
+
+    let mut schematic = match existing_schlib {
+        Some(path) => read_schlib_records(path)?,
+        None => Vec::new(),
+    };
+    let mut pcb = match existing_pcblib {
+        Some(path) => read_pcblib_records(path)?,
+        None => PcblibRecordLibrary::default(),
+    };
+
+    for incoming in incoming_schematic {
+        let existing_index = schematic.iter().position(|current| {
+            same_schematic_identity(current, &incoming)
+                || current.name.eq_ignore_ascii_case(&incoming.name)
+        });
+        match existing_index {
+            Some(index) if replace => schematic[index] = incoming,
+            Some(_) => {}
+            None => schematic.push(incoming),
+        }
+    }
+
+    for incoming in incoming_pcb.components {
+        let existing_index = pcb
+            .components
+            .iter()
+            .position(|current| current.name.eq_ignore_ascii_case(&incoming.name));
+        match existing_index {
+            Some(index) if replace => pcb.components[index] = incoming,
+            Some(_) => {}
+            None => pcb.components.push(incoming),
+        }
+    }
+
+    for incoming_model in incoming_pcb.models {
+        let incoming_id = pcblib_model_id(&incoming_model);
+        let existing_index = pcb
+            .models
+            .iter()
+            .position(|current| match incoming_id.as_deref() {
+                Some(id) => pcblib_model_id(current)
+                    .is_some_and(|current_id| current_id.eq_ignore_ascii_case(id)),
+                None => {
+                    current.entry == incoming_model.entry && current.stream == incoming_model.stream
+                }
+            });
+        match existing_index {
+            Some(index) if replace => pcb.models[index] = incoming_model,
+            Some(_) => {}
+            None => pcb.models.push(incoming_model),
+        }
+    }
+
+    if let Some(parent) = output_schlib.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Some(parent) = output_pcblib.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    write_schlib_records(&schematic, output_schlib)?;
+    write_pcblib_records(&pcb, output_pcblib)?;
+
+    let verified_schematic = read_schlib_records(output_schlib)?;
+    let verified_pcb = read_pcblib_records(output_pcblib)?;
+    if verified_schematic.len() != schematic.len()
+        || verified_pcb.components.len() != pcb.components.len()
+        || verified_pcb.models.len() != pcb.models.len()
+    {
+        return Err(AppError::Other(
+            "merged library verification count mismatch".to_string(),
+        ));
+    }
+
+    Ok(LocalMergeSummary {
+        schematic_components: verified_schematic.len(),
+        pcb_components: verified_pcb.components.len(),
+        models: verified_pcb.models.len(),
+    })
+}
+
+fn same_schematic_identity(left: &SchlibRecord, right: &SchlibRecord) -> bool {
+    match (left.identity.as_deref(), right.identity.as_deref()) {
+        (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+        _ => false,
+    }
+}
+
+fn pcblib_model_id(model: &PcblibModelRecord) -> Option<String> {
+    let text = cstring_text(&model.entry);
+    parse_param_pairs(&text)
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("ID"))
+        .map(|(_, value)| value)
+        .filter(|value| !value.trim().is_empty())
+}
+
 pub(crate) fn schlib_record_from_component(component: &Component) -> Result<SchlibRecord> {
     let path = temp_path("npnp_schlib_record", "SchLib");
     let result = (|| {
@@ -1044,9 +1177,9 @@ fn encode_utf8_parameter_value(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_lcsc_id, pcblib_records_from_library, read_pcblib_records, read_schlib_records,
-        schlib_file_header_bytes, schlib_record_from_component, schlib_storage_bytes, temp_path,
-        write_pcblib_records, write_schlib_records, write_stream,
+        merge_local_libraries, normalize_lcsc_id, pcblib_records_from_library, read_pcblib_records,
+        read_schlib_records, schlib_file_header_bytes, schlib_record_from_component,
+        schlib_storage_bytes, temp_path, write_pcblib_records, write_schlib_records, write_stream,
     };
     use crate::footprint::build_pcblib_from_payload;
     use crate::schlib::{
@@ -1219,5 +1352,117 @@ mod tests {
         assert_eq!(round_trip.components[0].name, "ROUNDTRIP_FOOTPRINT");
         assert_eq!(round_trip.models.len(), 1);
         fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn local_merge_appends_and_replaces_matching_components() {
+        let symbol_payload: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/easyeda_symbol.json"))
+                .expect("symbol fixture");
+        let footprint_payload: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/easyeda_footprint.json"))
+                .expect("footprint fixture");
+        let make_symbol = |name: &str, id: &str, description: &str| {
+            let metadata = SchlibMetadata {
+                description: Some(description.to_string()),
+                designator: Some("U?".to_string()),
+                comment: Some(name.to_string()),
+                parameters: vec![SchlibParameter {
+                    name: "NPNP_COMPONENT_ID".to_string(),
+                    value: id.to_string(),
+                }],
+                footprint_model_name: Some(format!("FP_{id}")),
+                footprint_library_file: Some("LCSC2AD.PcbLib".to_string()),
+            };
+            build_component_from_payload_with_metadata(&symbol_payload, name, &metadata)
+                .expect("build component")
+        };
+
+        let existing_sch = temp_path("npnp_local_existing", "SchLib");
+        let existing_pcb = temp_path("npnp_local_existing", "PcbLib");
+        let incoming_sch = temp_path("npnp_local_incoming", "SchLib");
+        let incoming_pcb = temp_path("npnp_local_incoming", "PcbLib");
+        let output_sch = temp_path("npnp_local_output", "SchLib");
+        let output_pcb = temp_path("npnp_local_output", "PcbLib");
+
+        let existing_record = schlib_record_from_component(&make_symbol("COMP_A", "C2040", "v1"))
+            .expect("existing SchLib record");
+        write_schlib_records(&[existing_record], &existing_sch).expect("existing SchLib");
+        let existing_footprint =
+            build_pcblib_from_payload(&footprint_payload, "FP_C2040", Some(STEP_FIXTURE))
+                .expect("existing footprint");
+        write_pcblib_records(
+            &pcblib_records_from_library(&existing_footprint).expect("existing PcbLib records"),
+            &existing_pcb,
+        )
+        .expect("existing PcbLib");
+
+        let replacement = schlib_record_from_component(&make_symbol("COMP_A", "C2040", "v2"))
+            .expect("replacement record");
+        let appended = schlib_record_from_component(&make_symbol("COMP_B", "C42", "new"))
+            .expect("appended record");
+        write_schlib_records(&[replacement, appended], &incoming_sch).expect("incoming SchLib");
+        let mut incoming_records = pcblib_records_from_library(
+            &build_pcblib_from_payload(&footprint_payload, "FP_C2040", Some(STEP_FIXTURE))
+                .expect("replacement footprint"),
+        )
+        .expect("replacement PcbLib records");
+        let second_records = pcblib_records_from_library(
+            &build_pcblib_from_payload(&footprint_payload, "FP_C42", Some(STEP_FIXTURE))
+                .expect("appended footprint"),
+        )
+        .expect("appended PcbLib records");
+        incoming_records
+            .components
+            .extend(second_records.components);
+        incoming_records.models.extend(second_records.models);
+        write_pcblib_records(&incoming_records, &incoming_pcb).expect("incoming PcbLib");
+
+        let summary = merge_local_libraries(
+            Some(&existing_sch),
+            Some(&existing_pcb),
+            &incoming_sch,
+            &incoming_pcb,
+            &output_sch,
+            &output_pcb,
+            true,
+        )
+        .expect("merge local libraries");
+        assert_eq!(summary.schematic_components, 2);
+        assert_eq!(summary.pcb_components, 2);
+        assert_eq!(summary.models, 2);
+        let schematic = read_schlib_records(&output_sch).expect("read merged SchLib");
+        assert_eq!(
+            schematic
+                .iter()
+                .filter(|record| record.identity.as_deref() == Some("C2040"))
+                .count(),
+            1
+        );
+        assert!(
+            schematic
+                .iter()
+                .any(|record| record.identity.as_deref() == Some("C42"))
+        );
+        let pcb = read_pcblib_records(&output_pcb).expect("read merged PcbLib");
+        assert_eq!(
+            pcb.components
+                .iter()
+                .filter(|record| record.name == "FP_C2040")
+                .count(),
+            1
+        );
+        assert!(pcb.components.iter().any(|record| record.name == "FP_C42"));
+
+        for path in [
+            existing_sch,
+            existing_pcb,
+            incoming_sch,
+            incoming_pcb,
+            output_sch,
+            output_pcb,
+        ] {
+            fs::remove_file(path).ok();
+        }
     }
 }

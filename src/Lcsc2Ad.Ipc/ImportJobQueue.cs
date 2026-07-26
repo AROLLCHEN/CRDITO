@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Security.Cryptography;
 using System.Text;
 using Lcsc2Ad.Core.Diagnostics;
 using Lcsc2Ad.Core.Jobs;
@@ -18,9 +17,31 @@ public sealed record ImportJobReceipt(
     string? SchematicLibraryPath = null,
     string? PcbLibraryPath = null);
 
-public sealed class ImportJobQueue(AppDataPaths paths)
+public sealed class ImportJobQueue
 {
+    private readonly AppDataPaths paths;
+    private readonly IUnifiedAltiumLibraryMerger libraryMerger;
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
+    // AD26 can keep a recently closed SchLib/PcbLib handle for several seconds.
+    // Retry the terminal directory move instead of surfacing a transient access
+    // denied error after the libraries have already been generated.
+    private static readonly TimeSpan[] TerminalMoveRetryDelays =
+    [
+        TimeSpan.FromMilliseconds(100),
+        TimeSpan.FromMilliseconds(250),
+        TimeSpan.FromMilliseconds(500),
+        TimeSpan.FromSeconds(1),
+        TimeSpan.FromSeconds(2),
+        TimeSpan.FromSeconds(4),
+        TimeSpan.FromSeconds(8)
+    ];
+
+    public ImportJobQueue(AppDataPaths paths, IUnifiedAltiumLibraryMerger? libraryMerger = null)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        this.paths = paths;
+        this.libraryMerger = libraryMerger ?? new NpnpUnifiedAltiumLibraryMerger();
+    }
 
     public async Task<string?> ClaimNextAsync(CancellationToken cancellationToken = default)
     {
@@ -274,8 +295,35 @@ public sealed class ImportJobQueue(AppDataPaths paths)
 
         File.Move(temporaryReceipt, Path.Combine(processing, "result.json"), overwrite: true);
         var terminal = Path.Combine(terminalRoot, jobId);
-        Directory.Move(processing, terminal);
+        await MoveToTerminalDirectoryWithRetryAsync(processing, terminal, cancellationToken)
+            .ConfigureAwait(false);
         return terminal;
+    }
+
+    private static async Task MoveToTerminalDirectoryWithRetryAsync(
+        string processing,
+        string terminal,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Move(processing, terminal);
+                return;
+            }
+            catch (Exception exception) when
+                (exception is IOException or UnauthorizedAccessException)
+            {
+                if (attempt >= TerminalMoveRetryDelays.Length)
+                {
+                    throw;
+                }
+
+                await Task.Delay(TerminalMoveRetryDelays[attempt], cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
     }
 
     private async Task<string> PublishAndCompleteAsync(
@@ -303,95 +351,33 @@ public sealed class ImportJobQueue(AppDataPaths paths)
             throw new InvalidOperationException("库暂存目录缺少预期的 SchLib 或 PcbLib。");
         }
 
-        var version = target.ContentHash.Length >= 8 ? target.ContentHash[..8] : target.ContentHash;
-        var versionDirectory = Path.Combine(target.LibraryRoot, $"{target.DesignItemId}_{version}");
         if (target.ConflictPolicy == ImportConflictPolicy.CompareThenDecide)
         {
             throw new InvalidOperationException("CompareThenDecide 策略必须在桌面端完成决策后才能提交 AD 任务。");
         }
 
-        var existingDirectory = FindExistingDirectory(target, versionDirectory, schematicFileName, pcbFileName);
-        if (target.ConflictPolicy == ImportConflictPolicy.Skip && existingDirectory is not null)
-        {
-            return await MoveToTerminalAsync(
-                processing,
-                paths.JobsCompleted,
-                JobState.Completed,
-                "IMPORT_SKIPPED",
-                "检测到已有器件，按跳过策略未写入库。",
-                Path.Combine(existingDirectory, schematicFileName),
-                Path.Combine(existingDirectory, pcbFileName),
-                cancellationToken).ConfigureAwait(false);
-        }
-
-        if (target.ConflictPolicy == ImportConflictPolicy.CreateNewVersion && Directory.Exists(versionDirectory))
-        {
-            return await MoveToTerminalAsync(
-                processing,
-                paths.JobsCompleted,
-                JobState.Completed,
-                "IMPORT_IDENTICAL",
-                "相同内容哈希的库版本已存在，未创建重复版本。",
-                Path.Combine(versionDirectory, schematicFileName),
-                Path.Combine(versionDirectory, pcbFileName),
-                cancellationToken).ConfigureAwait(false);
-        }
-
-        var replacingExisting = target.ConflictPolicy is ImportConflictPolicy.Overwrite or ImportConflictPolicy.MetadataOnly;
-        var finalDirectory = replacingExisting
-            ? Path.Combine(target.LibraryRoot, target.DesignItemId)
-            : versionDirectory;
-        if (File.Exists(finalDirectory))
-        {
-            throw new IOException($"目标库路径被文件占用：{finalDirectory}");
-        }
-
-        if (replacingExisting)
-        {
-            await PublishDirectoryReplacingAsync(staged, finalDirectory, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            await PublishDirectoryAtomicallyAsync(staged, finalDirectory, cancellationToken).ConfigureAwait(false);
-        }
+        var merged = await libraryMerger.MergeAsync(
+            target.LibraryRoot,
+            Path.Combine(staged, schematicFileName),
+            Path.Combine(staged, pcbFileName),
+            replaceExisting: target.ConflictPolicy != ImportConflictPolicy.Skip,
+            cancellationToken).ConfigureAwait(false);
 
         return await MoveToTerminalAsync(
             processing,
             paths.JobsCompleted,
             JobState.Completed,
-            string.Empty,
+            target.ConflictPolicy == ImportConflictPolicy.Skip ? "IMPORT_SKIP_POLICY_APPLIED" : string.Empty,
             target.ConflictPolicy switch
             {
-                ImportConflictPolicy.Overwrite => "Altium 库覆盖完成；旧版本已移入 _history。",
-                ImportConflictPolicy.MetadataOnly => "Altium 元数据更新完成；已验证图形无差异，旧版本已移入 _history。",
-                _ => "Altium 库创建完成。"
+                ImportConflictPolicy.Skip => "统一库更新完成；已存在的同名器件按跳过策略保留。",
+                ImportConflictPolicy.MetadataOnly => "统一库元数据更新完成。",
+                ImportConflictPolicy.Overwrite => "统一库中的同一器件已替换。",
+                _ => "器件已追加到统一 Altium 库。"
             },
-            Path.Combine(finalDirectory, schematicFileName),
-            Path.Combine(finalDirectory, pcbFileName),
+            merged.SchematicLibraryPath,
+            merged.PcbLibraryPath,
             cancellationToken).ConfigureAwait(false);
-    }
-
-    private static string? FindExistingDirectory(
-        BridgeTarget target,
-        string versionDirectory,
-        string schematicFileName,
-        string pcbFileName)
-    {
-        var stableDirectory = Path.Combine(target.LibraryRoot, target.DesignItemId);
-        foreach (var candidate in new[] { stableDirectory, versionDirectory }
-                     .Concat(Directory.Exists(target.LibraryRoot)
-                         ? Directory.EnumerateDirectories(target.LibraryRoot, target.DesignItemId + "_*", SearchOption.TopDirectoryOnly)
-                         : []))
-        {
-            if (Directory.Exists(candidate) &&
-                File.Exists(Path.Combine(candidate, schematicFileName)) &&
-                File.Exists(Path.Combine(candidate, pcbFileName)))
-            {
-                return candidate;
-            }
-        }
-
-        return null;
     }
 
     private static string ResolveExistingPublishedLibraryPath(
@@ -411,7 +397,7 @@ public sealed class ImportJobQueue(AppDataPaths paths)
             throw new InvalidOperationException("Existing library path is outside the configured library root.");
         }
 
-        var expectedName = target.DesignItemId + requiredExtension;
+        var expectedName = NpnpUnifiedAltiumLibraryMerger.UnifiedLibraryName + requiredExtension;
         if (!string.Equals(Path.GetFileName(fullPath), expectedName, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Existing library has an unexpected name: {fullPath}");
@@ -423,153 +409,6 @@ public sealed class ImportJobQueue(AppDataPaths paths)
         }
 
         return fullPath;
-    }
-
-    private static async Task PublishDirectoryAtomicallyAsync(
-        string sourceDirectory,
-        string finalDirectory,
-        CancellationToken cancellationToken)
-    {
-        var finalParent = Path.GetDirectoryName(finalDirectory)
-            ?? throw new InvalidOperationException("Target library directory must have a parent.");
-        Directory.CreateDirectory(finalParent);
-        var publishingDirectory = Path.Combine(
-            finalParent,
-            $".{Path.GetFileName(finalDirectory)}.{Guid.NewGuid():N}.publishing");
-
-        try
-        {
-            await CopyDirectoryVerifiedAsync(sourceDirectory, publishingDirectory, cancellationToken)
-                .ConfigureAwait(false);
-            Directory.Move(publishingDirectory, finalDirectory);
-        }
-        catch
-        {
-            if (Directory.Exists(publishingDirectory))
-            {
-                Directory.Delete(publishingDirectory, recursive: true);
-            }
-
-            throw;
-        }
-    }
-
-    private static async Task PublishDirectoryReplacingAsync(
-        string sourceDirectory,
-        string finalDirectory,
-        CancellationToken cancellationToken)
-    {
-        var finalParent = Path.GetDirectoryName(finalDirectory)
-            ?? throw new InvalidOperationException("Target library directory must have a parent.");
-        Directory.CreateDirectory(finalParent);
-        var publishingDirectory = Path.Combine(
-            finalParent,
-            $".{Path.GetFileName(finalDirectory)}.{Guid.NewGuid():N}.publishing");
-        string? historyDirectory = null;
-
-        try
-        {
-            await CopyDirectoryVerifiedAsync(sourceDirectory, publishingDirectory, cancellationToken).ConfigureAwait(false);
-            if (Directory.Exists(finalDirectory))
-            {
-                var historyRoot = Path.Combine(finalParent, "_history");
-                Directory.CreateDirectory(historyRoot);
-                historyDirectory = Path.Combine(
-                    historyRoot,
-                    $"{Path.GetFileName(finalDirectory)}_{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}_{Guid.NewGuid():N}");
-                Directory.Move(finalDirectory, historyDirectory);
-            }
-
-            Directory.Move(publishingDirectory, finalDirectory);
-        }
-        catch
-        {
-            if (Directory.Exists(publishingDirectory))
-            {
-                Directory.Delete(publishingDirectory, recursive: true);
-            }
-
-            if (!Directory.Exists(finalDirectory) && historyDirectory is not null && Directory.Exists(historyDirectory))
-            {
-                Directory.Move(historyDirectory, finalDirectory);
-            }
-
-            throw;
-        }
-    }
-
-    private static async Task CopyDirectoryVerifiedAsync(
-        string sourceDirectory,
-        string destinationDirectory,
-        CancellationToken cancellationToken)
-    {
-        var sourceRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sourceDirectory));
-        var destinationRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDirectory));
-        Directory.CreateDirectory(destinationRoot);
-
-        foreach (var sourcePath in Directory.EnumerateFileSystemEntries(sourceRoot, "*", SearchOption.AllDirectories))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var attributes = File.GetAttributes(sourcePath);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                throw new InvalidDataException("Library staging output must not contain symbolic links or junctions.");
-            }
-
-            var relativePath = Path.GetRelativePath(sourceRoot, sourcePath);
-            var destinationPath = Path.GetFullPath(Path.Combine(destinationRoot, relativePath));
-            if (!destinationPath.StartsWith(destinationRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("Library staging output contains an unsafe path.");
-            }
-
-            if ((attributes & FileAttributes.Directory) != 0)
-            {
-                Directory.CreateDirectory(destinationPath);
-                continue;
-            }
-
-            Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
-            await using (var source = new FileStream(
-                sourcePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete,
-                bufferSize: 81920,
-                FileOptions.Asynchronous | FileOptions.SequentialScan))
-            await using (var destination = new FileStream(
-                destinationPath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None,
-                bufferSize: 81920,
-                FileOptions.Asynchronous | FileOptions.WriteThrough))
-            {
-                await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
-                await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            await using var original = new FileStream(
-                sourcePath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete,
-                bufferSize: 81920,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
-            await using var copy = new FileStream(
-                destinationPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                bufferSize: 81920,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
-            var originalHash = await SHA256.HashDataAsync(original, cancellationToken).ConfigureAwait(false);
-            var copyHash = await SHA256.HashDataAsync(copy, cancellationToken).ConfigureAwait(false);
-            if (!CryptographicOperations.FixedTimeEquals(originalHash, copyHash))
-            {
-                throw new InvalidDataException($"Published library checksum mismatch: {relativePath}");
-            }
-        }
     }
 
     private static async Task<BridgeTarget> ReadBridgeTargetAsync(string processing, CancellationToken cancellationToken)

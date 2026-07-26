@@ -195,12 +195,12 @@ namespace CSharpPlugin
         {
             EnsurePerUserBridgeHost();
             var bridgeProject = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "LCSC2AD", "bridge", "LCSC2ADBridge.PrjScr");
             if (!File.Exists(bridgeProject))
             {
                 bridgeProject = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                     "LCSC2AD", "bridge", "LCSC2ADBridge.PrjScr");
                 if (!File.Exists(bridgeProject))
                 {
@@ -245,7 +245,7 @@ namespace CSharpPlugin
                 "LCSC2AD", "bridge");
             var commonHost = Path.Combine(commonBridgeDirectory, "Lcsc2Ad.BridgeHost.exe");
             var userHost = Path.Combine(userBridgeDirectory, "Lcsc2Ad.BridgeHost.exe");
-            if (!File.Exists(commonHost) || FilesMatch(commonHost, userHost))
+            if (!File.Exists(commonHost) || IsUserBridgeCurrent(commonHost, userHost))
             {
                 return;
             }
@@ -261,6 +261,17 @@ namespace CSharpPlugin
                     Path.Combine(userBridgeDirectory, Path.GetFileName(sourceFile)),
                     true);
             }
+        }
+
+        private static bool IsUserBridgeCurrent(string commonHost, string userHost)
+        {
+            if (FilesMatch(commonHost, userHost))
+            {
+                return true;
+            }
+
+            return File.Exists(userHost) &&
+                   File.GetLastWriteTimeUtc(userHost) > File.GetLastWriteTimeUtc(commonHost);
         }
 
         private static bool FilesMatch(string firstPath, string secondPath)

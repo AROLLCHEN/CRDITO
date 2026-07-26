@@ -127,10 +127,11 @@ if ($LASTEXITCODE -ne 0) { throw 'BridgeHost publish failed.' }
 Assert-FileExists -Path (Join-Path $bridgeOutput 'Lcsc2Ad.BridgeHost.exe')
 Assert-FileExists -Path (Join-Path $bridgeOutput 'hostfxr.dll')
 Assert-FileExists -Path (Join-Path $bridgeOutput 'coreclr.dll')
+Copy-Item -LiteralPath $npnpSource -Destination (Join-Path $bridgeOutput 'npnp.exe') -Force
+Assert-FileExists -Path (Join-Path $bridgeOutput 'npnp.exe')
 
 dotnet build (Join-Path $workspaceRoot 'altium\LCSC2ADPlacementExtension\LCSC2ADPlacementExtension.csproj') `
-    --configuration $Configuration `
-    --no-restore
+    --configuration $Configuration
 if ($LASTEXITCODE -ne 0) { throw 'Altium placement extension build failed.' }
 
 $adExtensionBuildOutput = Join-Path $workspaceRoot "altium\LCSC2ADPlacementExtension\bin\$Configuration\net452"

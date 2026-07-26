@@ -184,8 +184,19 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
                     var modelUrl = new Uri(ModelRoot + Uri.EscapeDataString(modelFile));
                     stepPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}-{SanitizeFileName(modelFile)}.step");
                     var stepHash = await DownloadStepIfNeededAsync(modelUrl, stepPath, cancellationToken).ConfigureAwait(false);
-                    threeDModel = new ThreeDModel(Path.GetFileName(stepPath), stepHash, stepPath, modelUrl.ToString());
+                    var sourceTransform = GetString(attributes, "3D Model Transform");
+                    threeDModel = new ThreeDModel(
+                        Path.GetFileName(stepPath),
+                        stepHash,
+                        stepPath,
+                        modelUrl.ToString(),
+                        EasyEdaProParser.ParseModelPlacement(sourceTransform),
+                        sourceTransform);
                     contentHashes.Add(stepHash);
+                    if (!string.IsNullOrWhiteSpace(sourceTransform))
+                    {
+                        contentHashes.Add(Sha256(sourceTransform));
+                    }
                 }
             }
         }
@@ -213,7 +224,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             Symbol = symbol,
             Footprint = footprint,
             ThreeDModel = threeDModel,
-            ModelVersion = "easyeda-pro-symbol-1.1-footprint-1.8",
+            ModelVersion = "easyeda-pro-symbol-1.1-footprint-1.8-model-transform-1.0",
             ContentHash = compositeHash,
             MetadataUpdatedAt = DateTimeOffset.UtcNow
         };
@@ -638,8 +649,49 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
 
 public static class EasyEdaProParser
 {
+    private static readonly Encoding GbkEncoding = CreateGbkEncoding();
+
     private const double SymbolUnitUm = 254.0;
     private const double FootprintUnitUm = 25.4;
+
+    public static ThreeDModelPlacement? ParseModelPlacement(string? transform)
+    {
+        if (string.IsNullOrWhiteSpace(transform))
+        {
+            return null;
+        }
+
+        var parts = transform.Split(',', StringSplitOptions.TrimEntries);
+        if (parts.Length < 6 ||
+            !TryParseDouble(parts[3], out var rotationZ) ||
+            !TryParseDouble(parts[4], out var rotationX) ||
+            !TryParseDouble(parts[5], out var rotationY))
+        {
+            return null;
+        }
+
+        // EasyEDA Pro stores: model span XYZ, board-plane rotation ZXY,
+        // followed by the model offset XYZ in mil. The first three values
+        // describe the model extents and are not placement coordinates.
+        var offsetX = parts.Length > 6 && TryParseDouble(parts[6], out var parsedOffsetX) ? parsedOffsetX : 0;
+        var offsetY = parts.Length > 7 && TryParseDouble(parts[7], out var parsedOffsetY) ? parsedOffsetY : 0;
+        var offsetZ = parts.Length > 8 && TryParseDouble(parts[8], out var parsedOffsetZ) ? parsedOffsetZ : 0;
+        return new ThreeDModelPlacement(
+            NormalizeDegrees(rotationX),
+            NormalizeDegrees(rotationY),
+            NormalizeDegrees(rotationZ),
+            MilToUm(offsetX),
+            MilToUm(offsetY),
+            MilToUm(offsetZ));
+    }
+
+    private static bool TryParseDouble(string value, out double result) =>
+        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out result);
+
+    private static double NormalizeDegrees(double value) => ((value % 360) + 360) % 360;
+
+    private static long MilToUm(double value) =>
+        checked((long)Math.Round(value * 25.4, MidpointRounding.AwayFromZero));
 
     public static SymbolModel ParseSymbol(string dataStr)
     {
@@ -685,7 +737,7 @@ public static class EasyEdaProParser
                             var value = GetArrayString(item, 4) ?? string.Empty;
                             if (string.Equals(name, "NAME", StringComparison.OrdinalIgnoreCase))
                             {
-                                pin.Name = value;
+                                pin.Name = NormalizeExternalPinName(value);
                             }
                             else if (string.Equals(name, "NUMBER", StringComparison.OrdinalIgnoreCase))
                             {
@@ -757,6 +809,7 @@ public static class EasyEdaProParser
         var bounds = new List<PointUm>();
         var documentCircleMarkers = new List<(double X, double Y, double Radius)>();
         var multilayerFillCircles = new List<(double X, double Y, double Radius)>();
+        var topSilkCircleMarkers = new List<(double X, double Y, double Radius)>();
 
         foreach (var item in ParseLines(dataStr))
         {
@@ -821,10 +874,24 @@ public static class EasyEdaProParser
                     AddCircleShapes(item[7], multilayerFillCircles);
                     break;
                 case "POLY" when item.GetArrayLength() > 6 && IsPreviewLayer(item[4]):
-                    AddPathElement(item[6], silk, FootprintUnitUm, bounds, invertY: false);
+                    if (!TryGetCircleShape(item[6], out var topSilkCircle))
+                    {
+                        AddPathElement(item[6], silk, FootprintUnitUm, bounds, invertY: false);
+                    }
+                    else
+                    {
+                        topSilkCircleMarkers.Add(topSilkCircle);
+                    }
                     break;
                 case "FILL" when item.GetArrayLength() > 7 && IsPreviewLayer(item[4]):
-                    AddPathElement(item[7], silk, FootprintUnitUm, bounds, invertY: false);
+                    if (!TryGetCircleShape(item[7], out var topSilkFillCircle))
+                    {
+                        AddPathElement(item[7], silk, FootprintUnitUm, bounds, invertY: false);
+                    }
+                    else
+                    {
+                        topSilkCircleMarkers.Add(topSilkFillCircle);
+                    }
                     break;
             }
         }
@@ -844,6 +911,19 @@ public static class EasyEdaProParser
                 IsMechanical: true);
             pads.Add(pad);
             AddPadBounds(bounds, pad);
+        }
+
+        foreach (var circle in SelectTopSilkCircleMarkers(topSilkCircleMarkers, pads))
+        {
+            AddEllipseAsLines(
+                silk,
+                circle.X,
+                circle.Y,
+                circle.Radius,
+                circle.Radius,
+                FootprintUnitUm,
+                bounds,
+                invertY: false);
         }
 
         if (pads.Count == 0)
@@ -883,7 +963,7 @@ public static class EasyEdaProParser
         double scale,
         ICollection<PointUm> bounds,
         int unitIndex = 1,
-        bool invertY = true)
+        bool invertY = false)
     {
         if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() == 0)
         {
@@ -1213,6 +1293,10 @@ public static class EasyEdaProParser
         return new BoundingBoxUm(points.Min(point => point.X), points.Min(point => point.Y), points.Max(point => point.X), points.Max(point => point.Y));
     }
 
+    // The AD footprint preview and exported Top Overlay must use exactly the
+    // EasyEDA top-silkscreen layer. Component shape/marking and assembly layers
+    // describe editor aids rather than printable silkscreen; treating them as
+    // silk produces duplicate outlines and false pin-one circles.
     private static bool IsPreviewLayer(JsonElement element)
     {
         if (!element.TryGetInt32(out var layer))
@@ -1220,7 +1304,7 @@ public static class EasyEdaProParser
             return false;
         }
 
-        return layer is 3 or 9 or 48 or 49;
+        return layer == 3;
     }
 
     private static bool IsLayer(JsonElement element, int expected) =>
@@ -1264,7 +1348,68 @@ public static class EasyEdaProParser
             marker.Radius > 0 &&
             marker.Radius <= circle.Radius);
 
-    private static PointUm Point(double x, double y, double scale, bool invertY = true) =>
+    private static bool TryGetCircleShape(JsonElement element, out (double X, double Y, double Radius) circle)
+    {
+        circle = default;
+        if (element.ValueKind != JsonValueKind.Array ||
+            !string.Equals(GetArrayString(element, 0), "CIRCLE", StringComparison.OrdinalIgnoreCase) ||
+            element.GetArrayLength() < 4 ||
+            !element[1].TryGetDouble(out var x) ||
+            !element[2].TryGetDouble(out var y) ||
+            !element[3].TryGetDouble(out var radius) ||
+            radius <= 0)
+        {
+            return false;
+        }
+
+        circle = (x, y, radius);
+        return true;
+    }
+
+    private static IEnumerable<(double X, double Y, double Radius)> SelectTopSilkCircleMarkers(
+        IReadOnlyCollection<(double X, double Y, double Radius)> markers,
+        IReadOnlyCollection<PadModel> pads)
+    {
+        var pinOne = pads.FirstOrDefault(pad =>
+            !pad.IsMechanical && string.Equals(pad.Number.Trim(), "1", StringComparison.Ordinal));
+        if (pinOne is null || markers.Count < 2)
+        {
+            return markers;
+        }
+
+        // Some EasyEDA footprints include both a body dot and a second outer
+        // circle for pin 1 on Top Silk. In AD this looks like an accidental
+        // middle marker. Keep the actual locator next to pad 1, while retaining
+        // circles that are not part of this duplicated pin-one annotation.
+        var reach = Math.Max(pinOne.Size.Width, pinOne.Size.Height) * 2;
+        var markerCandidates = markers
+            .Where(marker =>
+            {
+                var center = Point(marker.X, marker.Y, FootprintUnitUm, invertY: false);
+                var deltaX = center.X - pinOne.Center.X;
+                var deltaY = center.Y - pinOne.Center.Y;
+                return Math.Sqrt(deltaX * (double)deltaX + deltaY * (double)deltaY) <= reach &&
+                    Scale(marker.Radius * 2, FootprintUnitUm) <= Math.Max(pinOne.Size.Width, pinOne.Size.Height);
+            })
+            .ToArray();
+
+        if (markerCandidates.Length < 2)
+        {
+            return markers;
+        }
+
+        var nearest = markerCandidates.MinBy(marker =>
+        {
+            var center = Point(marker.X, marker.Y, FootprintUnitUm, invertY: false);
+            var deltaX = center.X - pinOne.Center.X;
+            var deltaY = center.Y - pinOne.Center.Y;
+            return deltaX * (double)deltaX + deltaY * (double)deltaY;
+        });
+
+        return markers.Where(marker => !markerCandidates.Contains(marker) || marker.Equals(nearest));
+    }
+
+    private static PointUm Point(double x, double y, double scale, bool invertY = false) =>
         new(Scale(x, scale), invertY ? -Scale(y, scale) : Scale(y, scale));
     private static long Scale(double value, double scale) => checked((long)Math.Round(value * scale, MidpointRounding.AwayFromZero));
     private static long NormalizeAngle(double angle) => checked((long)Math.Round(((angle % 360) + 360) % 360, MidpointRounding.AwayFromZero));
@@ -1275,24 +1420,129 @@ public static class EasyEdaProParser
             ? element[index].GetString()
             : null;
 
+    internal static string NormalizeExternalPinName(string value)
+    {
+        var repaired = RepairMisdecodedGbkText(value);
+        return repaired
+            .Replace('\u2010', '-')
+            .Replace('\u2011', '-')
+            .Replace('\u2012', '-')
+            .Replace('\u2013', '-')
+            .Replace('\u2014', '-')
+            .Replace('\u2212', '-')
+            .Replace('\uFF0D', '-');
+    }
+
+    private static string RepairMisdecodedGbkText(string value)
+    {
+        if (value.Length == 0 || value.Any(IsCjk))
+        {
+            return value;
+        }
+
+        var bytes = new byte[value.Length];
+        var byteCount = 0;
+        var suspiciousCount = 0;
+        foreach (var character in value)
+        {
+            if (!TryGetWindows1252Byte(character, out var result))
+            {
+                return value;
+            }
+
+            bytes[byteCount++] = result;
+            if (result >= 0x80)
+            {
+                suspiciousCount++;
+            }
+        }
+
+        if (suspiciousCount < 2)
+        {
+            return value;
+        }
+
+        try
+        {
+            var decoded = GbkEncoding.GetString(bytes, 0, byteCount);
+            return decoded.Any(IsCjk) ? decoded : value;
+        }
+        catch (DecoderFallbackException)
+        {
+            return value;
+        }
+    }
+
+    private static Encoding CreateGbkEncoding()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+    }
+
+    private static bool TryGetWindows1252Byte(char character, out byte value)
+    {
+        value = character switch
+        {
+            '\u20AC' => 0x80,
+            '\u201A' => 0x82,
+            '\u0192' => 0x83,
+            '\u201E' => 0x84,
+            '\u2026' => 0x85,
+            '\u2020' => 0x86,
+            '\u2021' => 0x87,
+            '\u02C6' => 0x88,
+            '\u2030' => 0x89,
+            '\u0160' => 0x8A,
+            '\u2039' => 0x8B,
+            '\u0152' => 0x8C,
+            '\u017D' => 0x8E,
+            '\u2018' => 0x91,
+            '\u2019' => 0x92,
+            '\u201C' => 0x93,
+            '\u201D' => 0x94,
+            '\u2022' => 0x95,
+            '\u2013' => 0x96,
+            '\u2014' => 0x97,
+            '\u02DC' => 0x98,
+            '\u2122' => 0x99,
+            '\u0161' => 0x9A,
+            '\u203A' => 0x9B,
+            '\u0153' => 0x9C,
+            '\u017E' => 0x9E,
+            '\u0178' => 0x9F,
+            <= '\u00FF' => (byte)character,
+            _ => 0
+        };
+        return character <= '\u00FF' || character is
+            '\u20AC' or '\u201A' or '\u0192' or '\u201E' or '\u2026' or '\u2020' or '\u2021' or '\u02C6' or
+            '\u2030' or '\u0160' or '\u2039' or '\u0152' or '\u017D' or '\u2018' or '\u2019' or '\u201C' or
+            '\u201D' or '\u2022' or '\u2013' or '\u2014' or '\u02DC' or '\u2122' or '\u0161' or '\u203A' or
+            '\u0153' or '\u017E' or '\u0178';
+    }
+
+    private static bool IsCjk(char character) => character is
+        >= '\u3400' and <= '\u4DBF' or
+        >= '\u4E00' and <= '\u9FFF' or
+        >= '\uF900' and <= '\uFAFF';
+
     private static PinOrientation ToPinOrientation(double angle)
     {
         var normalized = NormalizeAngle(angle);
         return normalized switch
         {
             >= 315 or < 45 => PinOrientation.Right,
-            >= 45 and < 135 => PinOrientation.Down,
+            >= 45 and < 135 => PinOrientation.Up,
             >= 135 and < 225 => PinOrientation.Left,
-            _ => PinOrientation.Up
+            _ => PinOrientation.Down
         };
     }
 
-    private static PinElectricalType ToElectricalType(string value) => value.ToUpperInvariant() switch
+    private static PinElectricalType ToElectricalType(string value) => value.Trim().ToUpperInvariant() switch
     {
-        "INPUT" => PinElectricalType.Input,
-        "OUTPUT" => PinElectricalType.Output,
-        "BIDIRECTIONAL" or "I/O" => PinElectricalType.Bidirectional,
-        "POWER" or "POWER INPUT" => PinElectricalType.Power,
+        "INPUT" or "IN" => PinElectricalType.Input,
+        "OUTPUT" or "OUT" => PinElectricalType.Output,
+        "BIDIRECTIONAL" or "BIDIRECTIONAL I/O" or "I/O" or "IO" or "INPUT/OUTPUT" => PinElectricalType.Bidirectional,
+        "POWER" or "POWER INPUT" or "POWER OUTPUT" or "PWR" => PinElectricalType.Power,
         _ => PinElectricalType.Passive
     };
 

@@ -285,6 +285,19 @@ Begin
     WriteLog('PcbLib loaded silently for ECO resolution; pcblib=' + PcbPath);
 End;
 
+{ IntegratedLibraryManager.InstallLibrary updates the installed-library list,
+  but AD 22 keeps the previous component/footprint lookup index for a library
+  whose file path did not change.  This is the same cache refreshed by the
+  Libraries panel's Refresh All command; refreshing only the project tree does
+  not rebuild it. }
+Procedure RefreshInstalledLibraryIndex;
+Begin
+    ResetParameters;
+    AddStringParameter('AllLibraries', 'True');
+    RunProcess('IntegratedLibrary:RefreshInstalledLibraries');
+    WriteLog('Installed-library component index refreshed.');
+End;
+
 { An implementation data-file link stores the exact PcbLib path in the
   SchDoc.  AD's ECO resolver nevertheless consults both its available-library
   index and the PCB server's loaded-library collection.  Populate both. }
@@ -294,48 +307,166 @@ Begin
         Raise('Cannot install missing PcbLib: ' + PcbPath);
     IntegratedLibraryManager.InstallLibrary(PcbPath);
     WriteLog('PcbLib installed in available libraries; pcblib=' + PcbPath);
+    RefreshInstalledLibraryIndex;
     EnsurePcbLibraryLoadedForPlacement(PcbPath);
 End;
 
-{ Older bridge versions added generated PcbLib files as project source
-  documents.  Keep those legacy entries loaded for compatibility, but never
-  add new ones: PCB library documents are not design sources, and accumulating
-  them in a PrjPcb destabilizes AD 22's WorkspaceManager during ECO creation. }
-Procedure EnsureProjectPcbLibrariesAvailable(Project);
+{ The available-library index is separate from project source documents and
+  PCBServer's loaded-library list. Keeping its prior entry causes AD 22 to
+  resolve a footprint from the old PcbLib until the user presses F5. }
+Procedure UninstallPcbLibraryCache(PcbPath);
+Begin
+    Try
+        IntegratedLibraryManager.UnInstallLibrary(PcbPath);
+        WriteLog('PcbLib removed from available-library cache; pcblib=' + PcbPath);
+    Except
+        { The first placement has no previous registration. Continue with the
+          fresh install rather than making that harmless case an import error. }
+        WriteLog('PcbLib available-library cache was not registered; pcblib=' + PcbPath);
+    End;
+End;
+
+{ Declared here because ReloadUnifiedLibrariesForPlacement must release stale
+  hidden documents before the helper's implementation later in this script. }
+Procedure CloseDocumentAtPath(DocumentPath); Forward;
+
+Function IsHexHashSuffix(Value);
+Var
+    CharacterIndex;
+    HexCharacter;
+Begin
+    Result := False;
+    If Length(Value) <> 8 Then Exit;
+    For CharacterIndex := 1 To Length(Value) Do
+    Begin
+        HexCharacter := LowerCase(Value[CharacterIndex]);
+        If Pos(HexCharacter, '0123456789abcdef') = 0 Then Exit;
+    End;
+    Result := True;
+End;
+
+{ Older bridge releases added one generated PcbLib per component to PrjPcb.
+  Detect only that exact legacy naming convention:
+  <DesignItemId>_<8 hex chars>\<DesignItemId>.PcbLib (or SchLib).
+  User-managed libraries with any other layout are left untouched. }
+Function IsLegacyGeneratedLibraryPath(LibraryPath; UnifiedSchPath; UnifiedPcbPath);
+Var
+    ExtensionText;
+    FileStem;
+    ParentDirectory;
+    ParentName;
+Begin
+    Result := False;
+    If TextEquals(LibraryPath, UnifiedSchPath) Or
+       TextEquals(LibraryPath, UnifiedPcbPath) Then Exit;
+    ExtensionText := LowerCase(ExtractFileExt(LibraryPath));
+    If (Not TextEquals(ExtensionText, '.schlib')) And
+       (Not TextEquals(ExtensionText, '.pcblib')) Then Exit;
+    FileStem := ChangeFileExt(ExtractFileName(LibraryPath), '');
+    ParentDirectory := ExtractFileDir(LibraryPath);
+    ParentName := ExtractFileName(ParentDirectory);
+    If Length(ParentName) <> Length(FileStem) + 9 Then Exit;
+    If Not TextEquals(Copy(ParentName, 1, Length(FileStem)), FileStem) Then Exit;
+    If ParentName[Length(FileStem) + 1] <> '_' Then Exit;
+    Result := IsHexHashSuffix(Copy(ParentName, Length(FileStem) + 2, 8));
+End;
+
+Procedure RemoveLegacyGeneratedLibrariesFromProject(Project; SchematicPath; PcbPath);
 Var
     DocumentIndex;
     ProjectSourceDocument;
-    ProjectPcbPath;
-    InstalledCount;
+    ProjectSourcePath;
+    RemovedCount;
 Begin
     If Project = Nil Then Exit;
-    InstalledCount := 0;
+    RemovedCount := 0;
+    For DocumentIndex := Project.DM_LogicalDocumentCount - 1 DownTo 0 Do
+    Begin
+        ProjectSourceDocument := Project.DM_LogicalDocuments(DocumentIndex);
+        If ProjectSourceDocument <> Nil Then
+        Begin
+            ProjectSourcePath := ProjectSourceDocument.DM_FullPath;
+            If IsLegacyGeneratedLibraryPath(ProjectSourcePath, SchematicPath, PcbPath) Then
+            Begin
+                Project.DM_RemoveSourceDocument(ProjectSourcePath);
+                RemovedCount := RemovedCount + 1;
+                WriteLog('Removed legacy per-component library from project; path=' +
+                    ProjectSourcePath);
+            End;
+        End;
+    End;
+    WriteLog('Legacy per-component project libraries removed; count=' +
+        IntToStr(RemovedCount));
+End;
+
+{ SchServer, PCBServer, and the project model cache source libraries by their
+  fixed file paths. Publishing another component replaces those files without
+  changing their paths. AD 22 does not invalidate the old component index when
+  it receives only RefreshProjectView, which previously made a manual F5
+  necessary before a newly appended footprint could be resolved. Close their
+  editor documents and refresh the installed-library index while retaining any
+  existing project logical-document identities. }
+Procedure ReloadUnifiedLibrariesForPlacement(Project; SchematicPath; PcbPath);
+Var
+    DocumentIndex;
+    ProjectSourceDocument;
+    ProjectSourcePath;
+    SchematicRegistered;
+    PcbRegistered;
+    ProjectSourcesChanged;
+Begin
+    If Project = Nil Then Raise('Cannot reload unified libraries without a project.');
+
+    SchematicRegistered := False;
+    PcbRegistered := False;
     For DocumentIndex := 0 To Project.DM_LogicalDocumentCount - 1 Do
     Begin
         ProjectSourceDocument := Project.DM_LogicalDocuments(DocumentIndex);
         If ProjectSourceDocument <> Nil Then
         Begin
-            ProjectPcbPath := ProjectSourceDocument.DM_FullPath;
-            If TextEquals(LowerCase(ExtractFileExt(ProjectPcbPath)), '.pcblib') And
-               FileExists(ProjectPcbPath) Then
-            Begin
-                EnsurePcbLibraryAvailableForPlacement(ProjectPcbPath);
-                InstalledCount := InstalledCount + 1;
-            End;
+            ProjectSourcePath := ProjectSourceDocument.DM_FullPath;
+            If TextEquals(ProjectSourcePath, SchematicPath) Then
+                SchematicRegistered := True;
+            If TextEquals(ProjectSourcePath, PcbPath) Then
+                PcbRegistered := True;
         End;
     End;
-    WriteLog('Available-library index synchronized for project; pcblibs=' +
-        IntToStr(InstalledCount));
+
+    { Close stale editor/server documents, but keep existing project logical
+      documents stable. Removing and immediately re-adding the same fixed paths
+      leaves WorkspaceManager holding released logical-document pointers and
+      can crash AD 22 after the placement script returns. The unified libraries
+      are added to the project only once; their installed-library index is
+      refreshed separately after InstallLibrary. }
+    CloseDocumentAtPath(SchematicPath);
+    CloseDocumentAtPath(PcbPath);
+    UninstallPcbLibraryCache(PcbPath);
+    ProjectSourcesChanged := False;
+    If Not SchematicRegistered Then
+    Begin
+        Project.DM_AddSourceDocument(SchematicPath);
+        ProjectSourcesChanged := True;
+        WriteLog('Unified SchLib added to project; schlib=' + SchematicPath);
+    End;
+    If Not PcbRegistered Then
+    Begin
+        Project.DM_AddSourceDocument(PcbPath);
+        ProjectSourcesChanged := True;
+        WriteLog('Unified PcbLib added to project; pcblib=' + PcbPath);
+    End;
+    If ProjectSourcesChanged Then Project.DM_RefreshInWorkspaceForm;
+    WriteLog('Unified library documents retained with stable project identities; schlib=' +
+        SchematicPath + '; pcblib=' + PcbPath);
 End;
 
-Procedure RegisterPcbLibraryForPlacement(SchematicDocument; PcbPath);
+Procedure RegisterUnifiedLibrariesForPlacement(SchematicDocument; SchematicPath; PcbPath);
 Var
     Workspace;
     Project;
     ProjectDocument;
 Begin
-    If Not FileExists(PcbPath) Then
-        Raise('Cannot register missing PcbLib: ' + PcbPath);
+    If (Not FileExists(SchematicPath)) Or (Not FileExists(PcbPath)) Then
+        Raise('Cannot register missing unified SchLib/PcbLib.');
 
     Workspace := GetWorkspace;
     If Workspace = Nil Then Raise('Cannot access the Altium workspace.');
@@ -352,12 +483,15 @@ Begin
     WriteLog('Resolved placement project; document=' +
         ProjectDocument.DM_FullPath + '; project=' + Project.DM_ProjectFullPath);
 
+    RemoveLegacyGeneratedLibrariesFromProject(Project, SchematicPath, PcbPath);
+    ReloadUnifiedLibrariesForPlacement(Project, SchematicPath, PcbPath);
+
     { OpenDocument inside EnsurePcbLibraryAvailableForPlacement intentionally
       stays hidden.  Do not call ShowDocument/ShowDocumentDontFocus here: those
       APIs create the visible PcbLib tab that interrupted earlier placements. }
     EnsurePcbLibraryAvailableForPlacement(PcbPath);
-    EnsureProjectPcbLibrariesAvailable(Project);
-    WriteLog('PcbLib registered silently for placement; pcblib=' + PcbPath);
+    WriteLog('Unified libraries registered for placement; schlib=' +
+        SchematicPath + '; pcblib=' + PcbPath);
 End;
 
 { Update PCB uses the project's compiled schematic cache, not only the live
@@ -525,7 +659,7 @@ Begin
     Client.ShowDocument(SchematicDocument);
     WriteLog('placement-target-shown');
     CurrentPhase := 'register-pcblib-in-project';
-    RegisterPcbLibraryForPlacement(SchematicDocument, PcbPath);
+    RegisterUnifiedLibrariesForPlacement(SchematicDocument, SchematicPath, PcbPath);
     Client.ShowDocument(SchematicDocument);
 
     { IntegratedLibrary:PlaceLibraryComponent crashes WorkspaceManager in AD 22
@@ -637,7 +771,11 @@ Begin
     CurrentPhase := 'validate-schlib-iterate';
     Try
         Component := ComponentIterator.FirstSchObject;
-        If Component = Nil Then Raise('Reopened SchLib contains no component.');
+        While (Component <> Nil) And
+              (Not TextEquals(Component.LibReference, DesignItemId)) Do
+            Component := ComponentIterator.NextSchObject;
+        If Component = Nil Then
+            Raise('Reopened SchLib does not contain component: ' + DesignItemId);
         PrimitiveIterator := Component.SchIterator_Create;
         Try
             Primitive := PrimitiveIterator.FirstSchObject;
@@ -716,12 +854,9 @@ Begin
     If NamedFootprint = Nil Then
         Raise('Reopened PcbLib does not contain footprint: ' + FootprintName);
 
-    FootprintIterator := CurrentLib.LibraryIterator_Create;
-    FootprintIterator.SetState_FilterAll;
     CurrentPhase := 'validate-pcblib-iterate';
-    Footprint := FootprintIterator.FirstPCBObject;
-    If Footprint = Nil Then Raise('Reopened PcbLib contains no iterable footprint.');
-    PadIterator := Footprint.GroupIterator_Create;
+    Footprint := NamedFootprint;
+    PadIterator := NamedFootprint.GroupIterator_Create;
     PadIterator.AddFilter_ObjectSet(MkSet(ePadObject));
     Try
         Pad := PadIterator.FirstPCBObject;
@@ -743,7 +878,7 @@ Begin
     Finally
         Footprint.GroupIterator_Destroy(PadIterator);
     End;
-    TrackIterator := Footprint.GroupIterator_Create;
+    TrackIterator := NamedFootprint.GroupIterator_Create;
     TrackIterator.AddFilter_ObjectSet(MkSet(eTrackObject));
     Try
         Track := TrackIterator.FirstPCBObject;
@@ -755,7 +890,6 @@ Begin
     Finally
         Footprint.GroupIterator_Destroy(TrackIterator);
     End;
-    CurrentLib.LibraryIterator_Destroy(FootprintIterator);
     If InvalidPadCount <> 0 Then
         Raise('PcbLib contains ' + IntToStr(InvalidPadCount) +
             ' pad(s) without a valid simple copper stack.');
@@ -1815,10 +1949,6 @@ Procedure ProcessClaimedJob;
 Var
     SchematicPath;
     PcbPath;
-    CachedDirectory;
-    CachedSchematicPath;
-    CachedPcbPath;
-    CachedVersion;
     CompleteResult;
     CompletionCode;
     CompletedJobPath;
@@ -1841,33 +1971,6 @@ Begin
     ActivePcbDocument := Nil;
     LoadBridge;
     WriteLog('Job claimed: ' + JobPath + '; component=' + DesignItemId);
-    { Repeated placement of the same content should not rebuild both libraries.
-      The cache is keyed by the same content hash used by the atomic publisher. }
-    If ConflictPolicy = 'CreateNewVersion' Then
-    Begin
-        CachedVersion := ContentHash;
-        If Length(CachedVersion) > 8 Then CachedVersion := Copy(CachedVersion, 1, 8);
-        CachedDirectory := TargetRoot + '\' + DesignItemId + '_' + CachedVersion;
-        CachedSchematicPath := CachedDirectory + '\' + DesignItemId + '.SchLib';
-        CachedPcbPath := CachedDirectory + '\' + DesignItemId + '.PcbLib';
-        If FileExists(CachedSchematicPath) And FileExists(CachedPcbPath) Then
-        Begin
-            CurrentPhase := 'reuse-existing-libraries';
-            CompleteResult := RunHost('complete-existing --job ' + QuoteArg(JobPath) +
-                ' --schlib ' + QuoteArg(CachedSchematicPath) +
-                ' --pcblib ' + QuoteArg(CachedPcbPath));
-            If Copy(CompleteResult, 1, 10) <> 'COMPLETED' + #9 Then
-                Raise('Unexpected existing-library completion response: ' + CompleteResult);
-            FinalSchematicPath := Field(CompleteResult, 2);
-            FinalPcbPath := Field(CompleteResult, 3);
-            If (FinalSchematicPath = '') Or (FinalPcbPath = '') Then
-                Raise('Existing-library completion returned incomplete paths.');
-            PlaceSchematicComponent(FinalSchematicPath, FinalPcbPath);
-            WriteLog('Reused existing library for placement; schlib=' +
-                FinalSchematicPath + '; pcblib=' + FinalPcbPath);
-            Exit;
-        End;
-    End;
     OutputPath := JobPath + '\library-output';
     If DirectoryExists(OutputPath) Then
         Raise('Staging output already exists: ' + OutputPath);
@@ -1896,6 +1999,10 @@ Begin
     If ActivePcbDocument <> Nil Then Client.CloseDocument(ActivePcbDocument);
     ActiveSchematicDocument := Nil;
     ActivePcbDocument := Nil;
+    { AD26 releases recently closed library file handles asynchronously.  Give
+      the editor a short grace period before BridgeHost publishes the job by
+      moving its processing directory. BridgeHost also retries this move. }
+    Sleep(1000);
     CurrentPhase := 'validate-staged-schlib';
     ValidateSchematicLibrary(SchematicPath, StagedPinCount,
         StagedSymbolPrimitiveCount, StagedImplementationCount);
@@ -1907,6 +2014,12 @@ Begin
         IntToStr(StagedSymbolPrimitiveCount) + '; pcb-primitives=' +
         IntToStr(StagedFootprintPrimitiveCount));
 
+    { A previous placement keeps the fixed PcbLib loaded for ECO resolution.
+      Close both hidden documents before BridgeHost replaces the pair. }
+    CurrentPhase := 'release-unified-library-handles';
+    CloseDocumentAtPath(TargetRoot + '\LCSC2AD.SchLib');
+    CloseDocumentAtPath(TargetRoot + '\LCSC2AD.PcbLib');
+    Sleep(1000);
     CurrentPhase := 'publish-libraries';
     CompleteResult := RunHost('complete --job ' + QuoteArg(JobPath) +
         ' --output ' + QuoteArg(OutputPath));

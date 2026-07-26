@@ -43,9 +43,9 @@ public static class NpnpDirectLibraryExporter
         var resolvedFootprintName = string.IsNullOrWhiteSpace(footprintName)
             ? SanitizeFileName(component.PackageName ?? component.SourcePartId)
             : footprintName.Trim();
-        var linkedPcbLibraryFile = string.IsNullOrWhiteSpace(componentName)
-            ? $"{SanitizeFileName(resolvedFootprintName)}.PcbLib"
-            : $"{SanitizeFileName(resolvedComponentName)}.PcbLib";
+        // Every placement is published into the persistent unified PcbLib.
+        // The SchLib data-file link must therefore be stable across imports.
+        const string linkedPcbLibraryFile = "LCSC2AD.PcbLib";
         var sourceMode = !string.IsNullOrWhiteSpace(symbolSourcePath) ||
                          !string.IsNullOrWhiteSpace(footprintSourcePath);
         if (sourceMode &&
@@ -84,6 +84,17 @@ public static class NpnpDirectLibraryExporter
                 {
                     pcbArguments.Add("--step");
                     pcbArguments.Add(Path.GetFullPath(stepPath));
+                    var sourceTransform = component.ThreeDModel?.SourceTransform;
+                    if (string.IsNullOrWhiteSpace(sourceTransform) &&
+                        component.Parameters.TryGetValue("3D Model Transform", out var legacyTransform))
+                    {
+                        sourceTransform = legacyTransform;
+                    }
+                    if (!string.IsNullOrWhiteSpace(sourceTransform))
+                    {
+                        pcbArguments.Add("--model-transform");
+                        pcbArguments.Add(sourceTransform);
+                    }
                 }
 
                 var pcbResult = await RunBackendAsync(
@@ -335,16 +346,19 @@ public static class NpnpDirectLibraryExporter
             {
                 throw new InvalidDataException($"SchLib 缺少引脚 {pin.Number}。");
             }
-            if (!string.Equals(pin.Name ?? string.Empty, read.Name ?? string.Empty, StringComparison.Ordinal) ||
+            var expectedName = EasyEdaProParser.NormalizeExternalPinName(pin.Name ?? string.Empty);
+            var actualName = EasyEdaProParser.NormalizeExternalPinName(read.Name ?? string.Empty);
+            var expectedOrientation = Opposite(pin.Orientation);
+            if (!string.Equals(expectedName, actualName, StringComparison.Ordinal) ||
                 pin.UnitIndex != read.OwnerPartId ||
-                !string.Equals(Opposite(pin.Orientation).ToString(), read.Orientation.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(expectedOrientation.ToString(), read.Orientation.ToString(), StringComparison.Ordinal) ||
                 !string.Equals(ToAltiumElectricalTypeName(pin.ElectricalType), read.ElectricalType.ToString(), StringComparison.Ordinal) ||
                 pin.IsVisible == read.IsHidden ||
                 Math.Abs(pin.LengthUm / 1000d - read.Length.ToMm()) > 0.001)
             {
                 throw new InvalidDataException(
                     $"SchLib 引脚 {pin.Number} 不一致：name={pin.Name}/{read.Name}; unit={pin.UnitIndex}/{read.OwnerPartId}; " +
-                    $"orientation={pin.Orientation}/{read.Orientation}; electrical={ToAltiumElectricalTypeName(pin.ElectricalType)}/{read.ElectricalType}; " +
+                    $"orientation={expectedOrientation}/{read.Orientation}; electrical={ToAltiumElectricalTypeName(pin.ElectricalType)}/{read.ElectricalType}; " +
                     $"visible={pin.IsVisible}/{!read.IsHidden}; length={pin.LengthUm / 1000d:0.###}/{read.Length.ToMm():0.###}。");
             }
 

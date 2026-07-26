@@ -15,7 +15,7 @@ public sealed class ImportJobQueueTests : IDisposable
     {
         var paths = new AppDataPaths(_root);
         var pending = await CreateWriter(paths).CreatePendingAsync(MockComponentFactory.Create0603Resistor());
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
 
         var processing = await queue.ClaimNextAsync();
 
@@ -31,7 +31,7 @@ public sealed class ImportJobQueueTests : IDisposable
         var paths = new AppDataPaths(_root);
         var pending = await CreateWriter(paths).CreatePendingAsync(MockComponentFactory.Create0603Resistor());
         await File.AppendAllTextAsync(Path.Combine(pending, "symbol.json"), "tampered");
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
 
         var claimed = await queue.ClaimNextAsync();
 
@@ -51,7 +51,7 @@ public sealed class ImportJobQueueTests : IDisposable
         var older = await writer.CreatePendingAsync(MockComponentFactory.Create0603Resistor(), options);
         await Task.Delay(5);
         var newer = await writer.CreatePendingAsync(MockComponentFactory.Create0603Resistor(), options);
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
 
         var processing = Assert.IsType<string>(await queue.ClaimNextPlacementAsync());
 
@@ -64,7 +64,7 @@ public sealed class ImportJobQueueTests : IDisposable
     {
         var paths = new AppDataPaths(_root);
         await CreateWriter(paths).CreatePendingAsync(MockComponentFactory.Create0603Resistor());
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
         var processing = Assert.IsType<string>(await queue.ClaimNextAsync());
         var output = Path.Combine(processing, "library-output");
         Directory.CreateDirectory(output);
@@ -83,7 +83,7 @@ public sealed class ImportJobQueueTests : IDisposable
         var schematicPath = receipt.RootElement.GetProperty("schematicLibraryPath").GetString();
         Assert.NotNull(schematicPath);
         Assert.True(File.Exists(schematicPath));
-        Assert.StartsWith(Path.Combine(_root, "AD_Libraries"), schematicPath, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(paths.UnifiedSchematicLibrary, schematicPath, ignoreCase: true);
 
         var latest = await queue.GetLatestCompletedAsync();
         Assert.NotNull(latest);
@@ -110,7 +110,7 @@ public sealed class ImportJobQueueTests : IDisposable
                 PrebuiltSchematicLibraryPath = sch,
                 PrebuiltPcbLibraryPath = pcb
             });
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
         var processing = Assert.IsType<string>(await queue.ClaimNextAsync());
         var output = Path.Combine(processing, "library-output");
 
@@ -124,11 +124,11 @@ public sealed class ImportJobQueueTests : IDisposable
     }
 
     [Fact]
-    public async Task Complete_IdenticalVersionIsIdempotent()
+    public async Task Complete_ReplacesMatchingComponentInsideUnifiedLibrary()
     {
         var paths = new AppDataPaths(_root);
         var writer = CreateWriter(paths);
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
         var component = MockComponentFactory.Create0603Resistor();
 
         await writer.CreatePendingAsync(component);
@@ -142,9 +142,9 @@ public sealed class ImportJobQueueTests : IDisposable
         var completed = await queue.CompleteAsync(secondProcessing, secondOutput);
 
         using var receipt = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(completed, "result.json")));
-        Assert.Equal("IMPORT_IDENTICAL", receipt.RootElement.GetProperty("errorCode").GetString());
+        Assert.Equal(string.Empty, receipt.RootElement.GetProperty("errorCode").GetString());
         var published = receipt.RootElement.GetProperty("schematicLibraryPath").GetString()!;
-        Assert.Equal("first", await File.ReadAllTextAsync(published));
+        Assert.Equal("duplicate", await File.ReadAllTextAsync(published));
     }
 
     [Fact]
@@ -152,7 +152,7 @@ public sealed class ImportJobQueueTests : IDisposable
     {
         var paths = new AppDataPaths(_root);
         var writer = CreateWriter(paths);
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
         var component = MockComponentFactory.Create0603Resistor();
 
         await writer.CreatePendingAsync(component);
@@ -184,7 +184,7 @@ public sealed class ImportJobQueueTests : IDisposable
         var paths = new AppDataPaths(_root);
         var writer = CreateWriter(paths);
         await writer.CreatePendingAsync(MockComponentFactory.Create0603Resistor());
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
         var processing = Assert.IsType<string>(await queue.ClaimNextAsync());
         var outside = Path.Combine(_root, "outside.SchLib");
         await File.WriteAllTextAsync(outside, "not a library");
@@ -198,7 +198,7 @@ public sealed class ImportJobQueueTests : IDisposable
     {
         var paths = new AppDataPaths(_root);
         var writer = CreateWriter(paths);
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
         var component = MockComponentFactory.Create0603Resistor();
 
         await writer.CreatePendingAsync(component);
@@ -210,16 +210,16 @@ public sealed class ImportJobQueueTests : IDisposable
         var completed = await queue.CompleteAsync(skipProcessing, await CreateStagedOutputAsync(skipProcessing, "new"));
 
         using var receipt = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(completed, "result.json")));
-        Assert.Equal("IMPORT_SKIPPED", receipt.RootElement.GetProperty("errorCode").GetString());
+        Assert.Equal("IMPORT_SKIP_POLICY_APPLIED", receipt.RootElement.GetProperty("errorCode").GetString());
         Assert.Equal("existing", await File.ReadAllTextAsync(receipt.RootElement.GetProperty("schematicLibraryPath").GetString()!));
     }
 
     [Fact]
-    public async Task Complete_MetadataOnlyReplacesStableLibraryAndPreservesHistory()
+    public async Task Complete_MetadataOnlyReplacesComponentInStableUnifiedLibrary()
     {
         var paths = new AppDataPaths(_root);
         var writer = CreateWriter(paths);
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
         var component = MockComponentFactory.Create0603Resistor();
 
         await writer.CreatePendingAsync(
@@ -246,10 +246,7 @@ public sealed class ImportJobQueueTests : IDisposable
         await queue.CompleteAsync(secondProcessing, await CreateStagedOutputAsync(secondProcessing, "metadata-v2"));
 
         Assert.Equal("metadata-v2", await File.ReadAllTextAsync(stableSchematic));
-        var historyRoot = Path.Combine(_root, "AD_Libraries", "_history");
-        var historyDirectory = Assert.Single(Directory.EnumerateDirectories(historyRoot));
-        var historicalSchematic = Assert.Single(Directory.EnumerateFiles(historyDirectory, "*.SchLib"));
-        Assert.Equal("metadata-v1", await File.ReadAllTextAsync(historicalSchematic));
+        Assert.Equal(paths.UnifiedSchematicLibrary, stableSchematic, ignoreCase: true);
     }
 
     [Fact]
@@ -259,7 +256,7 @@ public sealed class ImportJobQueueTests : IDisposable
         paths.EnsureCreated();
         var outside = Path.Combine(_root, "outside");
         Directory.CreateDirectory(outside);
-        var queue = new ImportJobQueue(paths);
+        var queue = CreateQueue(paths);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => queue.FailAsync(outside, "E_TEST", "test"));
     }
@@ -272,7 +269,9 @@ public sealed class ImportJobQueueTests : IDisposable
         }
     }
 
-    private AtomicJobWriter CreateWriter(AppDataPaths paths) => new(paths, Path.Combine(_root, "AD_Libraries"));
+    private static ImportJobQueue CreateQueue(AppDataPaths paths) => new(paths, new TestUnifiedLibraryMerger());
+
+    private AtomicJobWriter CreateWriter(AppDataPaths paths) => new(paths);
 
     private static async Task<string> CreateStagedOutputAsync(string processing, string content)
     {
@@ -284,5 +283,28 @@ public sealed class ImportJobQueueTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(output, designItemId + ".SchLib"), content);
         await File.WriteAllTextAsync(Path.Combine(output, designItemId + ".PcbLib"), content);
         return output;
+    }
+
+    private sealed class TestUnifiedLibraryMerger : IUnifiedAltiumLibraryMerger
+    {
+        public async Task<UnifiedAltiumLibraryPaths> MergeAsync(
+            string libraryDirectory,
+            string incomingSchematicLibraryPath,
+            string incomingPcbLibraryPath,
+            bool replaceExisting,
+            CancellationToken cancellationToken = default)
+        {
+            Directory.CreateDirectory(libraryDirectory);
+            var schematic = Path.Combine(libraryDirectory, "LCSC2AD.SchLib");
+            var pcb = Path.Combine(libraryDirectory, "LCSC2AD.PcbLib");
+            if (replaceExisting || !File.Exists(schematic))
+            {
+                File.Copy(incomingSchematicLibraryPath, schematic, overwrite: true);
+                File.Copy(incomingPcbLibraryPath, pcb, overwrite: true);
+            }
+
+            await Task.CompletedTask;
+            return new UnifiedAltiumLibraryPaths(schematic, pcb);
+        }
     }
 }

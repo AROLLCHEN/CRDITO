@@ -9,13 +9,14 @@ public sealed class JsonSettingsStoreTests : IDisposable
     [Fact]
     public async Task MissingFile_ReturnsDefaults()
     {
-        var store = new JsonSettingsStore(new AppDataPaths(_root));
+        var paths = new AppDataPaths(_root);
+        var store = new JsonSettingsStore(paths);
 
         var settings = await store.LoadAsync();
 
         Assert.Equal(60, settings.SupplyCacheSeconds);
         Assert.Equal(24, settings.MetadataCacheHours);
-        Assert.Equal(@"D:\AD_Libraries\LCSC", settings.LibraryRoot);
+        Assert.Equal(paths.Libraries, settings.LibraryRoot, ignoreCase: true);
     }
 
     [Fact]

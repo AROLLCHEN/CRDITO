@@ -7,6 +7,7 @@ use crate::batch::{BatchOptions, export_batch};
 use crate::cli::{Cli, Commands};
 use crate::error::Result;
 use crate::lceda::LcedaClient;
+use crate::merge::merge_local_libraries;
 use crate::workflow::{
     download_obj, download_step, export_bundle, export_easyeda_sources, export_pcblib,
     export_pcblib_from_source_file, export_schlib_from_source_file_with_footprint,
@@ -156,6 +157,7 @@ pub async fn run_cli(cli: Cli, invoked_as: &str) -> Result<()> {
             input,
             component_name,
             step,
+            model_transform,
             output,
             force,
         } => {
@@ -163,6 +165,7 @@ pub async fn run_cli(cli: Cli, invoked_as: &str) -> Result<()> {
                 &input,
                 &component_name,
                 step.as_deref(),
+                model_transform.as_deref(),
                 &output,
                 force,
             )?;
@@ -232,6 +235,29 @@ pub async fn run_cli(cli: Cli, invoked_as: &str) -> Result<()> {
                 println!("Generated: {}", path.display());
             }
             println!("Output directory: {}", summary.output.display());
+        }
+        Commands::MergeLocal {
+            existing_schlib,
+            existing_pcblib,
+            incoming_schlib,
+            incoming_pcblib,
+            output_schlib,
+            output_pcblib,
+            replace,
+        } => {
+            let summary = merge_local_libraries(
+                existing_schlib.as_deref(),
+                existing_pcblib.as_deref(),
+                &incoming_schlib,
+                &incoming_pcblib,
+                &output_schlib,
+                &output_pcblib,
+                replace,
+            )?;
+            println!(
+                "Local merge complete. SchLib components: {} | PcbLib components: {} | 3D models: {}",
+                summary.schematic_components, summary.pcb_components, summary.models
+            );
         }
     }
 

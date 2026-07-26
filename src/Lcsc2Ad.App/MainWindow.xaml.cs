@@ -383,7 +383,7 @@ public partial class MainWindow : Window
                 _threeDModelGroup.Children.Add(new GeometryModel3D(part.Mesh, material) { BackMaterial = material });
             }
 
-            _threeDBounds = model.Bounds;
+            _threeDBounds = _threeDModelGroup.Bounds;
             _threeDTarget = new Point3D(
                 _threeDBounds.X + _threeDBounds.SizeX / 2,
                 _threeDBounds.Y + _threeDBounds.SizeY / 2,
@@ -744,23 +744,12 @@ public partial class MainWindow : Window
         PreviewViewState view,
         bool showPadLabels)
     {
-        // The neutral model uses Altium's Y-up coordinates.  The generic WPF
-        // transform is appropriate for schematics, but a PCB top view must
-        // retain the component's top-side pin-one orientation.  Flip the
-        // footprint vertically here. The preview always uses this one
-        // consistent, component-side orientation.
+        // The neutral model and exported PcbLib both use Altium's Y-up
+        // coordinates. CreateTransform already converts that to the WPF screen
+        // coordinate system. Applying another Y flip here mirrored the visible
+        // pin order relative to the PcbLib and SVG preview.
         var transform = CreateTransform(canvas, model.BoundingBox, 65, view);
-        Point map(PointUm point)
-        {
-            var mapped = transform(point);
-            return new Point(mapped.X, canvas.ActualHeight - mapped.Y);
-        }
-        var previewRotation = DetermineTopViewRotation(model, map, canvas);
-        var rotationCenter = new Point(canvas.ActualWidth / 2, canvas.ActualHeight / 2);
-        if (previewRotation != 0)
-        {
-            drawing.PushTransform(new RotateTransform(previewRotation, rotationCenter.X, rotationCenter.Y));
-        }
+        Point map(PointUm point) => transform(point);
         var silkBrush = new SolidColorBrush(Color.FromRgb(242, 210, 0));
         var topPadBrush = new SolidColorBrush(Color.FromRgb(220, 55, 55));
         var multiLayerPadBrush = new SolidColorBrush(Color.FromRgb(190, 92, 142));
@@ -822,17 +811,9 @@ public partial class MainWindow : Window
             }
         }
 
-        if (previewRotation != 0)
-        {
-            drawing.Pop();
-        }
-
-        // Pad designators are annotations rather than copper. Keep them upright
-        // after auto-orienting the footprint so pin numbers are never upside down.
         foreach (var label in padLabels)
         {
-            var center = RotateFootprintPoint(label.Center, rotationCenter, previewRotation);
-            DrawText(drawing, label.Designator, Brushes.White, label.FontSize, center.X, center.Y - label.FontSize * 0.65, TextAlignment.Center);
+            DrawText(drawing, label.Designator, Brushes.White, label.FontSize, label.Center.X, label.Center.Y - label.FontSize * 0.65, TextAlignment.Center);
         }
     }
 
@@ -860,47 +841,6 @@ public partial class MainWindow : Window
             Math.Max(1, canvas.ActualWidth - 130) / Math.Max(1, model.BoundingBox.Width),
             Math.Max(1, canvas.ActualHeight - 130) / Math.Max(1, model.BoundingBox.Height));
         return typicalPadSide * scale * zoom >= 12;
-    }
-
-    private static double DetermineTopViewRotation(FootprintModel model, Func<PointUm, Point> map, GpuPreviewSurface canvas)
-    {
-        var pinOne = model.Pads.FirstOrDefault(pad => !pad.IsMechanical && string.Equals(pad.Number.Trim(), "1", StringComparison.Ordinal));
-        if (pinOne is null)
-        {
-            return 0;
-        }
-
-        var center = new Point(canvas.ActualWidth / 2, canvas.ActualHeight / 2);
-        var position = map(pinOne.Center);
-        var delta = position - center;
-        var rotations = new[]
-        {
-            (Degrees: 0d, Offset: delta),
-            (Degrees: 90d, Offset: new Vector(-delta.Y, delta.X)),
-            (Degrees: 180d, Offset: new Vector(-delta.X, -delta.Y)),
-            (Degrees: 270d, Offset: new Vector(delta.Y, -delta.X))
-        };
-
-        // In screen coordinates smaller X/Y means nearer the upper-left corner.
-        return rotations
-            .OrderBy(candidate => candidate.Offset.X + candidate.Offset.Y)
-            .ThenBy(candidate => candidate.Offset.Y)
-            .Select(candidate => candidate.Degrees)
-            .First();
-    }
-
-    private static Point RotateFootprintPoint(Point point, Point center, double degrees)
-    {
-        if (degrees == 0)
-        {
-            return point;
-        }
-
-        var radians = degrees * Math.PI / 180;
-        var offset = point - center;
-        return new Point(
-            center.X + offset.X * Math.Cos(radians) - offset.Y * Math.Sin(radians),
-            center.Y + offset.X * Math.Sin(radians) + offset.Y * Math.Cos(radians));
     }
 
     private static Func<PointUm, Point> CreateTransform(GpuPreviewSurface canvas, BoundingBoxUm box, double margin, PreviewViewState view)

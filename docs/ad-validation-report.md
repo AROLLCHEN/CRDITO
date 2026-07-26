@@ -11,7 +11,7 @@
 1. 在任务暂存目录生成 `.SchLib` 与 `.PcbLib`。
 2. 关闭生成时的文档，由 AD22 按绝对路径重新打开两个库。
 3. 通过 Schematic/PCB API 迭代实际对象，校验引脚、焊盘、封装链接与原语数量。
-4. 仅在暂存校验通过后原子发布到 `D:\AD_Libraries\LCSC`。
+4. 仅在暂存校验通过后，合并发布到 `%LOCALAPPDATA%\LCSC2AD\libraries\LCSC2AD.SchLib/PcbLib`。
 5. 再次关闭并重新打开发布后的库，重复计数，并校验暂存与发布后的计数完全一致。
 
 ## 结果

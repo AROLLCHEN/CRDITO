@@ -10,12 +10,13 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::error::Result;
-use crate::util::nested_string;
+use crate::util::{nested_string, normalize_pin_name};
 
 const WHITE_BGR: i32 = 0xFFFFFF;
 const BODY_LINE_WIDTH_INDEX: i32 = 1;
 const GRAPHIC_LINE_WIDTH_INDEX: i32 = 1;
 const PIN_LENGTH_UNITS: f64 = 20.0;
+const PIN_ELECTRICAL_PASSIVE: u8 = 4;
 
 #[derive(Debug, Clone, Default)]
 pub struct SchlibMetadata {
@@ -76,7 +77,6 @@ fn build_component(
     let rows = common::parse_easyeda_rows(payload)?;
     let mut parts: Vec<PartRaw> = Vec::new();
     let mut current_part_index = None;
-    let mut has_part_rows = false;
     let mut attr_by_parent: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut root_attrs: HashMap<String, String> = HashMap::new();
     let mut global_bounds = common::OptionalBounds::default();
@@ -87,7 +87,6 @@ fn build_component(
         };
         match row_type.trim().to_ascii_uppercase().as_str() {
             "PART" => {
-                has_part_rows = true;
                 let bounds = common::part_bounds_from_row(row);
                 if let Some(bounds) = bounds {
                     global_bounds.update_x(bounds.min_x_units, bounds.max_x_units);
@@ -361,65 +360,14 @@ fn build_component(
         ellipses: Vec::new(),
         labels: Vec::new(),
     };
-    let has_original_graphics = parts.iter().any(PartRaw::has_graphics);
-
-    if !has_original_graphics && !has_part_rows {
-        let layout_pins: Vec<common::PinRaw> = parts[0]
-            .pins
-            .iter()
-            .map(|pin| common::PinRaw {
-                id: pin.id.clone(),
-                x_units: pin.x_units,
-                y_units: pin.y_units,
-                length_units: pin.length_units,
-                rotation_degrees: pin.rotation_degrees,
-            })
-            .collect();
-        let (placed_pins, laid_out_rect) = common::layout_pins(&layout_pins, &attr_by_parent);
-        if !placed_pins.is_empty() {
-            component.rectangles.push(Rectangle {
-                corner1: common::CoordPoint::from_symbol_units(
-                    laid_out_rect.x1_units,
-                    -laid_out_rect.y1_units,
-                ),
-                corner2: common::CoordPoint::from_symbol_units(
-                    laid_out_rect.x2_units,
-                    -laid_out_rect.y2_units,
-                ),
-                color_bgr: common::BORDER_BGR,
-                fill_color_bgr: common::FILL_BGR,
-                is_filled: true,
-                is_transparent: false,
-                line_width_index: BODY_LINE_WIDTH_INDEX,
-                owner_part_id: 1,
-            });
-            for pin in placed_pins {
-                component.pins.push(Pin {
-                    designator: pin.designator,
-                    name: pin.name,
-                    location: common::CoordPoint::from_symbol_units(pin.x_units, -pin.y_units),
-                    length_raw: common::raw_from_symbol_units(pin.length_units),
-                    orientation: pin_orientation_from_easyeda_rotation(pin.rotation_degrees),
-                    show_name: pin.show_name,
-                    show_designator: pin.show_designator,
-                    color_bgr: common::SYMBOL_BGR,
-                    owner_part_id: 1,
-                    owner_part_display_mode: 0,
-                });
-            }
-            add_metadata_implementation(&mut component, metadata);
-            return Ok(component);
-        }
-    }
-
     let mut has_any_body = false;
     for part in &parts {
         let complex = part.has_complex_body();
         if !part.rectangles.is_empty() {
             for rect in &part.rectangles {
                 component.rectangles.push(Rectangle {
-                    corner1: common::CoordPoint::from_symbol_units(rect.x1_units, -rect.y1_units),
-                    corner2: common::CoordPoint::from_symbol_units(rect.x2_units, -rect.y2_units),
+                    corner1: common::CoordPoint::from_symbol_units(rect.x1_units, rect.y1_units),
+                    corner2: common::CoordPoint::from_symbol_units(rect.x2_units, rect.y2_units),
                     color_bgr: common::BORDER_BGR,
                     fill_color_bgr: if complex { WHITE_BGR } else { common::FILL_BGR },
                     is_filled: !complex,
@@ -434,11 +382,11 @@ fn build_component(
                 component.rectangles.push(Rectangle {
                     corner1: common::CoordPoint::from_symbol_units(
                         bounds.min_x_units,
-                        -bounds.min_y_units,
+                        bounds.min_y_units,
                     ),
                     corner2: common::CoordPoint::from_symbol_units(
                         bounds.max_x_units,
-                        -bounds.max_y_units,
+                        bounds.max_y_units,
                     ),
                     color_bgr: common::BORDER_BGR,
                     fill_color_bgr: if complex { WHITE_BGR } else { common::FILL_BGR },
@@ -456,7 +404,7 @@ fn build_component(
                     .points
                     .iter()
                     .map(|point| {
-                        common::CoordPoint::from_symbol_units(point.x_units, -point.y_units)
+                        common::CoordPoint::from_symbol_units(point.x_units, point.y_units)
                     })
                     .collect(),
                 color_bgr: common::SYMBOL_BGR,
@@ -471,12 +419,9 @@ fn build_component(
             } else {
                 component.polylines.push(Polyline {
                     points: vec![
-                        common::CoordPoint::from_symbol_units(
-                            arc.start.x_units,
-                            -arc.start.y_units,
-                        ),
-                        common::CoordPoint::from_symbol_units(arc.mid.x_units, -arc.mid.y_units),
-                        common::CoordPoint::from_symbol_units(arc.end.x_units, -arc.end.y_units),
+                        common::CoordPoint::from_symbol_units(arc.start.x_units, arc.start.y_units),
+                        common::CoordPoint::from_symbol_units(arc.mid.x_units, arc.mid.y_units),
+                        common::CoordPoint::from_symbol_units(arc.end.x_units, arc.end.y_units),
                     ],
                     color_bgr: common::SYMBOL_BGR,
                     line_width_index: GRAPHIC_LINE_WIDTH_INDEX,
@@ -489,7 +434,7 @@ fn build_component(
             component.ellipses.push(Ellipse {
                 center: common::CoordPoint::from_symbol_units(
                     ellipse.center_x_units,
-                    -ellipse.center_y_units,
+                    ellipse.center_y_units,
                 ),
                 radius_x_raw: common::raw_from_symbol_units(ellipse.radius_x_units),
                 radius_y_raw: common::raw_from_symbol_units(ellipse.radius_y_units),
@@ -509,8 +454,8 @@ fn build_component(
         for label in &part.labels {
             component.labels.push(Label {
                 text: label.text.clone(),
-                location: common::CoordPoint::from_symbol_units(label.x_units, -label.y_units),
-                orientation: text_orientation_from_rotation(-label.rotation_degrees),
+                location: common::CoordPoint::from_symbol_units(label.x_units, label.y_units),
+                orientation: text_orientation_from_rotation(label.rotation_degrees),
                 color_bgr: common::SYMBOL_BGR,
                 owner_part_id: label.owner_part_id,
             });
@@ -522,7 +467,7 @@ fn build_component(
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| (pin_index + 1).to_string());
             let name = common::safe_attr(attrs, "NAME")
-                .map(ToOwned::to_owned)
+                .map(normalize_pin_name)
                 .unwrap_or_else(|| designator.clone());
             let source_length_units = if pin.length_units > 0.000001 {
                 pin.length_units
@@ -533,14 +478,16 @@ fn build_component(
             let show_name = common::safe_attr_flag(attrs, "NAME", !name.trim().is_empty());
             let show_designator = common::safe_attr_flag(attrs, "NUMBER", true);
             let (root_x_units, root_y_units) = pin_root_from_easyeda(pin);
-            let location = common::CoordPoint::from_symbol_units(root_x_units, -root_y_units);
+            let location = common::CoordPoint::from_symbol_units(root_x_units, root_y_units);
             let orientation = pin_orientation_from_easyeda_rotation(pin.rotation_degrees);
+            let electrical_type = pin_electrical_type_from_attrs(attrs);
             component.pins.push(Pin {
                 designator,
                 name: name.clone(),
                 location,
                 length_raw: common::raw_from_symbol_units(export_length_units),
                 orientation,
+                electrical_type,
                 show_name,
                 show_designator,
                 color_bgr: common::SYMBOL_BGR,
@@ -555,11 +502,11 @@ fn build_component(
             component.rectangles.push(Rectangle {
                 corner1: common::CoordPoint::from_symbol_units(
                     bounds.min_x_units,
-                    -bounds.min_y_units,
+                    bounds.min_y_units,
                 ),
                 corner2: common::CoordPoint::from_symbol_units(
                     bounds.max_x_units,
-                    -bounds.max_y_units,
+                    bounds.max_y_units,
                 ),
                 color_bgr: common::BORDER_BGR,
                 fill_color_bgr: WHITE_BGR,
@@ -1323,14 +1270,14 @@ fn component_data_bytes(component: &Component) -> Vec<u8> {
             w.write_u8(0);
             w.write_pascal_short_string("");
             w.write_u8(0);
-            w.write_u8(4);
+            w.write_u8(pin.electrical_type);
             w.write_u8(pin_conglomerate(pin));
             w.write_i16(common::dxp_i16(pin.length_raw));
             w.write_i16(common::dxp_i16(pin.location.x_raw));
             w.write_i16(common::dxp_i16(pin.location.y_raw));
             w.write_i32(pin.color_bgr);
-            w.write_pascal_short_string(&pin.name);
-            w.write_pascal_short_string(&pin.designator);
+            w.write_pin_short_string(&pin.name);
+            w.write_pin_short_string(&pin.designator);
             w.write_pascal_short_string("");
             w.write_pascal_short_string("");
             w.write_pascal_short_string("");
@@ -1478,7 +1425,20 @@ fn text_orientation_from_rotation(rotation: f64) -> u8 {
     ((common::normalize_angle(rotation) / 90.0).round() as i32).rem_euclid(4) as u8
 }
 fn pin_orientation_from_easyeda_rotation(rotation: f64) -> u8 {
-    ((common::normalize_angle(180.0 - rotation) / 90.0).round() as i32).rem_euclid(4) as u8
+    ((common::normalize_angle(180.0 + rotation) / 90.0).round() as i32).rem_euclid(4) as u8
+}
+
+fn pin_electrical_type_from_attrs(attrs: Option<&HashMap<String, String>>) -> u8 {
+    let Some(value) = common::safe_attr(attrs, "PIN TYPE") else {
+        return PIN_ELECTRICAL_PASSIVE;
+    };
+    match value.trim().to_ascii_uppercase().as_str() {
+        "INPUT" | "IN" => 0,
+        "BIDIRECTIONAL" | "BIDIRECTIONAL I/O" | "I/O" | "IO" | "INPUT/OUTPUT" => 1,
+        "OUTPUT" | "OUT" => 2,
+        "POWER" | "POWER INPUT" | "POWER OUTPUT" | "PWR" => 7,
+        _ => PIN_ELECTRICAL_PASSIVE,
+    }
 }
 fn pin_root_from_easyeda(pin: &PinRaw) -> (f64, f64) {
     let angle = common::normalize_angle(pin.rotation_degrees);
@@ -1521,13 +1481,11 @@ fn arc_from_raw(raw: &ArcRaw) -> Option<Arc> {
     if !angle_lies_on_ccw_path(start_angle, mid_angle, end_angle) {
         std::mem::swap(&mut start_angle, &mut end_angle);
     }
-    let reflected_start = common::normalize_angle(-end_angle);
-    let reflected_end = common::normalize_angle(-start_angle);
     Some(Arc {
-        center: common::CoordPoint::from_symbol_units(cx, -cy),
+        center: common::CoordPoint::from_symbol_units(cx, cy),
         radius_raw: common::raw_from_symbol_units(radius),
-        start_angle: reflected_start,
-        end_angle: reflected_end,
+        start_angle,
+        end_angle,
         color_bgr: common::SYMBOL_BGR,
         line_width_index: GRAPHIC_LINE_WIDTH_INDEX,
         owner_part_id: raw.owner_part_id,
@@ -1663,6 +1621,7 @@ struct Pin {
     location: common::CoordPoint,
     length_raw: i64,
     orientation: u8,
+    electrical_type: u8,
     show_name: bool,
     show_designator: bool,
     color_bgr: i32,
@@ -1774,9 +1733,11 @@ mod tests {
 ["PIN","p1",1,null,-20,0,10,0,null,0,0,1]
 ["ATTR","p1n","p1","NAME","A",false,true,-5,0,0,"st3",0]
 ["ATTR","p1d","p1","NUMBER","1",false,true,-10,0,0,"st4",0]
+["ATTR","p1t","p1","Pin Type","Input",false,false,-20,0,0,"st2",0]
 ["PIN","p2",1,null,20,0,10,180,null,0,0,1]
 ["ATTR","p2n","p2","NAME","B",false,true,5,0,0,"st3",0]
-["ATTR","p2d","p2","NUMBER","2",false,true,10,0,0,"st4",0]"#}})
+["ATTR","p2d","p2","NUMBER","2",false,true,10,0,0,"st4",0]
+["ATTR","p2t","p2","Pin Type","Power",false,false,20,0,0,"st2",0]"#}})
     }
 
     fn multi_part_payload() -> serde_json::Value {
@@ -1807,11 +1768,24 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_typographic_minus_in_exported_pin_names() {
+        let payload = json!({"dataStr": r#"["DOCTYPE","SYMBOL","1.1"]
+["PART","U.1",{"BBOX":[-10,-10,10,10]}]
+["PIN","pin-1",1,null,-20,0,10,0,null,0,0,1]
+["ATTR","pin-name","pin-1","NAME","–IN",false,true,-5,0,0,"st3",0]
+["ATTR","pin-number","pin-1","NUMBER","1",false,true,-10,0,0,"st4",0]"#});
+
+        let component = build_component_from_payload(&payload, "PIN_TEXT").unwrap();
+
+        assert_eq!(component.pins[0].name, "-IN");
+    }
+
+    #[test]
     fn maps_easyeda_screen_rotations_to_altium_pin_orientations() {
         assert_eq!(pin_orientation_from_easyeda_rotation(0.0), 2); // Left
-        assert_eq!(pin_orientation_from_easyeda_rotation(90.0), 1); // Up
+        assert_eq!(pin_orientation_from_easyeda_rotation(90.0), 3); // Down
         assert_eq!(pin_orientation_from_easyeda_rotation(180.0), 0); // Right
-        assert_eq!(pin_orientation_from_easyeda_rotation(270.0), 3); // Down
+        assert_eq!(pin_orientation_from_easyeda_rotation(270.0), 1); // Up
     }
 
     #[test]
@@ -1823,9 +1797,57 @@ mod tests {
         assert_eq!(left.location.x_raw, common::raw_from_symbol_units(-10.0));
         assert_eq!(left.location.y_raw, common::raw_from_symbol_units(0.0));
         assert_eq!(left.orientation, 2);
+        assert_eq!(left.electrical_type, 0);
         assert_eq!(right.location.x_raw, common::raw_from_symbol_units(10.0));
         assert_eq!(right.location.y_raw, common::raw_from_symbol_units(0.0));
         assert_eq!(right.orientation, 0);
+        assert_eq!(right.electrical_type, 7);
+    }
+
+    #[test]
+    fn preserves_vertical_pin_roots_without_y_axis_mirroring() {
+        let payload = json!({"dataStr": r#"["DOCTYPE","SYMBOL","1.1"]
+["PART","U.1",{"BBOX":[-10,-30,10,30]}]
+["PIN","top",1,null,0,-30,10,90,null,0,0,1]
+["ATTR","top-number","top","NUMBER","1",false,true,0,0,0,"st4",0]
+["PIN","bottom",1,null,0,30,10,270,null,0,0,1]
+["ATTR","bottom-number","bottom","NUMBER","2",false,true,0,0,0,"st4",0]"#});
+
+        let component = build_component_from_payload(&payload, "VERTICAL").unwrap();
+        let top = &component.pins[0];
+        let bottom = &component.pins[1];
+
+        assert_eq!(top.location.y_raw, common::raw_from_symbol_units(-20.0));
+        assert_eq!(top.orientation, 3);
+        assert_eq!(bottom.location.y_raw, common::raw_from_symbol_units(20.0));
+        assert_eq!(bottom.orientation, 1);
+    }
+
+    #[test]
+    fn maps_easyeda_pin_type_aliases_to_altium_electrical_types() {
+        let payload = json!({"dataStr": r#"["DOCTYPE","SYMBOL","1.1"]
+["PART","U.1",{"BBOX":[-10,-10,10,10]}]
+["PIN","in",1,null,-20,0,10,0,null,0,0,1]
+["ATTR","in-type","in","Pin Type","IN",false,false,0,0,0,"st2",0]
+["PIN","out",1,null,20,0,10,180,null,0,0,1]
+["ATTR","out-type","out","Pin Type","OUT",false,false,0,0,0,"st2",0]
+["PIN","io",1,null,0,-20,10,90,null,0,0,1]
+["ATTR","io-type","io","Pin Type","I/O",false,false,0,0,0,"st2",0]
+["PIN","power",1,null,0,20,10,270,null,0,0,1]
+["ATTR","power-type","power","Pin Type","Power",false,false,0,0,0,"st2",0]
+["PIN","undefined",1,null,-20,10,10,0,null,0,0,1]
+["ATTR","undefined-type","undefined","Pin Type","Undefined",false,false,0,0,0,"st2",0]"#});
+
+        let component = build_component_from_payload(&payload, "PIN_TYPES").unwrap();
+
+        assert_eq!(
+            component
+                .pins
+                .iter()
+                .map(|pin| pin.electrical_type)
+                .collect::<Vec<_>>(),
+            [0, 2, 1, 7, 4]
+        );
     }
 
     #[test]

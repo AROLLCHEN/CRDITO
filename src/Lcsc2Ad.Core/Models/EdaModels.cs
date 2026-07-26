@@ -41,4 +41,14 @@ public sealed record ThreeDModel(
     string FileName,
     string ContentHash,
     string? LocalPath = null,
-    string? SourceUri = null);
+    string? SourceUri = null,
+    ThreeDModelPlacement? Placement = null,
+    string? SourceTransform = null);
+
+public sealed record ThreeDModelPlacement(
+    double RotationXDegrees,
+    double RotationYDegrees,
+    double RotationZDegrees,
+    long OffsetXUm = 0,
+    long OffsetYUm = 0,
+    long OffsetZUm = 0);

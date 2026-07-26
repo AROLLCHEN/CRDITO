@@ -3,11 +3,68 @@ using Lcsc2Ad.Core.Validation;
 using Lcsc2Ad.Providers.Models;
 using OriginalCircuit.Altium.Models.Sch;
 using OriginalCircuit.Altium.Serialization.Readers;
+using CorePinElectricalType = Lcsc2Ad.Core.Models.PinElectricalType;
 
 namespace Lcsc2Ad.Provider.Tests;
 
 public sealed class EasyEdaProParserTests
 {
+    [Fact]
+    public void ParseModelPlacement_MapsEasyEdaBoardPlaneRotationAndOffsets()
+    {
+        var placement = EasyEdaProParser.ParseModelPlacement("100,200,0,90,10,20,1.5,-2,3");
+
+        Assert.NotNull(placement);
+        Assert.Equal(10, placement.RotationXDegrees);
+        Assert.Equal(20, placement.RotationYDegrees);
+        Assert.Equal(90, placement.RotationZDegrees);
+        Assert.Equal(38, placement.OffsetXUm);
+        Assert.Equal(-51, placement.OffsetYUm);
+        Assert.Equal(76, placement.OffsetZUm);
+    }
+
+    [Fact]
+    public void ParseSymbol_PreservesEasyEdaAltiumYAxisAndVerticalPinDirections()
+    {
+        const string source = """
+            ["DOCTYPE","SYMBOL","1.1"]
+            ["PART","TEST.1",{"BBOX":[-10,-10,10,10]}]
+            ["PIN","top",1,null,0,-20,10,90,null,0,0,1]
+            ["PIN","bottom",1,null,0,20,10,270,null,0,0,1]
+            """;
+
+        var symbol = EasyEdaProParser.ParseSymbol(source);
+
+        Assert.Equal(PinOrientation.Up, symbol.Pins[0].Orientation);
+        Assert.Equal(PinOrientation.Down, symbol.Pins[1].Orientation);
+        Assert.True(symbol.Pins[0].ConnectionPoint.Y < symbol.Pins[1].ConnectionPoint.Y);
+    }
+
+    [Fact]
+    public void ParseSymbol_MapsEasyEdaPinTypeAliases()
+    {
+        const string source = """
+            ["DOCTYPE","SYMBOL","1.1"]
+            ["PART","TEST.1",{"BBOX":[-10,-50,10,50]}]
+            ["PIN","in",1,null,-20,-40,10,0,null,0,0,1]
+            ["ATTR","in-type","in","Pin Type","IN",false,false,0,0,0,"st2",0]
+            ["PIN","out",1,null,-20,-20,10,0,null,0,0,1]
+            ["ATTR","out-type","out","Pin Type","OUT",false,false,0,0,0,"st2",0]
+            ["PIN","io",1,null,-20,0,10,0,null,0,0,1]
+            ["ATTR","io-type","io","Pin Type","I/O",false,false,0,0,0,"st2",0]
+            ["PIN","power",1,null,-20,20,10,0,null,0,0,1]
+            ["ATTR","power-type","power","Pin Type","Power",false,false,0,0,0,"st2",0]
+            ["PIN","undefined",1,null,-20,40,10,0,null,0,0,1]
+            ["ATTR","undefined-type","undefined","Pin Type","Undefined",false,false,0,0,0,"st2",0]
+            """;
+
+        var symbol = EasyEdaProParser.ParseSymbol(source);
+
+        Assert.Equal(
+            [CorePinElectricalType.Input, CorePinElectricalType.Output, CorePinElectricalType.Bidirectional, CorePinElectricalType.Power, CorePinElectricalType.Passive],
+            symbol.Pins.Select(pin => pin.ElectricalType));
+    }
+
     [Fact]
     public void ParseSymbol_MapsPinsAttributesGeometryAndUnits()
     {
@@ -31,6 +88,29 @@ public sealed class EasyEdaProParserTests
         Assert.Equal(-5080, symbol.BoundingBox.MinimumX);
         Assert.Equal(2540, symbol.BoundingBox.MaximumX);
         Assert.Single(symbol.Rectangles);
+    }
+
+    [Fact]
+    public void ParseSymbol_RepairsLegacyEncodingAndNormalizesPinMinusSigns()
+    {
+        const string source = """
+            ["DOCTYPE","SYMBOL","1.1"]
+            ["PART","TEST.1",{"BBOX":[-10,-50,10,50]}]
+            ["PIN","p1",1,null,-20,-40,10,0,null,0,0,1]
+            ["ATTR","a1","p1","NAME","\u00b5\u00e7\u00d7\u00e8",false,true,0,0,0,"st",0]
+            ["PIN","p2",1,null,-20,-20,10,0,null,0,0,1]
+            ["ATTR","a2","p2","NAME","\u7535\u963b",false,true,0,0,0,"st",0]
+            ["PIN","p3",1,null,-20,0,10,0,null,0,0,1]
+            ["ATTR","a3","p3","NAME","–IN",false,true,0,0,0,"st",0]
+            ["PIN","p4",1,null,-20,20,10,0,null,0,0,1]
+            ["ATTR","a4","p4","NAME","VCC/GND",false,true,0,0,0,"st",0]
+            ["PIN","p5",1,null,-20,40,10,0,null,0,0,1]
+            ["ATTR","a5","p5","NAME","µ",false,true,0,0,0,"st",0]
+            """;
+
+        var symbol = EasyEdaProParser.ParseSymbol(source);
+
+        Assert.Equal(["电阻", "电阻", "-IN", "VCC/GND", "µ"], symbol.Pins.Select(pin => pin.Name));
     }
 
     [Fact]
@@ -78,6 +158,46 @@ public sealed class EasyEdaProParserTests
         Assert.Equal(PadKind.ThroughHole, footprint.Pads[1].Kind);
         Assert.Equal(new SizeUm(203, 203), footprint.Pads[1].HoleSize);
         Assert.NotEmpty(footprint.SilkScreen);
+    }
+
+    [Fact]
+    public void ParseFootprint_UsesOnlyTopSilkAndExcludesEditorShapeLayers()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",1,"1",0,0,0,null,["RECT",20,20],[],0,0,0,1]
+            ["POLY","silk",0,"",3,1,[0,0,"L",20,0],0]
+            ["POLY","assembly",0,"",9,1,[0,10,"L",20,10],0]
+            ["POLY","shape",0,"",48,1,[0,20,"L",20,20],0]
+            ["FILL","marking",0,"",49,0.2,0,[["CIRCLE",10,30,5]],0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        var line = Assert.Single(footprint.SilkScreen);
+        Assert.Equal(new PointUm(0, 0), line.Start);
+        Assert.Equal(new PointUm(508, 0), line.End);
+    }
+
+    [Fact]
+    public void ParseFootprint_KeepsOnlyNearestDuplicatePinOneSilkCircle()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",1,"1",0,0,0,null,["OVAL",10,60],[],0,0,0,1]
+            ["PAD","p2",0,"",1,"2",30,0,0,null,["OVAL",10,60],[],0,0,0,1]
+            ["POLY","near-pin-one",0,"",3,1,["CIRCLE",-12,0,3],0]
+            ["POLY","middle-duplicate",0,"",3,1,["CIRCLE",0,70,3],0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        Assert.Equal(32, footprint.SilkScreen.Count);
+        Assert.All(footprint.SilkScreen, line =>
+        {
+            Assert.InRange(line.Start.X, -400, -200);
+            Assert.InRange(line.End.X, -400, -200);
+        });
     }
 
     [Fact]
@@ -213,6 +333,26 @@ public sealed class EasyEdaProParserTests
         Assert.True(a1.Center.Y > 0);
         Assert.True(a1.Center.Y > ab1.Center.Y);
         Assert.Equal(0, a1.RotationDegrees);
+    }
+
+    [Fact]
+    public void ParseFootprint_PreservesTssopRowsAndPinOneSourceOrientation()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",1,"1",-115.16,-113.03,0,null,["OVAL",14.331,68.583],[],0,0,90,1]
+            ["PAD","p10",0,"",1,"10",115.16,-113.03,0,null,["OVAL",14.331,68.583],[],0,0,90,1]
+            ["PAD","p11",0,"",1,"11",115.16,113.03,0,null,["OVAL",14.331,68.583],[],0,0,90,1]
+            ["PAD","p20",0,"",1,"20",-115.16,113.03,0,null,["OVAL",14.331,68.583],[],0,0,90,1]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+        var pinOne = Assert.Single(footprint.Pads, pad => pad.Number == "1");
+
+        Assert.True(pinOne.Center.X < 0);
+        Assert.True(pinOne.Center.Y < 0);
+        Assert.Equal(pinOne.Center.Y, Assert.Single(footprint.Pads, pad => pad.Number == "10").Center.Y);
+        Assert.True(Assert.Single(footprint.Pads, pad => pad.Number == "20").Center.Y > pinOne.Center.Y);
     }
 
     [Fact]

@@ -33,14 +33,14 @@ STEP 仍作为同名独立文件导出，可在本程序中预览；当前版本
 
 ## 冲突策略
 
-- 创建新版本：按内容哈希发布独立目录，相同哈希幂等跳过。
-- 存在时跳过：保留已有库。
-- 覆盖并保留历史：发布到稳定目录，旧目录原子移动到 `_history`。
-- 仅更新元数据：只有没有符号、封装或引脚变化时允许；重新生成相同图形并更新参数，旧版进入 `_history`。
+- 追加到统一库：新器件追加到固定库；同一器件再次导入时更新库内记录。
+- 存在时跳过：统一库内已有的同名器件和封装保持不变。
+- 覆盖：经批准后替换统一库中的同一器件和封装。
+- 仅更新元数据：只有没有符号、封装或引脚变化时允许，并替换统一库内的对应记录。
 - 仅查看差异：不创建任务，等待用户改选处理策略。
 
 引脚编号、焊盘编号或引脚映射变化会阻止静默覆盖；必须明确勾选破坏性覆盖批准。
 
 ## 运行 AD 桥接
 
-打开 `%LOCALAPPDATA%\LCSC2AD\bridge\LCSC2ADBridge.PrjScr`，运行 `ProcessPendingJobs`。每个成功任务会生成 SchLib/PcbLib、关闭重开并在任务目录写入 `ad-validation.tsv`。
+打开 `%LOCALAPPDATA%\LCSC2AD\bridge\LCSC2ADBridge.PrjScr`，运行 `ProcessPendingJobs`。每个成功任务会严格校验当前器件，再将其合并到 `%LOCALAPPDATA%\LCSC2AD\libraries\LCSC2AD.SchLib/PcbLib`，并在任务目录写入 `ad-validation.tsv`。

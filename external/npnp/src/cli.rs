@@ -112,6 +112,9 @@ pub enum Commands {
         /// Optional STEP model embedded in the generated PcbLib
         #[arg(long)]
         step: Option<PathBuf>,
+        /// EasyEDA Pro 3D Model Transform metadata for the supplied STEP model
+        #[arg(long)]
+        model_transform: Option<String>,
         #[arg(long, default_value = "pcblib")]
         output: PathBuf,
         #[arg(long)]
@@ -154,6 +157,31 @@ pub enum Commands {
         lcsc_english: bool,
         #[arg(long)]
         force: bool,
+    },
+    /// Merge locally generated libraries into one persistent SchLib/PcbLib pair
+    #[command(name = "merge-local")]
+    MergeLocal {
+        /// Existing unified SchLib. Omit together with --existing-pcblib for the first import.
+        #[arg(long, requires = "existing_pcblib")]
+        existing_schlib: Option<PathBuf>,
+        /// Existing unified PcbLib. Omit together with --existing-schlib for the first import.
+        #[arg(long, requires = "existing_schlib")]
+        existing_pcblib: Option<PathBuf>,
+        /// Incoming SchLib containing one or more components
+        #[arg(long)]
+        incoming_schlib: PathBuf,
+        /// Incoming PcbLib containing the matching footprints
+        #[arg(long)]
+        incoming_pcblib: PathBuf,
+        /// Destination unified SchLib
+        #[arg(long)]
+        output_schlib: PathBuf,
+        /// Destination unified PcbLib
+        #[arg(long)]
+        output_pcblib: PathBuf,
+        /// Replace components with the same LCSC identity or library name
+        #[arg(long)]
+        replace: bool,
     },
 }
 
@@ -228,11 +256,14 @@ mod tests {
             "FCBGA_484_C1521826",
             "--step",
             "model.step",
+            "--model-transform",
+            "251.969,255.906,0,90,0,0,0.0005,0,0",
         ])
         .expect("source PcbLib command should parse");
         let Some(Commands::ExportPcblibSource {
             component_name,
             step,
+            model_transform,
             ..
         }) = cli.command
         else {
@@ -240,5 +271,31 @@ mod tests {
         };
         assert_eq!(component_name, "FCBGA_484_C1521826");
         assert_eq!(step, Some(PathBuf::from("model.step")));
+        assert_eq!(
+            model_transform.as_deref(),
+            Some("251.969,255.906,0,90,0,0,0.0005,0,0")
+        );
+    }
+
+    #[test]
+    fn parses_local_library_merge_command() {
+        let cli = Cli::try_parse_from([
+            "npnp",
+            "merge-local",
+            "--incoming-schlib",
+            "incoming.SchLib",
+            "--incoming-pcblib",
+            "incoming.PcbLib",
+            "--output-schlib",
+            "LCSC2AD.SchLib",
+            "--output-pcblib",
+            "LCSC2AD.PcbLib",
+            "--replace",
+        ])
+        .expect("merge-local command should parse");
+        let Some(Commands::MergeLocal { replace, .. }) = cli.command else {
+            panic!("expected merge-local command");
+        };
+        assert!(replace);
     }
 }

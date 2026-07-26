@@ -4,11 +4,11 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
-use encoding_rs::WINDOWS_1252;
+use encoding_rs::{GBK, WINDOWS_1252};
 use serde_json::Value;
 
 use crate::error::{AppError, Result};
-use crate::util::{nested_string, value_to_string};
+use crate::util::{nested_string, normalize_pin_name, value_to_string};
 
 const RAW_PER_DXP_UNIT: f64 = 100_000.0;
 const GRID_UNITS: f64 = 10.0;
@@ -335,7 +335,7 @@ pub(super) fn layout_pins(
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| (placed.len() + 1).to_string());
             let name = safe_attr(attrs, "NAME")
-                .map(ToOwned::to_owned)
+                .map(normalize_pin_name)
                 .unwrap_or_else(|| designator.clone());
             let show_name = safe_attr_flag(attrs, "NAME", !name.trim().is_empty());
             let show_designator = safe_attr_flag(attrs, "NUMBER", true);
@@ -993,6 +993,23 @@ impl BinaryWriter {
         self.write_u8(byte_count as u8);
         self.data.extend_from_slice(&bytes[..byte_count]);
     }
+    pub(super) fn write_pin_short_string(&mut self, value: &str) {
+        let sanitized = value.replace('\0', "?");
+        let (windows_bytes, _, windows_had_errors) = WINDOWS_1252.encode(&sanitized);
+        let bytes = if windows_had_errors {
+            let (gbk_bytes, _, gbk_had_errors) = GBK.encode(&sanitized);
+            if gbk_had_errors {
+                windows_bytes
+            } else {
+                gbk_bytes
+            }
+        } else {
+            windows_bytes
+        };
+        let byte_count = bytes.len().min(255);
+        self.write_u8(byte_count as u8);
+        self.data.extend_from_slice(&bytes[..byte_count]);
+    }
     fn write_cstring(&mut self, value: &str) {
         self.data.extend_from_slice(&encode_ansi_lossy(value));
         self.write_u8(0);
@@ -1015,7 +1032,9 @@ impl BinaryWriter {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILL_BGR, build_component, parse_easyeda_rows, write_schlib_from_payload};
+    use super::{
+        BinaryWriter, FILL_BGR, build_component, parse_easyeda_rows, write_schlib_from_payload,
+    };
     use crate::schlib::{SchlibMetadata, SchlibParameter, write_schlib_from_payload_with_metadata};
     use encoding_rs::GBK;
     use serde_json::json;
@@ -1049,6 +1068,15 @@ mod tests {
         assert_eq!(component.rectangles.len(), 1);
         assert_eq!(component.rectangles[0].fill_color_bgr, FILL_BGR);
         assert_eq!(super::pin_conglomerate(&component.pins[0]), 0x1A);
+    }
+
+    #[test]
+    fn writes_chinese_pin_text_as_gbk_legacy_bytes() {
+        let mut writer = BinaryWriter::default();
+
+        writer.write_pin_short_string("电阻");
+
+        assert_eq!(writer.into_inner(), [4, 0xB5, 0xE7, 0xD7, 0xE8]);
     }
 
     #[test]

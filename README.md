@@ -2,7 +2,7 @@
 
 在线器件下载现在会直接生成可由 Altium Designer 使用的 `.SchLib` 和 `.PcbLib`，不需要安装或启动 AD。生成后程序会重新解析二进制库，逐项核对原理图引脚与封装焊盘，只有严格验证通过才发布文件；详见 `docs/direct-library-export.md`。
 
-LCSC2AD 是一个可独立运行的 Windows 桌面应用，Altium DelphiScript 桥接作为可选兼容链路保留。当前版本包含 10 类离线 Mock 器件、统一模型、原理图/封装/STEP 预览、模型校验、按需资源下载、独立 SchLib/PcbLib 导出、原子任务队列、SQLite 离线缓存、原子设置与脱敏 JSONL 日志，以及按 LCSC 官方 OpenAPI schema 实现的商品元数据 Provider。程序不会自动修改任何 Altium 工程。
+LCSC2AD 是一个可独立运行的 Windows 桌面应用，Altium DelphiScript 桥接作为可选兼容链路保留。当前版本包含 10 类离线 Mock 器件、统一模型、原理图/封装/STEP 预览、模型校验、按需资源下载、独立 SchLib/PcbLib 导出、原子任务队列、SQLite 离线缓存、原子设置与脱敏 JSONL 日志，以及按 LCSC 官方 OpenAPI schema 实现的商品元数据 Provider。只有执行“放置到 AD”时，程序才会把固定的 `LCSC2AD.SchLib/PcbLib` 库对加入当前本地工程。
 
 ## 环境
 

@@ -6,21 +6,26 @@ namespace Lcsc2Ad.App;
 internal static class AltiumWindowActivator
 {
     private const int ShowWindowRestore = 9;
+    private const uint GwOwner = 4;
 
-    public static bool TryActivate()
+    public static async Task<bool> TryActivateAsync()
     {
-        var target = Process.GetProcessesByName("X2")
-            .Select(process => new
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            if (TryActivate())
             {
-                Handle = process.MainWindowHandle,
-                Title = process.MainWindowTitle
-            })
-            .Where(candidate => candidate.Handle != IntPtr.Zero &&
-                                candidate.Title.Contains("Altium Designer", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(candidate => candidate.Title.Contains("SchDoc", StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(candidate => candidate.Title.Contains("PrjPcb", StringComparison.OrdinalIgnoreCase))
-            .Select(candidate => candidate.Handle)
-            .FirstOrDefault();
+                return true;
+            }
+
+            await Task.Delay(75 * (attempt + 1));
+        }
+
+        return false;
+    }
+
+    private static bool TryActivate()
+    {
+        var target = FindAltiumWindow();
         if (target == IntPtr.Zero)
         {
             return false;
@@ -34,22 +39,86 @@ internal static class AltiumWindowActivator
 
         var currentThread = GetCurrentThreadId();
         var targetThread = GetWindowThreadProcessId(target, out _);
-        var attached = targetThread != 0 && targetThread != currentThread &&
-                       AttachThreadInput(currentThread, targetThread, true);
+        var foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out _);
+        var targetAttached = targetThread != 0 && targetThread != currentThread &&
+                             AttachThreadInput(currentThread, targetThread, true);
+        var foregroundAttached = foregroundThread != 0 &&
+                                 foregroundThread != currentThread &&
+                                 foregroundThread != targetThread &&
+                                 AttachThreadInput(currentThread, foregroundThread, true);
         try
         {
             BringWindowToTop(target);
             SetForegroundWindow(target);
+            SetFocus(target);
         }
         finally
         {
-            if (attached)
+            if (foregroundAttached)
+            {
+                AttachThreadInput(currentThread, foregroundThread, false);
+            }
+            if (targetAttached)
             {
                 AttachThreadInput(currentThread, targetThread, false);
             }
         }
 
         return GetForegroundWindow() == target;
+    }
+
+    private static IntPtr FindAltiumWindow()
+    {
+        var processes = Process.GetProcessesByName("X2");
+        try
+        {
+            var processIds = processes.Select(process => (uint)process.Id).ToHashSet();
+            if (processIds.Count == 0)
+            {
+                return IntPtr.Zero;
+            }
+
+            var foreground = GetForegroundWindow();
+            if (foreground != IntPtr.Zero)
+            {
+                GetWindowThreadProcessId(foreground, out var foregroundProcessId);
+                if (processIds.Contains(foregroundProcessId))
+                {
+                    return foreground;
+                }
+            }
+
+            foreach (var process in processes.OrderByDescending(process => process.StartTime))
+            {
+                process.Refresh();
+                if (process.MainWindowHandle != IntPtr.Zero)
+                {
+                    return process.MainWindowHandle;
+                }
+            }
+
+            IntPtr fallback = IntPtr.Zero;
+            EnumWindows((window, _) =>
+            {
+                GetWindowThreadProcessId(window, out var processId);
+                if (processIds.Contains(processId) && IsWindowVisible(window) &&
+                    GetWindow(window, GwOwner) == IntPtr.Zero)
+                {
+                    fallback = window;
+                    return false;
+                }
+
+                return true;
+            }, IntPtr.Zero);
+            return fallback;
+        }
+        finally
+        {
+            foreach (var process in processes)
+            {
+                process.Dispose();
+            }
+        }
     }
 
     [DllImport("user32.dll")]
@@ -65,6 +134,18 @@ internal static class AltiumWindowActivator
     private static extern bool BringWindowToTop(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hWnd, uint command);
+
+    [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
     [DllImport("kernel32.dll")]
@@ -72,4 +153,6 @@ internal static class AltiumWindowActivator
 
     [DllImport("user32.dll")]
     private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr parameter);
 }

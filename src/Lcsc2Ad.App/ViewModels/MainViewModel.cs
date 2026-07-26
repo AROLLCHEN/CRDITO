@@ -58,9 +58,9 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _initialization = new Lazy<Task>(InitializeCoreAsync, true);
         ConflictPolicies =
         [
-            new(ImportConflictPolicy.CreateNewVersion, "创建新版本（推荐）"),
+            new(ImportConflictPolicy.CreateNewVersion, "追加到统一库（推荐）"),
             new(ImportConflictPolicy.Skip, "存在时跳过"),
-            new(ImportConflictPolicy.Overwrite, "覆盖并保留历史"),
+            new(ImportConflictPolicy.Overwrite, "覆盖统一库中的器件"),
             new(ImportConflictPolicy.MetadataOnly, "仅更新元数据"),
             new(ImportConflictPolicy.CompareThenDecide, "仅查看差异")
         ];
@@ -476,9 +476,9 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         string? prebuiltDirectory = null;
+        var stopwatch = Stopwatch.StartNew();
         try
         {
-            var stopwatch = Stopwatch.StartNew();
             AltiumLibraryExportResult? prebuilt = null;
             if (SelectedDataSource == JlcEdaOnlineProvider.SourceName)
             {
@@ -511,13 +511,12 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     PrebuiltSchematicLibraryPath = prebuilt?.SchematicLibraryPath,
                     PrebuiltPcbLibraryPath = prebuilt?.PcbLibraryPath
                 });
-            if (placeSchematicAfterImport)
-            {
-                AltiumWindowActivator.TryActivate();
-            }
+            var altiumActivated = !placeSchematicAfterImport || await AltiumWindowActivator.TryActivateAsync();
 
             StatusMessage = placeSchematicAfterImport
-                ? $"放置任务已提交：{path}。AD 常驻扩展会在库校验通过后放入当前 SchDoc。"
+                ? altiumActivated
+                    ? $"放置任务已提交：{path}。AD 常驻扩展会在库校验通过后放入当前 SchDoc。"
+                    : $"放置任务已提交：{path}，但暂时无法将 AD 切换到前台。"
                 : $"任务已原子提交：{path}";
             _existingComponentForConflict = SelectedComponent;
             DifferenceSummary = "当前模型已作为后续导入的比较基线";
@@ -531,12 +530,22 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                 SourcePartId = SelectedComponent.SourcePartId,
                 Provider = SelectedComponent.Source,
                 DurationMs = stopwatch.ElapsedMilliseconds,
-                Result = "success"
+                Result = "success",
+                Properties = new Dictionary<string, object?>
+                {
+                    ["altiumActivationRequested"] = placeSchematicAfterImport,
+                    ["altiumActivated"] = altiumActivated
+                }
             });
         }
         catch (Exception exception)
         {
             StatusMessage = $"任务创建失败：{exception.Message}";
+            await WriteFailureLogSafelyAsync(
+                "job.create",
+                "E_JOB_CREATE",
+                exception,
+                stopwatch.ElapsedMilliseconds);
         }
         finally
         {

@@ -16,12 +16,11 @@ public sealed class AtomicJobWriter
     private readonly AppDataPaths _paths;
     private readonly string _libraryRoot;
 
-    public AtomicJobWriter(AppDataPaths paths, string libraryRoot = @"D:\AD_Libraries\LCSC")
+    public AtomicJobWriter(AppDataPaths paths, string? libraryRoot = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
-        ArgumentException.ThrowIfNullOrWhiteSpace(libraryRoot);
         _paths = paths;
-        _libraryRoot = Path.GetFullPath(libraryRoot);
+        _libraryRoot = Path.GetFullPath(libraryRoot ?? paths.Libraries);
     }
 
     public Task<string> CreatePendingAsync(ComponentRecord component, CancellationToken cancellationToken = default) =>

@@ -337,6 +337,7 @@ pub fn export_pcblib_from_source_file(
     input: &Path,
     component_name: &str,
     step_path: Option<&Path>,
+    model_transform: Option<&str>,
     out_dir: &Path,
     force: bool,
 ) -> Result<PathBuf> {
@@ -347,7 +348,17 @@ pub fn export_pcblib_from_source_file(
     }
 
     let data_str = fs::read_to_string(input)?;
-    let payload = serde_json::json!({ "dataStr": data_str });
+    let mut payload = serde_json::json!({ "dataStr": data_str });
+    if let Some(transform) = model_transform.filter(|value| !value.trim().is_empty()) {
+        payload["result"] = serde_json::json!({
+            "dataStr": payload["dataStr"].clone(),
+            "model_3d": {
+                "title": component_name,
+                "uri": "embedded-step",
+                "transform": transform
+            }
+        });
+    }
     let step_bytes = step_path.map(fs::read).transpose()?;
     let library = build_pcblib_from_payload(&payload, component_name, step_bytes.as_deref())?;
     write_pcblib(&library, &out_file)?;

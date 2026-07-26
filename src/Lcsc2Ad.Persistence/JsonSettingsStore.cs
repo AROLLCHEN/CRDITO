@@ -10,19 +10,21 @@ public sealed class JsonSettingsStore
     };
 
     private readonly string _settingsPath;
+    private readonly string _defaultLibraryRoot;
 
     public JsonSettingsStore(AppDataPaths paths)
     {
         ArgumentNullException.ThrowIfNull(paths);
         paths.EnsureCreated();
         _settingsPath = Path.Combine(paths.Config, "settings.json");
+        _defaultLibraryRoot = paths.Libraries;
     }
 
     public async Task<AppSettings> LoadAsync(CancellationToken cancellationToken = default)
     {
         if (!File.Exists(_settingsPath))
         {
-            return new AppSettings();
+            return new AppSettings { LibraryRoot = _defaultLibraryRoot };
         }
 
         await using var stream = new FileStream(
