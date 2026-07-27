@@ -87,7 +87,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         Assert.Equal(64, firstLibraryHash.Length);
         Assert.NotEqual(component.ContentHash, firstLibraryHash);
         Assert.Equal(firstLibraryHash, secondLibraryHash);
-        Assert.Equal("1.1.8", AltiumBridgeSerializer.LibraryGeneratorVersion);
+        Assert.Equal("1.1.11", AltiumBridgeSerializer.LibraryGeneratorVersion);
         Assert.Contains($"PARAM\tSource Model Hash\t{component.ContentHash}", firstLines);
         Assert.Contains($"PARAM\tLibrary Generator Version\t{AltiumBridgeSerializer.LibraryGeneratorVersion}", firstLines);
     }

@@ -71,7 +71,7 @@ public static class SvgPreviewRenderer
             var xScale = Math.Abs(transform(new PointUm(projected.SourceCenter.X + projected.Size.Width, projected.SourceCenter.Y)).X - center.X);
             var yScale = Math.Abs(transform(new PointUm(projected.SourceCenter.X, projected.SourceCenter.Y + projected.Size.Height)).Y - center.Y);
             var fill = projected.IsMechanical ? "#696969" : projected.LayerId == 1 ? "#dc3737" : "#be5c8e";
-            var padRotation = $" transform=\"rotate({projected.RotationDegrees.ToString(CultureInfo.InvariantCulture)} {center.X.ToString("0.##", CultureInfo.InvariantCulture)} {center.Y.ToString("0.##", CultureInfo.InvariantCulture)})\"";
+            var padRotation = $" transform=\"rotate({ToScreenRotation(projected.RotationDegrees).ToString(CultureInfo.InvariantCulture)} {center.X.ToString("0.##", CultureInfo.InvariantCulture)} {center.Y.ToString("0.##", CultureInfo.InvariantCulture)})\"";
             if (projected.Shape == AltiumPadPrimitiveShape.Round)
             {
                 svg.Append(CultureInfo.InvariantCulture, $"<ellipse cx=\"{center.X:0.##}\" cy=\"{center.Y:0.##}\" rx=\"{xScale / 2:0.##}\" ry=\"{yScale / 2:0.##}\" fill=\"{fill}\" stroke=\"#ffffff\" stroke-width=\"0.7\"{padRotation}/>");
@@ -93,8 +93,9 @@ public static class SvgPreviewRenderer
                 }
                 else
                 {
-                    var holeRotation = $" transform=\"rotate({hole.RotationDegrees.ToString(CultureInfo.InvariantCulture)} {center.X.ToString("0.##", CultureInfo.InvariantCulture)} {center.Y.ToString("0.##", CultureInfo.InvariantCulture)})\"";
-                    svg.Append(CultureInfo.InvariantCulture, $"<rect x=\"{center.X - slotLength / 2:0.##}\" y=\"{center.Y - diameter / 2:0.##}\" width=\"{slotLength:0.##}\" height=\"{diameter:0.##}\" rx=\"{diameter / 2:0.##}\" fill=\"#000000\" stroke=\"#d0d0d0\" stroke-width=\"0.8\"{holeRotation}/>");
+                    // Altium defines an unrotated slot along the local Y axis.
+                    var holeRotation = $" transform=\"rotate({ToScreenRotation(hole.RotationDegrees).ToString(CultureInfo.InvariantCulture)} {center.X.ToString("0.##", CultureInfo.InvariantCulture)} {center.Y.ToString("0.##", CultureInfo.InvariantCulture)})\"";
+                    svg.Append(CultureInfo.InvariantCulture, $"<rect x=\"{center.X - diameter / 2:0.##}\" y=\"{center.Y - slotLength / 2:0.##}\" width=\"{diameter:0.##}\" height=\"{slotLength:0.##}\" rx=\"{diameter / 2:0.##}\" fill=\"#000000\" stroke=\"#d0d0d0\" stroke-width=\"0.8\"{holeRotation}/>");
                 }
             }
 
@@ -109,6 +110,9 @@ public static class SvgPreviewRenderer
     }
 
     private static StringBuilder StartSvg(int width, int height) => new($"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\">");
+
+    private static double ToScreenRotation(double modelRotation) =>
+        Math.Abs(modelRotation) < 0.000_001 ? 0 : -modelRotation;
 
     private static void AppendGrid(StringBuilder svg, int width, int height, bool schematic)
     {

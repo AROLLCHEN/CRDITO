@@ -23,6 +23,9 @@ Var
     CreatedPadCount;
     CreatedTrackCount;
     PlaceSchematicAfterImport;
+    PlacementCursorX;
+    PlacementCursorY;
+    HasPlacementCursor;
 
 Procedure WriteLog(MessageText);
 Var
@@ -230,6 +233,7 @@ Begin
     ExpectedPinCount := -1;
     ExpectedPadCount := -1;
     PlaceSchematicAfterImport := False;
+    HasPlacementCursor := False;
     For BridgeIndex := 0 To BridgeLines.Count - 1 Do
     Begin
         Line := BridgeLines[BridgeIndex];
@@ -263,7 +267,32 @@ Begin
     End;
     If (TargetRoot = '') Or (DesignItemId = '') Or (FootprintName = '') Or
        (ContentHash = '') Or (ExpectedPinCount < 0) Or (ExpectedPadCount < 0) Then
-        Raise('Bridge TARGET fields are incomplete.');
+       Raise('Bridge TARGET fields are incomplete.');
+End;
+
+Procedure LoadPlacementCursor;
+Var
+    CursorPath;
+    CursorLines;
+Begin
+    { The import job is checksum protected. Cursor data is deliberately kept
+      outside it so an interactive placement anchor cannot invalidate the
+      desktop application's verified payload. }
+    CursorPath := SpecialFolder_LocalApplicationData + '\LCSC2AD\placement-cursor\' +
+        ExtractFileName(JobPath) + '.tsv';
+    If Not FileExists(CursorPath) Then Exit;
+    CursorLines := TStringList.Create;
+    Try
+        CursorLines.LoadFromFile(CursorPath);
+        If CursorLines.Count <> 1 Then
+            Raise('Invalid placement cursor metadata.');
+        PlacementCursorX := StrToInt(GetField(CursorLines[0], 0));
+        PlacementCursorY := StrToInt(GetField(CursorLines[0], 1));
+        HasPlacementCursor := True;
+    Finally
+        CursorLines.Free;
+    End;
+    DeleteFile(CursorPath);
 End;
 
 { AD 22 does not keep a standalone PcbLib in the PCB server merely because it
@@ -688,7 +717,16 @@ Begin
     SharedDesignator := Trim(PlacedComponent.Designator.Text);
     If (SharedDesignator = '') Or (Pos('?', SharedDesignator) > 0) Then
         Raise('Placed component could not be assigned a stable designator.');
-    PlacedComponent.MoveToXY(MilsToCoord(4000), MilsToCoord(3000));
+    If HasPlacementCursor Then
+    Begin
+        { Align the component's native move anchor with the physical click
+          that armed this job. Without this, AD anchors the mouse at the
+          component's construction location and appears to pull the mouse. }
+        PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY);
+        HasPlacementCursor := False;
+        WriteLog('placement-anchor-set; schematic=' + IntToStr(PlacementCursorX) +
+            ',' + IntToStr(PlacementCursorY));
+    End;
     PlacedComponent.Selection := True;
     SchematicDocument.GraphicallyInvalidate;
     WriteLog('interactive-placement-begin; unit=1/' + IntToStr(PlacedUnitCount) +
@@ -720,7 +758,6 @@ Begin
                 ' has no designator object.');
         PlacedComponent.Designator.Text := SharedDesignator;
         AttachPlacedComponentFootprint(PlacedComponent, PcbPath);
-        PlacedComponent.MoveToXY(MilsToCoord(4000), MilsToCoord(3000));
         PlacedComponent.Selection := True;
         SchematicDocument.GraphicallyInvalidate;
         WriteLog('interactive-placement-begin; unit=' + IntToStr(UnitIndex) + '/' +
@@ -1976,6 +2013,7 @@ Begin
     ActiveSchematicDocument := Nil;
     ActivePcbDocument := Nil;
     LoadBridge;
+    LoadPlacementCursor;
     WriteLog('Job claimed: ' + JobPath + '; component=' + DesignItemId);
     OutputPath := JobPath + '\library-output';
     If DirectoryExists(OutputPath) Then

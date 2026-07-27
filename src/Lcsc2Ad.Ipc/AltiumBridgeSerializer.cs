@@ -12,7 +12,7 @@ public static class AltiumBridgeSerializer
     public const string SchemaVersion = "2.0";
     // Bump whenever the AD-side library construction changes so cached
     // SchLib/PcbLib files cannot outlive their generating implementation.
-    public const string LibraryGeneratorVersion = "1.1.8";
+    public const string LibraryGeneratorVersion = "1.1.11";
 
     public static Task WriteAsync(
         string path,

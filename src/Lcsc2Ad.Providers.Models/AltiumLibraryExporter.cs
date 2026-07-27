@@ -324,6 +324,9 @@ public static class AltiumLibraryExporter
             {
                 pad.HoleSize = ToCoord(hole.DiameterUm);
                 pad.HoleSlotLength = ToCoord(hole.SlotLengthUm).ToRaw();
+                // Altium serializes this field in board coordinates. Do not combine it
+                // with the pad rotation, otherwise an already-oriented EasyEDA slot is
+                // rotated a second time when the PcbLib is opened in Altium.
                 pad.HoleRotation = hole.RotationDegrees;
                 if (hole.Shape == AltiumPadHolePrimitiveShape.Slot)
                 {
@@ -576,7 +579,11 @@ public static class AltiumLibraryExporter
             {
                 RequireEqual(PadHoleType.Slot, actual.HoleType, $"焊盘 {number} 槽孔形状");
                 RequireCoordinate(hole.SlotLengthUm, Coord.FromRaw(actual.HoleSlotLength).ToMm(), $"焊盘 {number} 槽孔长度");
-                RequireEqual(hole.RotationDegrees, actual.HoleRotation, $"焊盘 {number} 槽孔旋转");
+                RequireEquivalentSlotRotation(
+                    hole.RotationDegrees,
+                    actual.HoleRotation,
+                    actual.Rotation,
+                    $"焊盘 {number} 槽孔旋转");
             }
             else
             {
@@ -626,6 +633,22 @@ public static class AltiumLibraryExporter
         if (Math.Abs(expectedMm - actualMm) > CoordinateToleranceMm)
         {
             throw new InvalidDataException($"{field} 回读不一致：Altium 编码后应为 {expectedMm:0.######} mm，回读 {actualMm:0.######} mm。");
+        }
+    }
+
+    private static void RequireEquivalentSlotRotation(double expected, double actual, double padRotation, string field)
+    {
+        // A slot has 180-degree rotational symmetry. The third-party PcbLib reader
+        // returns HoleRotation as either board-relative or pad-relative depending
+        // on the source record layout, so validate both documented interpretations.
+        var expectedNormalized = NormalizeSlotRotation(expected);
+        var actualNormalized = NormalizeSlotRotation(actual);
+        var padRelativeNormalized = NormalizeSlotRotation(actual - padRotation);
+        if (Math.Abs(expectedNormalized - actualNormalized) > 0.001 &&
+            Math.Abs(expectedNormalized - padRelativeNormalized) > 0.001)
+        {
+            throw new InvalidDataException(
+                $"{field} 回读不一致：写入 {expected}，回读 {actual}。");
         }
     }
 
@@ -686,6 +709,7 @@ public static class AltiumLibraryExporter
     };
 
     private static double NormalizeDegrees(double angle) => ((angle % 360) + 360) % 360;
+    private static double NormalizeSlotRotation(double angle) => NormalizeDegrees(angle) % 180;
     private static string JoinOrNone(IReadOnlyCollection<string> values) => values.Count == 0 ? "无" : string.Join(", ", values);
     private static string DisplayNumber(string number) => string.IsNullOrWhiteSpace(number) ? "<机械孔>" : number;
 

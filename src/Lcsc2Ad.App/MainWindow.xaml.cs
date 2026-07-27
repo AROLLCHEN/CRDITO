@@ -383,6 +383,8 @@ public partial class MainWindow : Window
                 _threeDModelGroup.Children.Add(new GeometryModel3D(part.Mesh, material) { BackMaterial = material });
             }
 
+            _threeDModelGroup.Transform = CreateJlcModelPlacementTransform(selected!.ThreeDModel?.Placement);
+
             _threeDBounds = _threeDModelGroup.Bounds;
             _threeDTarget = new Point3D(
                 _threeDBounds.X + _threeDBounds.SizeX / 2,
@@ -421,6 +423,36 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             ThreeDStatusText.Text = $"3D 预览失败：{exception.GetBaseException().Message}";
+        }
+    }
+
+    private static Transform3D CreateJlcModelPlacementTransform(ThreeDModelPlacement? sourcePlacement)
+    {
+        var placement = AltiumModelPlacementProjection.FromJlc(sourcePlacement);
+        var transform = new Transform3DGroup();
+
+        // EasyEDA Pro stores rotations as Z, X, Y. Apply that same sequence to
+        // the STEP geometry, then translate it using Altium's board coordinates.
+        AddRotation(transform, new Vector3D(0, 0, 1), placement.RotationZDegrees);
+        AddRotation(transform, new Vector3D(1, 0, 0), placement.RotationXDegrees);
+        AddRotation(transform, new Vector3D(0, 1, 0), placement.RotationYDegrees);
+        transform.Children.Add(new TranslateTransform3D(
+            placement.OffsetXUm / 1000d,
+            placement.OffsetYUm / 1000d,
+            placement.OffsetZUm / 1000d));
+        if (transform.CanFreeze)
+        {
+            transform.Freeze();
+        }
+
+        return transform;
+    }
+
+    private static void AddRotation(Transform3DGroup target, Vector3D axis, double angle)
+    {
+        if (Math.Abs(angle) > 0.000_001)
+        {
+            target.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(axis, angle)));
         }
     }
 
@@ -789,8 +821,9 @@ public partial class MainWindow : Window
 
             if (projected.Hole is { } projectedHole)
             {
-                var holeWidth = Math.Abs(map(new PointUm(projected.SourceCenter.X + projectedHole.SlotLengthUm, projected.SourceCenter.Y)).X - center.X);
-                var holeHeight = Math.Abs(map(new PointUm(projected.SourceCenter.X, projected.SourceCenter.Y + projectedHole.DiameterUm)).Y - center.Y);
+                // Altium defines an unrotated slot along the local Y axis.
+                var holeWidth = Math.Abs(map(new PointUm(projected.SourceCenter.X + projectedHole.DiameterUm, projected.SourceCenter.Y)).X - center.X);
+                var holeHeight = Math.Abs(map(new PointUm(projected.SourceCenter.X, projected.SourceCenter.Y + projectedHole.SlotLengthUm)).Y - center.Y);
                 drawing.PushTransform(new RotateTransform(-projectedHole.RotationDegrees, center.X, center.Y));
                 if (projectedHole.Shape == AltiumPadHolePrimitiveShape.Round)
                 {

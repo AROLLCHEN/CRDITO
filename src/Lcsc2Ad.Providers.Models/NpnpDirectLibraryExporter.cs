@@ -84,12 +84,7 @@ public static class NpnpDirectLibraryExporter
                 {
                     pcbArguments.Add("--step");
                     pcbArguments.Add(Path.GetFullPath(stepPath));
-                    var sourceTransform = component.ThreeDModel?.SourceTransform;
-                    if (string.IsNullOrWhiteSpace(sourceTransform) &&
-                        component.Parameters.TryGetValue("3D Model Transform", out var legacyTransform))
-                    {
-                        sourceTransform = legacyTransform;
-                    }
+                    var sourceTransform = ResolveJlcModelTransform(component);
                     if (!string.IsNullOrWhiteSpace(sourceTransform))
                     {
                         pcbArguments.Add("--model-transform");
@@ -431,5 +426,25 @@ public static class NpnpDirectLibraryExporter
             .ToArray())
             .Trim();
         return string.IsNullOrWhiteSpace(sanitized) ? "component" : sanitized;
+    }
+
+    private static string? ResolveJlcModelTransform(ComponentRecord component)
+    {
+        var sourceTransform = component.ThreeDModel?.SourceTransform;
+        if (string.IsNullOrWhiteSpace(sourceTransform) &&
+            component.Parameters.TryGetValue("3D Model Transform", out var legacyTransform))
+        {
+            sourceTransform = legacyTransform;
+        }
+
+        // Keep the original JLC payload verbatim whenever it is available:
+        // it carries the supplier's unrounded mil values. Older cache records
+        // can have Placement without SourceTransform; serialize that placement
+        // so those components do not silently fall back to the model origin.
+        return !string.IsNullOrWhiteSpace(sourceTransform)
+            ? sourceTransform.Trim()
+            : component.ThreeDModel?.Placement is { } placement
+                ? JlcModelTransform.Format(placement)
+                : null;
     }
 }

@@ -49,7 +49,7 @@ public sealed record AltiumPadProjection(
             _ => AltiumPadPrimitiveShape.Rectangular
         };
         var hole = pad.Kind != PadKind.SurfaceMount && pad.HoleSize is { } holeSize
-            ? CreateHole(holeSize)
+            ? CreateHole(holeSize, pad.RotationDegrees)
             : null;
 
         return new AltiumPadProjection(
@@ -72,7 +72,7 @@ public sealed record AltiumPadProjection(
             hole);
     }
 
-    private static AltiumPadHoleProjection CreateHole(SizeUm size)
+    private static AltiumPadHoleProjection CreateHole(SizeUm size, double padRotationDegrees)
     {
         var diameter = Math.Min(size.Width, size.Height);
         var slotLength = Math.Max(size.Width, size.Height);
@@ -82,7 +82,7 @@ public sealed record AltiumPadProjection(
                 AltiumPadHolePrimitiveShape.Slot,
                 diameter,
                 slotLength,
-                size.Height > size.Width ? 90 : 0);
+                NormalizeDegrees((size.Height > size.Width ? 90 : 0) + padRotationDegrees));
     }
 
     private static double NormalizeDegrees(double angle) => ((angle % 360) + 360) % 360;

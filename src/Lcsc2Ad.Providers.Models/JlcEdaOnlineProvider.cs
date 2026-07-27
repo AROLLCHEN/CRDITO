@@ -655,43 +655,7 @@ public static class EasyEdaProParser
     private const double FootprintUnitUm = 25.4;
 
     public static ThreeDModelPlacement? ParseModelPlacement(string? transform)
-    {
-        if (string.IsNullOrWhiteSpace(transform))
-        {
-            return null;
-        }
-
-        var parts = transform.Split(',', StringSplitOptions.TrimEntries);
-        if (parts.Length < 6 ||
-            !TryParseDouble(parts[3], out var rotationZ) ||
-            !TryParseDouble(parts[4], out var rotationX) ||
-            !TryParseDouble(parts[5], out var rotationY))
-        {
-            return null;
-        }
-
-        // EasyEDA Pro stores: model span XYZ, board-plane rotation ZXY,
-        // followed by the model offset XYZ in mil. The first three values
-        // describe the model extents and are not placement coordinates.
-        var offsetX = parts.Length > 6 && TryParseDouble(parts[6], out var parsedOffsetX) ? parsedOffsetX : 0;
-        var offsetY = parts.Length > 7 && TryParseDouble(parts[7], out var parsedOffsetY) ? parsedOffsetY : 0;
-        var offsetZ = parts.Length > 8 && TryParseDouble(parts[8], out var parsedOffsetZ) ? parsedOffsetZ : 0;
-        return new ThreeDModelPlacement(
-            NormalizeDegrees(rotationX),
-            NormalizeDegrees(rotationY),
-            NormalizeDegrees(rotationZ),
-            MilToUm(offsetX),
-            MilToUm(offsetY),
-            MilToUm(offsetZ));
-    }
-
-    private static bool TryParseDouble(string value, out double result) =>
-        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out result);
-
-    private static double NormalizeDegrees(double value) => ((value % 360) + 360) % 360;
-
-    private static long MilToUm(double value) =>
-        checked((long)Math.Round(value * 25.4, MidpointRounding.AwayFromZero));
+        => JlcModelTransform.Parse(transform);
 
     public static SymbolModel ParseSymbol(string dataStr)
     {

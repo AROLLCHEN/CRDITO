@@ -62,6 +62,16 @@ if (args is ["--read", var libraryPath] && File.Exists(libraryPath))
         foreach (var component in library.Components.Cast<PcbComponent>())
         {
             Console.WriteLine($"{component.Name}: pads={component.Pads.Count}, tracks={component.Tracks.Count}");
+            foreach (var pad in component.Pads.Cast<PcbPad>().OrderBy(pad => pad.Designator, StringComparer.Ordinal))
+            {
+                Console.WriteLine(
+                    $"  pad {pad.Designator}: location=({pad.Location.X.ToMm():0.###},{pad.Location.Y.ToMm():0.###})mm, " +
+                    $"size=({pad.SizeTop.X.ToMm():0.###},{pad.SizeTop.Y.ToMm():0.###})mm, " +
+                    $"rotation={pad.Rotation:0.###}, holeType={pad.HoleType}, " +
+                    $"holeSize={pad.HoleSize.ToMm():0.###}mm, " +
+                    $"slotLength={OriginalCircuit.Eda.Primitives.Coord.FromRaw(pad.HoleSlotLength).ToMm():0.###}mm, " +
+                    $"holeRotation={pad.HoleRotation:0.###}");
+            }
         }
     }
     else if (libraryPath.EndsWith(".SchDoc", StringComparison.OrdinalIgnoreCase))

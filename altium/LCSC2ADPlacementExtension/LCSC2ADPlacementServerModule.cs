@@ -24,11 +24,17 @@ namespace CSharpPlugin
         private static readonly TimeSpan FailedDispatchRetryPeriod = TimeSpan.FromMinutes(1);
         private const int WhMouseLl = 14;
         private const int WmLButtonDown = 0x0201;
+        private const uint GaRoot = 2;
         private const uint LlmhfInjected = 0x00000001;
         private const uint LlmhfLowerIlInjected = 0x00000002;
+        private const int CanvasTopInset = 170;
+        private const int CanvasSideInset = 120;
+        private const int CanvasBottomInset = 32;
         private static readonly LowLevelMouseProc MouseHookCallback = OnMouseHook;
         private static IntPtr _mouseHook;
         private static long _lastSchematicClickUtcTicks;
+        private static int _lastSchematicClickCanvasX;
+        private static int _lastSchematicClickCanvasY;
         private static int _hostProcessId;
         private readonly IClient _client;
         private bool _dispatchInProgress;
@@ -83,7 +89,9 @@ namespace CSharpPlugin
                     return;
                 }
 
-                if (!TryConsumeRecentSchematicClick(_armedPlacementNotBeforeUtc))
+                if (!TryConsumeRecentSchematicClick(
+                        _armedPlacementNotBeforeUtc,
+                        out var canvasClickPoint))
                 {
                     return;
                 }
@@ -94,7 +102,7 @@ namespace CSharpPlugin
                     _lastDispatchedJob = pendingJob;
                     _lastDispatchUtc = DateTime.UtcNow;
                     _lastDispatchFailed = false;
-                    DispatchBridge(pendingJob);
+                    DispatchBridge(pendingJob, canvasClickPoint);
                 }
                 finally
                 {
@@ -131,7 +139,7 @@ namespace CSharpPlugin
                 return;
             }
 
-            DispatchBridge(pendingJob);
+            DispatchBridge(pendingJob, canvasClickPoint: null);
             _lastDispatchedJob = pendingJob;
             _lastDispatchUtc = DateTime.UtcNow;
             _lastDispatchFailed = false;
@@ -235,8 +243,11 @@ namespace CSharpPlugin
         {
             if (code >= 0 && message.ToInt64() == WmLButtonDown &&
                 TryGetPhysicalMouseClick(data, out var point) &&
-                IsCurrentApplicationForeground() && IsClickInsideHostClientArea(point))
+                IsCurrentApplicationForeground() &&
+                TryGetSchematicCanvasPoint(point, out var canvasPoint))
             {
+                System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasX, canvasPoint.X);
+                System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasY, canvasPoint.Y);
                 System.Threading.Interlocked.Exchange(ref _lastSchematicClickUtcTicks, DateTime.UtcNow.Ticks);
             }
 
@@ -261,21 +272,49 @@ namespace CSharpPlugin
             return true;
         }
 
-        private static bool IsClickInsideHostClientArea(Point screenPoint)
+        private static bool TryGetSchematicCanvasPoint(Point screenPoint, out Point canvasPoint)
         {
-            var hostWindow = Process.GetCurrentProcess().MainWindowHandle;
-            if (hostWindow == IntPtr.Zero || !ScreenToClient(hostWindow, ref screenPoint) ||
+            canvasPoint = default;
+            var clickedWindow = WindowFromPoint(screenPoint);
+            var hostWindow = clickedWindow == IntPtr.Zero ? IntPtr.Zero : GetAncestor(clickedWindow, GaRoot);
+            if (hostWindow == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            var hostClientPoint = screenPoint;
+            GetWindowThreadProcessId(hostWindow, out var hostProcessId);
+            if (hostProcessId != (uint)_hostProcessId || !ScreenToClient(hostWindow, ref hostClientPoint) ||
                 !GetClientRect(hostWindow, out var clientRect))
             {
                 return false;
             }
 
-            return screenPoint.X >= clientRect.Left && screenPoint.X < clientRect.Right &&
-                   screenPoint.Y >= clientRect.Top && screenPoint.Y < clientRect.Bottom;
+            // The document tab strip, menus, toolbars and docking panels are all
+            // part of AD's client area.  Only the central editor region can arm a
+            // placement, so bringing AD forward or selecting a document tab does
+            // not consume the pending task.
+            var canvasLeft = clientRect.Left + CanvasSideInset;
+            var canvasRight = clientRect.Right - CanvasSideInset;
+            var canvasTop = clientRect.Top + CanvasTopInset;
+            var canvasBottom = clientRect.Bottom - CanvasBottomInset;
+            if (canvasRight <= canvasLeft || canvasBottom <= canvasTop ||
+                hostClientPoint.X < canvasLeft || hostClientPoint.X >= canvasRight ||
+                hostClientPoint.Y < canvasTop || hostClientPoint.Y >= canvasBottom)
+            {
+                return false;
+            }
+
+            // The lowest child window under a schematic click is the editor's
+            // client surface. Its coordinate system is the one accepted by
+            // ISCH_GraphicalViewZoomableInterface.ClientToSCHLocation.
+            canvasPoint = screenPoint;
+            return ScreenToClient(clickedWindow, ref canvasPoint);
         }
 
-        private static bool TryConsumeRecentSchematicClick(DateTime notBeforeUtc)
+        private static bool TryConsumeRecentSchematicClick(DateTime notBeforeUtc, out Point canvasPoint)
         {
+            canvasPoint = default;
             var ticks = System.Threading.Interlocked.Exchange(ref _lastSchematicClickUtcTicks, 0);
             if (ticks <= 0)
             {
@@ -283,7 +322,17 @@ namespace CSharpPlugin
             }
 
             var clickedAtUtc = new DateTime(ticks, DateTimeKind.Utc);
-            return clickedAtUtc >= notBeforeUtc && DateTime.UtcNow - clickedAtUtc <= SchematicClickLifetime;
+            if (clickedAtUtc < notBeforeUtc || DateTime.UtcNow - clickedAtUtc > SchematicClickLifetime)
+            {
+                return false;
+            }
+
+            canvasPoint = new Point
+            {
+                X = System.Threading.Interlocked.CompareExchange(ref _lastSchematicClickCanvasX, 0, 0),
+                Y = System.Threading.Interlocked.CompareExchange(ref _lastSchematicClickCanvasY, 0, 0)
+            };
+            return true;
         }
 
         private bool HasActiveSchematicDocument(IServerDocumentView preferredView = null)
@@ -324,7 +373,7 @@ namespace CSharpPlugin
                    string.Equals(Path.GetExtension(fileName), ".SchDoc", StringComparison.OrdinalIgnoreCase);
         }
 
-        private void DispatchBridge(string jobPath)
+        private void DispatchBridge(string jobPath, Point? canvasClickPoint)
         {
             EnsurePerUserBridgeHost();
             var bridgeProject = Path.Combine(
@@ -354,6 +403,12 @@ namespace CSharpPlugin
             var designItemId = ReadBridgeDesignItemId(jobPath);
             ActivateHostWindow();
             FocusActiveSchematicView();
+            if (canvasClickPoint.HasValue &&
+                TryGetSchematicLocation(canvasClickPoint.Value, out var cursorX, out var cursorY))
+            {
+                WritePlacementCursor(jobPath, cursorX, cursorY);
+                WriteDiagnostic($"placement cursor anchored at schematic {cursorX},{cursorY}");
+            }
             WriteDiagnostic($"dispatching placement job {Path.GetFileName(jobPath)}");
             const int parameterCapacity = 4096;
             var command = new StringBuilder("RunScript", parameterCapacity);
@@ -430,6 +485,53 @@ namespace CSharpPlugin
             WriteDiagnostic($"focused schematic view {Path.GetFileName(document.GetFileName())}");
         }
 
+        private bool TryGetSchematicLocation(Point canvasPoint, out int x, out int y)
+        {
+            x = 0;
+            y = 0;
+            var view = _client.GetCurrentView() as SCH.ISCH_GraphicalViewZoomableInterface;
+            if (view == null)
+            {
+                WriteDiagnostic("could not convert placement cursor: current view is not schematic graphical view");
+                return false;
+            }
+
+            view.ClientToSCHLocation(canvasPoint.X, canvasPoint.Y, out x, out y);
+            return true;
+        }
+
+        private static void WritePlacementCursor(string jobPath, int x, int y)
+        {
+            var cursorDirectory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "LCSC2AD",
+                "placement-cursor");
+            Directory.CreateDirectory(cursorDirectory);
+            var targetPath = Path.Combine(
+                cursorDirectory,
+                Path.GetFileName(jobPath) + ".tsv");
+            var temporaryPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temporaryPath, $"{x}\t{y}", Encoding.Unicode);
+                if (File.Exists(targetPath))
+                {
+                    File.Replace(temporaryPath, targetPath, null);
+                }
+                else
+                {
+                    File.Move(temporaryPath, targetPath);
+                }
+            }
+            finally
+            {
+                if (File.Exists(temporaryPath))
+                {
+                    File.Delete(temporaryPath);
+                }
+            }
+        }
+
         private static void ActivateHostWindow()
         {
             var handle = Process.GetCurrentProcess().MainWindowHandle;
@@ -461,6 +563,12 @@ namespace CSharpPlugin
 
         [DllImport("user32.dll")]
         private static extern bool GetClientRect(IntPtr hWnd, out Rect rect);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(Point point);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc callback, IntPtr module, uint threadId);

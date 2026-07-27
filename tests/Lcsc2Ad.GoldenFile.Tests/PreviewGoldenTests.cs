@@ -1,5 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Globalization;
+using System.Xml.Linq;
 using Lcsc2Ad.Preview;
 using Lcsc2Ad.Providers.Models;
 
@@ -48,6 +50,27 @@ public sealed class PreviewGoldenTests
             Assert.True(File.Exists(Path.Combine(directory, "preview-symbol.svg")), directory);
             Assert.True(File.Exists(Path.Combine(directory, "preview-footprint.svg")), directory);
         });
+    }
+
+    [Fact]
+    public void C42395344_SlotPreviewUsesAltiumVerticalBaseAxis()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","e12",0,"",12,"1",-249.015,0,90,["SLOT",94.488,31.496],["OVAL",55.118,118.11],[],0,0,90,1,0,1.969,1.969,0,0,0]
+            """;
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+        var component = MockComponentFactory.CreateSlottedHoleConnector() with { Footprint = footprint };
+
+        var document = XDocument.Parse(SvgPreviewRenderer.RenderFootprint(component));
+        var slot = Assert.Single(document.Descendants(), element =>
+            element.Name.LocalName == "rect" &&
+            string.Equals((string?)element.Attribute("fill"), "#000000", StringComparison.Ordinal));
+        var width = double.Parse((string)slot.Attribute("width")!, CultureInfo.InvariantCulture);
+        var height = double.Parse((string)slot.Attribute("height")!, CultureInfo.InvariantCulture);
+
+        Assert.True(width < height);
+        Assert.StartsWith("rotate(-90 ", (string?)slot.Attribute("transform"), StringComparison.Ordinal);
     }
 
     private static string Normalize(string value) => value.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();

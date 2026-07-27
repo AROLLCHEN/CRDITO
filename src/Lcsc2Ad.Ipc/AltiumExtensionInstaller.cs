@@ -60,7 +60,11 @@ public static class AltiumExtensionInstaller
             Directory.CreateDirectory(extensionDirectory);
             foreach (var sourceFile in Directory.EnumerateFiles(source, "*", SearchOption.TopDirectoryOnly))
             {
-                File.Copy(sourceFile, Path.Combine(extensionDirectory, Path.GetFileName(sourceFile)), overwrite: true);
+                var destinationFile = Path.Combine(extensionDirectory, Path.GetFileName(sourceFile));
+                if (!FilesMatch(sourceFile, destinationFile))
+                {
+                    File.Copy(sourceFile, destinationFile, overwrite: true);
+                }
             }
 
             UpdateRegistry(registryPath, extensionDirectory);
@@ -250,6 +254,25 @@ public static class AltiumExtensionInstaller
         }
 
         element.SetAttributeValue("BuildNumber", buildNumber);
+    }
+
+    private static bool FilesMatch(string sourceFile, string destinationFile)
+    {
+        if (!File.Exists(destinationFile))
+        {
+            return false;
+        }
+
+        var sourceInfo = new FileInfo(sourceFile);
+        var destinationInfo = new FileInfo(destinationFile);
+        if (sourceInfo.Length != destinationInfo.Length)
+        {
+            return false;
+        }
+
+        return SHA256.HashData(File.ReadAllBytes(sourceFile))
+            .AsSpan()
+            .SequenceEqual(SHA256.HashData(File.ReadAllBytes(destinationFile)));
     }
 
     private static void SaveAtomically(XDocument document, string registryPath)

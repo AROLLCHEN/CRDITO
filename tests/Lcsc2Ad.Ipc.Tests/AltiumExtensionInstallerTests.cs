@@ -41,6 +41,23 @@ public sealed class AltiumExtensionInstallerTests : IDisposable
     }
 
     [Fact]
+    public void Install_DoesNotRewriteMatchingPayloadFiles()
+    {
+        var source = CreateSource();
+        AltiumExtensionInstaller.Install(source, _root);
+
+        var registry = CreateRegistry();
+        var first = AltiumExtensionInstaller.Install(source, _root);
+        var payload = Path.Combine(first.ExtensionDirectories.Single(), "LCSC2ADPlacement.dll");
+        File.SetAttributes(payload, File.GetAttributes(payload) | FileAttributes.ReadOnly);
+
+        var second = AltiumExtensionInstaller.Install(source, _root);
+
+        Assert.Equal(first.ExtensionDirectories, second.ExtensionDirectories);
+        Assert.True(File.Exists(payload));
+    }
+
+    [Fact]
     public void Uninstall_RemovesOnlyLcsc2AdRegistrationAndPayload()
     {
         var source = CreateSource();
@@ -119,6 +136,11 @@ public sealed class AltiumExtensionInstallerTests : IDisposable
     {
         if (Directory.Exists(_root))
         {
+            foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
+            {
+                File.SetAttributes(file, FileAttributes.Normal);
+            }
+
             Directory.Delete(_root, recursive: true);
         }
     }

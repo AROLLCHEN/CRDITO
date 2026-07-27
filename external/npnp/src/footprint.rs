@@ -689,7 +689,7 @@ fn push_pad(
     let hole_type = map_pad_hole_type(&pad_raw.hole_shape);
     let hole_slot_length_raw = raw_from_mm(easy_units_to_mm(pad_raw.hole_slot));
     let hole_rotation = if hole_type == PAD_HOLE_SLOT {
-        slot_hole_rotation(rotation, width, height)
+        slot_hole_rotation(rotation)
     } else {
         rotation
     };
@@ -1135,9 +1135,11 @@ fn push_alignment_circle_tracks(component: &mut PcbComponent, layer: u8, circle:
     }
 }
 
-fn slot_hole_rotation(pad_rotation: f64, pad_width: f64, pad_height: f64) -> f64 {
-    let long_axis_offset = if pad_height > pad_width { 90.0 } else { 0.0 };
-    normalize_angle(pad_rotation + long_axis_offset)
+fn slot_hole_rotation(pad_rotation: f64) -> f64 {
+    // EasyEDA's SLOT tuple stores length followed by width, so its long axis is
+    // already defined in pad-local coordinates. Only the pad placement angle
+    // determines the physical drill direction; the copper shape dimensions do not.
+    normalize_angle(pad_rotation)
 }
 
 fn row_f64(row: &[Value], index: usize, default: f64) -> f64 {
@@ -1978,6 +1980,22 @@ mod tests {
         assert_eq!(pad.hole_type, PAD_HOLE_SLOT);
         assert_eq!(pad.hole_size_raw, 236_220);
         assert_eq!(pad.hole_slot_length_raw, 590_550);
+        assert_eq!(pad.hole_rotation, 90.0);
+    }
+
+    #[test]
+    fn keeps_explicitly_rotated_slot_aligned_with_c42395344_source() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e12",0,"",12,"1",-249.015,0,90,["SLOT",94.488,31.496],["OVAL",55.118,118.11],[],0,0,90,1,0,1.969,1.969,0,0,0]"#}});
+        let library = build_pcblib_from_payload(&payload, "SFG026N150I3", None).unwrap();
+        let pad = &library.components[0].pads[0];
+
+        assert_eq!(pad.hole_type, PAD_HOLE_SLOT);
+        assert_eq!(pad.rotation, 90.0);
+        assert_eq!(pad.size_top.x, 551_180);
+        assert_eq!(pad.size_top.y, 1_181_100);
+        assert_eq!(pad.hole_size_raw, 314_960);
+        assert_eq!(pad.hole_slot_length_raw, 944_880);
         assert_eq!(pad.hole_rotation, 90.0);
     }
 

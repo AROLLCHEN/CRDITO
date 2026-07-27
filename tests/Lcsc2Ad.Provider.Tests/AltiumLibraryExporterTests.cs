@@ -4,6 +4,7 @@ using Lcsc2Ad.Providers.Models;
 using OriginalCircuit.Altium.Models.Sch;
 using OriginalCircuit.Altium.Serialization.Readers;
 using AltiumPinOrientation = OriginalCircuit.Eda.Enums.PinOrientation;
+using AltiumPcbPad = OriginalCircuit.Altium.Models.Pcb.PcbPad;
 using CorePinElectricalType = Lcsc2Ad.Core.Models.PinElectricalType;
 
 namespace Lcsc2Ad.Provider.Tests;
@@ -146,6 +147,124 @@ public sealed class AltiumLibraryExporterTests
 
         var error = Assert.Throws<InvalidDataException>(() => AltiumLibraryExporter.Export(component, Path.GetTempPath()));
         Assert.Contains("重复", error.Message);
+    }
+
+    [Fact]
+    public void Export_AcceptsAltiumCanonicalizedSlotRotation()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"lcsc2ad-slot-{Guid.NewGuid():N}");
+        try
+        {
+            var source = CreateComponent();
+            var component = source with
+            {
+                Footprint = source.Footprint! with
+                {
+                    Pads = source.Footprint.Pads.Select(pad => pad.Number == "2"
+                        ? pad with { HoleSize = new SizeUm(1200, 600) }
+                        : pad).ToArray()
+                }
+            };
+
+            var result = AltiumLibraryExporter.Export(component, directory);
+
+            Assert.True(File.Exists(result.PcbLibraryPath));
+            using var report = JsonDocument.Parse(File.ReadAllText(result.ValidationReportPath));
+            var slot = report.RootElement.GetProperty("footprint").GetProperty("pads")
+                .EnumerateArray().Single(pad => pad.GetProperty("designator").GetString() == "2")
+                .GetProperty("hole");
+            Assert.Equal("Slot", slot.GetProperty("shape").GetString());
+            Assert.Equal(0, slot.GetProperty("rotationDegrees").GetDouble());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Export_RotatesSlotWithTheSourcePad()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"lcsc2ad-slot-orientation-{Guid.NewGuid():N}");
+        try
+        {
+            var source = CreateComponent();
+            var component = source with
+            {
+                Footprint = source.Footprint! with
+                {
+                    Pads = source.Footprint.Pads.Select(pad => pad.Number == "2"
+                        ? pad with
+                        {
+                            RotationDegrees = 90,
+                            HoleSize = new SizeUm(1200, 600)
+                        }
+                        : pad).ToArray()
+                }
+            };
+
+            var result = AltiumLibraryExporter.Export(component, directory);
+
+            using var report = JsonDocument.Parse(File.ReadAllText(result.ValidationReportPath));
+            var slot = report.RootElement.GetProperty("footprint").GetProperty("pads")
+                .EnumerateArray().Single(pad => pad.GetProperty("designator").GetString() == "2")
+                .GetProperty("hole");
+            Assert.Equal(90, slot.GetProperty("rotationDegrees").GetDouble());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Export_WritesRotatedOvalSlotInBoardCoordinates()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"lcsc2ad-slot-oval-{Guid.NewGuid():N}");
+        try
+        {
+            var source = CreateComponent();
+            var component = source with
+            {
+                Footprint = source.Footprint! with
+                {
+                    Pads = source.Footprint.Pads.Select(pad => pad.Number == "2"
+                        ? pad with
+                        {
+                            Size = new SizeUm(1500, 2200),
+                            Shape = PadShape.Oval,
+                            RotationDegrees = 90,
+                            HoleSize = new SizeUm(1400, 900)
+                        }
+                        : pad).ToArray()
+                }
+            };
+
+            var result = AltiumLibraryExporter.Export(component, directory);
+
+            Assert.True(File.Exists(result.PcbLibraryPath));
+            using var pcbInput = File.OpenRead(result.PcbLibraryPath);
+            var writtenPad = Assert.IsType<AltiumPcbPad>(new PcbLibReader().Read(pcbInput).Components.Single().Pads.Single(pad => pad.Designator == "2"));
+            Assert.Equal(90, writtenPad.HoleRotation);
+            using var report = JsonDocument.Parse(File.ReadAllText(result.ValidationReportPath));
+            var slot = report.RootElement.GetProperty("footprint").GetProperty("pads")
+                .EnumerateArray().Single(pad => pad.GetProperty("designator").GetString() == "2")
+                .GetProperty("hole");
+            Assert.Equal(90, slot.GetProperty("rotationDegrees").GetDouble());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
     }
 
     private static ComponentRecord CreateComponent() => new()
