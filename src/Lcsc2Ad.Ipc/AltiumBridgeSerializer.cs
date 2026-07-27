@@ -27,7 +27,7 @@ public static class AltiumBridgeSerializer
         string libraryRoot,
         ImportConflictPolicy conflictPolicy,
         CancellationToken cancellationToken = default) =>
-        await WriteAsync(path, component, libraryRoot, conflictPolicy, placeSchematicAfterImport: false, usePrebuiltLibraries: false, prebuiltLibrariesDirectlyValidated: false, cancellationToken).ConfigureAwait(false);
+        await WriteAsync(path, component, libraryRoot, conflictPolicy, placeSchematicAfterImport: false, usePrebuiltLibraries: false, prebuiltLibrariesDirectlyValidated: false, reusePublishedLibraries: false, cancellationToken).ConfigureAwait(false);
 
     public static Task WriteAsync(
         string path,
@@ -36,7 +36,7 @@ public static class AltiumBridgeSerializer
         ImportConflictPolicy conflictPolicy,
         bool placeSchematicAfterImport,
         CancellationToken cancellationToken = default) =>
-        WriteAsync(path, component, libraryRoot, conflictPolicy, placeSchematicAfterImport, false, false, cancellationToken);
+        WriteAsync(path, component, libraryRoot, conflictPolicy, placeSchematicAfterImport, false, false, false, cancellationToken);
 
     public static async Task WriteAsync(
         string path,
@@ -46,6 +46,7 @@ public static class AltiumBridgeSerializer
         bool placeSchematicAfterImport,
         bool usePrebuiltLibraries,
         bool prebuiltLibrariesDirectlyValidated = false,
+        bool reusePublishedLibraries = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -60,6 +61,11 @@ public static class AltiumBridgeSerializer
         {
             throw new InvalidOperationException("Only prebuilt libraries can be marked as directly validated.");
         }
+        if (reusePublishedLibraries &&
+            (usePrebuiltLibraries || !placeSchematicAfterImport || conflictPolicy != ImportConflictPolicy.CreateNewVersion))
+        {
+            throw new InvalidOperationException("Published libraries can only be reused for CreateNewVersion placement jobs without prebuilt files.");
+        }
 
         var designItemId = GetDesignItemId(component);
         var footprintName = GetFootprintName(component);
@@ -73,7 +79,11 @@ public static class AltiumBridgeSerializer
                 component.Manufacturer, component.Name, component.Description ?? string.Empty, libraryContentHash),
             Join("SYMBOL", symbol.UnitCount)
         };
-        if (usePrebuiltLibraries)
+        if (reusePublishedLibraries)
+        {
+            lines.Add(Join("LIBRARY_SOURCE", "PUBLISHED"));
+        }
+        else if (usePrebuiltLibraries)
         {
             lines.Add(Join(
                 "LIBRARY_SOURCE",
@@ -167,7 +177,7 @@ public static class AltiumBridgeSerializer
         return parameters;
     }
 
-    private static string ComputeLibraryContentHash(string sourceContentHash)
+    public static string ComputeLibraryContentHash(string sourceContentHash)
     {
         var payload = $"LCSC2AD-ALTIUM-LIBRARY\0{LibraryGeneratorVersion}\0{sourceContentHash}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();

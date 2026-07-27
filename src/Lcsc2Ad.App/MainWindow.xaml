@@ -3,15 +3,68 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Lcsc2Ad.App"
         Title="LCSC2AD" Height="760" Width="1180" MinHeight="700" MinWidth="1080"
-        Background="{StaticResource WindowBrush}" FontFamily="Segoe UI" FontSize="12">
+        Background="{StaticResource WindowBrush}" FontFamily="Microsoft YaHei UI" FontSize="12">
+    <Window.Resources>
+        <Style x:Key="DebugElement" TargetType="{x:Type FrameworkElement}">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding ShowDebugInformation}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="TopMenuItem" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="#303030" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="12,4" />
+        </Style>
+    </Window.Resources>
     <Grid>
         <Grid.RowDefinitions>
+            <RowDefinition Height="28" />
             <RowDefinition Height="50" />
             <RowDefinition Height="*" />
             <RowDefinition Height="58" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+        <Menu Grid.Row="0" Background="#F3F3F3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+            <MenuItem Header="设置" Style="{StaticResource TopMenuItem}" SubmenuOpened="SettingsMenu_OnSubmenuOpened">
+                <MenuItem x:Name="TopDebugInformationMenuItem" Header="显示调试信息" IsCheckable="True"
+                          Click="TopDebugInformationMenuItem_OnClick" />
+            </MenuItem>
+            <MenuItem Header="视图" Style="{StaticResource TopMenuItem}" SubmenuOpened="ViewMenu_OnSubmenuOpened">
+                <MenuItem x:Name="TopQuadViewMenuItem" Header="四视图" Uid="Quad" IsCheckable="True" Click="TopQuadViewMenuItem_OnClick"
+                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                <Separator />
+                <MenuItem x:Name="TopSymbolViewMenuItem" Header="原理图" Uid="Symbol" Tag="0" Click="PreviewTabMenuItem_OnClick"
+                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                <MenuItem x:Name="TopFootprintViewMenuItem" Header="PCB 封装" Uid="Footprint" Tag="1" Click="PreviewTabMenuItem_OnClick"
+                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                <MenuItem x:Name="TopThreeDViewMenuItem" Header="3D 模型" Uid="ThreeD" Tag="2" Click="PreviewTabMenuItem_OnClick"
+                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                <MenuItem x:Name="TopParametersViewMenuItem" Header="参数" Uid="Parameters" Tag="3" Click="PreviewTabMenuItem_OnClick"
+                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                <Separator />
+                <MenuItem x:Name="TopFootprintDimensionsMenuItem" Header="显示封装尺寸" Uid="Dimensions" IsCheckable="True"
+                          Click="TopFootprintDimensionsMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+            </MenuItem>
+            <MenuItem Header="工具" Style="{StaticResource TopMenuItem}" SubmenuOpened="ToolsMenu_OnSubmenuOpened">
+                <MenuItem x:Name="TopFootprintMeasureMenuItem" Header="测量长度" Uid="Measurement" IsCheckable="True"
+                          Click="TopFootprintMeasureMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+            </MenuItem>
+            <MenuItem Header="操作" Style="{StaticResource TopMenuItem}">
+                <MenuItem x:Name="TopImportEasyEdaMenuItem" Header="导入 EasyEDA" Uid="ImportEasyEda" Click="ImportLocalEasyEda_OnClick"
+                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                <MenuItem x:Name="TopExportAdLibraryMenuItem" Header="导出 AD 库" Uid="ExportAdLibrary" Click="DownloadResources_OnClick"
+                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                <Separator />
+                <MenuItem x:Name="TopPlaceInAltiumMenuItem" Header="放置到 AD" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
+                          ToolTip="生成并严格校验 SchLib、PcbLib 后，由 AD 常驻扩展将符号放入当前原理图。"
+                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+            </MenuItem>
+        </Menu>
+
+        <Border Grid.Row="1" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
             <Grid Margin="10,8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="110" />
@@ -35,9 +88,9 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="380" MinWidth="290" />
+                <ColumnDefinition x:Name="ResultsPaneColumn" Width="380" MinWidth="290" />
                 <ColumnDefinition Width="5" />
                 <ColumnDefinition Width="*" MinWidth="560" />
             </Grid.ColumnDefinitions>
@@ -130,7 +183,7 @@
                                         ToolTip="使用默认浏览器打开数据手册" />
                                 <TextBlock Text="{Binding SelectedComponent.PackageName, StringFormat=封装 {0}}" Margin="0,0,16,0" />
                                 <TextBlock Text="{Binding ValidationSummary}" Foreground="#8A4B00"
-                                           ToolTip="{Binding ValidationDetails}" />
+                                           ToolTip="{Binding ValidationDetails}" Style="{StaticResource DebugElement}" />
                             </StackPanel>
                         </StackPanel>
                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top">
@@ -142,7 +195,8 @@
                 </Border>
 
                 <Grid Grid.Row="1">
-                <TabControl x:Name="PreviewTabs" Background="White" BorderThickness="0" Foreground="{StaticResource TextBrush}">
+                <TabControl x:Name="PreviewTabs" Background="White" BorderThickness="0" Foreground="{StaticResource TextBrush}"
+                            SelectionChanged="PreviewTabs_OnSelectionChanged">
                     <TabItem Header="原理图">
                         <Border Background="#FFFDF7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
                             <Grid>
@@ -165,10 +219,14 @@
                     <TabItem Header="PCB 封装">
                         <Border Background="#171717" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
                             <Grid>
-                            <local:GpuPreviewSurface x:Name="FootprintCanvas" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
-                                    Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
-                                    MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
-                                    LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                                <local:GpuPreviewSurface x:Name="FootprintCanvas" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                        Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
+                                        MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
+                                        LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                                <ToggleButton x:Name="FootprintDimensionsToggle" Content="尺寸" Panel.ZIndex="1"
+                                              HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8" Padding="8,3" MinHeight="26"
+                                              Checked="FootprintDimensionsToggle_OnChanged" Unchecked="FootprintDimensionsToggle_OnChanged"
+                                              ToolTip="显示封装总宽和总高" />
                             </Grid>
                         </Border>
                     </TabItem>
@@ -202,7 +260,6 @@
                             <Border Grid.Row="2" Background="#E6FFFFFF" BorderBrush="#C8C8C8" BorderThickness="0,1,0,0" Padding="8,5" IsHitTestVisible="False">
                                 <DockPanel>
                                     <TextBlock x:Name="ThreeDStatusText" Text="选择在线器件后加载 STEP 预览" Foreground="#444444" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="拖动旋转并带惯性，滚轮平滑缩放" Foreground="#777777" DockPanel.Dock="Right" HorizontalAlignment="Right" />
                                 </DockPanel>
                             </Border>
                         </Grid>
@@ -277,7 +334,13 @@
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="30" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                             <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
-                                <TextBlock Text="PCB 封装" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <Grid>
+                                    <TextBlock Text="PCB 封装" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ToggleButton x:Name="QuadFootprintDimensionsToggle" Content="尺寸" HorizontalAlignment="Right"
+                                                  VerticalAlignment="Center" Padding="7,1" MinHeight="22"
+                                                  Checked="FootprintDimensionsToggle_OnChanged" Unchecked="FootprintDimensionsToggle_OnChanged"
+                                                  ToolTip="显示封装总宽和总高" />
+                                </Grid>
                             </Border>
                             <local:GpuPreviewSurface x:Name="QuadFootprintCanvas" Grid.Row="1" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
                                                     Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
@@ -305,27 +368,123 @@
             </Grid>
         </Grid>
 
-        <Border Grid.Row="2" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+        <Border Grid.Row="3" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
             <Grid Margin="10,8">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center">
-                    <TextBlock Text="{Binding StatusMessage}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding DifferenceSummary}" Foreground="#8A4B00" FontSize="11" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding DisplayStatusMessage}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding DifferenceSummary}" Foreground="#8A4B00" FontSize="11" TextTrimming="CharacterEllipsis"
+                               Style="{StaticResource DebugElement}" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <Button Content="导入 EasyEDA" Click="ImportLocalEasyEda_OnClick" Margin="0,0,6,0" />
-                    <Button Content="导出 AD 库" Click="DownloadResources_OnClick" IsEnabled="{Binding CanDownloadSelected}" Margin="0,0,6,0"
+                    <Button Content="导入 EasyEDA" Uid="ImportEasyEda" Click="ImportLocalEasyEda_OnClick" Margin="0,0,6,0"
+                            PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                    <Button Content="导出 AD 库" Uid="ExportAdLibrary" Click="DownloadResources_OnClick" IsEnabled="{Binding CanDownloadSelected}" Margin="0,0,6,0"
+                            PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"
                             ToolTip="导出可直接导入 Altium Designer 的 SchLib、PcbLib，同时保留 EasyEDA 源数据、STEP 和预览图。" />
-                    <ComboBox ItemsSource="{Binding ConflictPolicies}" SelectedItem="{Binding SelectedConflictPolicy}" Width="155" Margin="0,0,6,0">
+                    <ComboBox ItemsSource="{Binding ConflictPolicies}" SelectedItem="{Binding SelectedConflictPolicy}" Width="155" Margin="0,0,6,0"
+                              Style="{StaticResource DebugElement}">
                         <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding DisplayName}" /></DataTemplate></ComboBox.ItemTemplate>
                     </ComboBox>
                     <CheckBox Content="批准破坏性覆盖" IsChecked="{Binding BreakingChangeApproved}" Margin="0,0,8,0"
+                              Style="{StaticResource DebugElement}"
                               ToolTip="仅当覆盖策略无法取得旧模型，或差异包含引脚映射变化时使用" />
-                    <Button Content="放置到 AD" Command="{Binding PlaceInAltiumCommand}" Style="{StaticResource PrimaryButton}" Margin="0,0,6,0"
+                    <Button Content="放置到 AD" Uid="Place" Command="{Binding PlaceInAltiumCommand}" Style="{StaticResource PrimaryButton}" Margin="0,0,6,0"
+                            PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"
                             ToolTip="生成并严格校验 SchLib、PcbLib 后，由 AD 常驻扩展将符号放入当前原理图。" />
-                    <Button Content="生成 AD 导入任务" Command="{Binding CreateJobCommand}" />
+                    <Button Content="生成 AD 导入任务" Command="{Binding CreateJobCommand}" Style="{StaticResource DebugElement}" />
                 </StackPanel>
             </Grid>
         </Border>
+
+        <Grid x:Name="ShortcutSettingsPanel" Grid.RowSpan="4" Panel.ZIndex="20" Visibility="Collapsed" Background="#66000000">
+            <Border Width="440" Padding="22" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                    BorderThickness="1" CornerRadius="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="快捷键" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,18" />
+                    <Grid Grid.Row="1" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="测量长度" VerticalAlignment="Center" />
+                        <TextBox x:Name="MeasurementShortcutTextBox" Grid.Column="1" PreviewKeyDown="ShortcutEditor_OnPreviewKeyDown"
+                                 TextChanged="ShortcutEditor_OnTextChanged" ToolTip="按下新的组合键" />
+                        <Button Grid.Column="2" Content="清除" Tag="Measurement" Click="ShortcutClearButton_OnClick" Margin="8,0,0,0" />
+                    </Grid>
+                    <Grid Grid.Row="2" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="切换四视图" VerticalAlignment="Center" />
+                        <TextBox x:Name="QuadViewShortcutTextBox" Grid.Column="1" PreviewKeyDown="ShortcutEditor_OnPreviewKeyDown"
+                                 TextChanged="ShortcutEditor_OnTextChanged" ToolTip="按下新的组合键" />
+                        <Button Grid.Column="2" Content="清除" Tag="Quad" Click="ShortcutClearButton_OnClick" Margin="8,0,0,0" />
+                    </Grid>
+                    <Grid Grid.Row="3" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="原理图视图" VerticalAlignment="Center" />
+                        <TextBox x:Name="SymbolViewShortcutTextBox" Grid.Column="1" PreviewKeyDown="ShortcutEditor_OnPreviewKeyDown" TextChanged="ShortcutEditor_OnTextChanged" ToolTip="按下新的组合键" />
+                        <Button Grid.Column="2" Content="清除" Tag="Symbol" Click="ShortcutClearButton_OnClick" Margin="8,0,0,0" />
+                    </Grid>
+                    <Grid Grid.Row="4" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="PCB 封装视图" VerticalAlignment="Center" />
+                        <TextBox x:Name="FootprintViewShortcutTextBox" Grid.Column="1" PreviewKeyDown="ShortcutEditor_OnPreviewKeyDown" TextChanged="ShortcutEditor_OnTextChanged" ToolTip="按下新的组合键" />
+                        <Button Grid.Column="2" Content="清除" Tag="Footprint" Click="ShortcutClearButton_OnClick" Margin="8,0,0,0" />
+                    </Grid>
+                    <Grid Grid.Row="5" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="3D 视图" VerticalAlignment="Center" />
+                        <TextBox x:Name="ThreeDViewShortcutTextBox" Grid.Column="1" PreviewKeyDown="ShortcutEditor_OnPreviewKeyDown" TextChanged="ShortcutEditor_OnTextChanged" ToolTip="按下新的组合键" />
+                        <Button Grid.Column="2" Content="清除" Tag="ThreeD" Click="ShortcutClearButton_OnClick" Margin="8,0,0,0" />
+                    </Grid>
+                    <Grid Grid.Row="6" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="参数页" VerticalAlignment="Center" />
+                        <TextBox x:Name="ParametersViewShortcutTextBox" Grid.Column="1" PreviewKeyDown="ShortcutEditor_OnPreviewKeyDown" TextChanged="ShortcutEditor_OnTextChanged" ToolTip="按下新的组合键" />
+                        <Button Grid.Column="2" Content="清除" Tag="Parameters" Click="ShortcutClearButton_OnClick" Margin="8,0,0,0" />
+                    </Grid>
+                    <Grid Grid.Row="7" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="封装尺寸" VerticalAlignment="Center" />
+                        <TextBox x:Name="FootprintDimensionsShortcutTextBox" Grid.Column="1" PreviewKeyDown="ShortcutEditor_OnPreviewKeyDown" TextChanged="ShortcutEditor_OnTextChanged" ToolTip="按下新的组合键" />
+                        <Button Grid.Column="2" Content="清除" Tag="Dimensions" Click="ShortcutClearButton_OnClick" Margin="8,0,0,0" />
+                    </Grid>
+                    <Grid Grid.Row="8" Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock Text="放置到 AD" VerticalAlignment="Center" />
+                        <TextBox x:Name="PlaceInAltiumShortcutTextBox" Grid.Column="1" PreviewKeyDown="ShortcutEditor_OnPreviewKeyDown" TextChanged="ShortcutEditor_OnTextChanged" ToolTip="按下新的组合键" />
+                        <Button Grid.Column="2" Content="清除" Tag="Place" Click="ShortcutClearButton_OnClick" Margin="8,0,0,0" />
+                    </Grid>
+                    <TextBlock x:Name="ShortcutConflictText" Grid.Row="9" Foreground="#B00020" MinHeight="18" TextWrapping="Wrap" />
+                    <StackPanel Grid.Row="10" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                        <Button Content="取消" Click="ShortcutCancelButton_OnClick" Margin="0,0,8,0" />
+                        <Button x:Name="ShortcutSaveButton" Content="保存" Style="{StaticResource PrimaryButton}" Click="ShortcutSaveButton_OnClick" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <Grid x:Name="ShortcutCapturePanel" Grid.RowSpan="4" Panel.ZIndex="21" Visibility="Collapsed" Background="#66000000" Focusable="True">
+            <Border Width="380" Padding="22" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                    BorderThickness="1" CornerRadius="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <StackPanel>
+                    <TextBlock Text="配置快捷键" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
+                    <TextBlock x:Name="ShortcutCaptureActionText" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,12" />
+                    <TextBlock Text="按下新的组合键即可保存。Esc 取消，Delete 或 Backspace 清除。"
+                               Foreground="#666666" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ShortcutCaptureConflictText" Foreground="#B00020" MinHeight="18" TextWrapping="Wrap" Margin="0,12,0,0" />
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

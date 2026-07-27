@@ -22,6 +22,7 @@ public sealed record ComponentRecord
     public IReadOnlyList<PriceTier> PriceTiers { get; init; } = [];
     public SymbolModel? Symbol { get; init; }
     public FootprintModel? Footprint { get; init; }
+    public AltiumPreviewScene? PreviewScene { get; init; }
     public ThreeDModel? ThreeDModel { get; init; }
     public required string ModelVersion { get; init; }
     public required string ContentHash { get; init; }

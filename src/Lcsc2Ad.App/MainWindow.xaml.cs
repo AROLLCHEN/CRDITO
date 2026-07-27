@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
@@ -6,11 +7,13 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using LeyLine.IO;
 using Lcsc2Ad.App.ViewModels;
 using Lcsc2Ad.Core.Models;
@@ -48,8 +51,11 @@ public partial class MainWindow : Window
     private int _selectedSymbolUnit = 1;
     private readonly PreviewViewState _symbolPreview = new();
     private readonly PreviewViewState _footprintPreview = new();
+    private readonly DispatcherTimer _preferencesSaveTimer;
     private SymbolModel? _cachedSymbol;
     private FootprintModel? _cachedFootprint;
+    private AltiumSchematicPreviewScene? _cachedAltiumSymbol;
+    private AltiumFootprintPreviewScene? _cachedAltiumFootprint;
     private GpuPreviewSurface? _cachedSymbolCanvas;
     private GpuPreviewSurface? _cachedFootprintCanvas;
     private int _cachedSymbolUnit;
@@ -58,12 +64,51 @@ public partial class MainWindow : Window
     private Size _cachedFootprintSize;
     private bool _cachedFootprintLabelsVisible;
     private double _cachedFootprintLabelZoom;
+    private bool _cachedFootprintDimensionsVisible;
+    private bool _showFootprintDimensions;
+    private bool _syncingFootprintDimensionToggles;
+    private bool _footprintMeasurementToolEnabled;
+    private string _measurementToolShortcut = "M";
+    private string _quadViewShortcut = "F4";
+    private string _symbolViewShortcut = "1";
+    private string _footprintViewShortcut = "2";
+    private string _threeDViewShortcut = "3";
+    private string _parametersViewShortcut = "4";
+    private string _footprintDimensionsShortcut = "D";
+    private string _placeInAltiumShortcut = "P";
+    private string _importEasyEdaShortcut = "无";
+    private string _exportAdLibraryShortcut = "无";
+    private string? _shortcutCaptureAction;
+    private FootprintMeasurement? _footprintMeasurement;
+    private GpuPreviewSurface? _measurementCanvas;
+    private GpuPreviewSurface? _measurementDragCanvas;
+    private IReadOnlyList<FootprintSnapEdge> _footprintSnapEdges = [];
+    private IReadOnlyList<Point> _footprintSnapCenters = [];
+    private IReadOnlyList<Point> _footprintSnapVertices = [];
+    private FootprintModel? _snapEdgeFootprint;
+    private AltiumFootprintPreviewScene? _snapEdgeAltiumFootprint;
+    private GpuPreviewSurface? _snapEdgeCanvas;
+    private Size _snapEdgeCanvasSize;
+    private int _footprintMeasurementRevision;
+    private int _cachedFootprintMeasurementRevision = -1;
+    private bool _preferencesReady;
+    private bool _restoringUserInterfacePreferences;
     private bool _normalizingResultSelection;
+    private bool _shortcutSettingsOpen;
+    private bool _threeDLoading;
+    private string _threeDReleaseStatus = "选择在线器件后加载 STEP 预览";
+    private string? _threeDDebugStatus;
 
     public MainWindow()
     {
         InitializeComponent();
         DataContext = _viewModel;
+        _preferencesSaveTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(500)
+        };
+        _preferencesSaveTimer.Tick += PreferencesSaveTimer_OnTick;
+        _viewModel.PropertyChanged += ViewModel_OnPropertyChanged;
         PreviousSymbolUnitButton.Content = "◀";
         NextSymbolUnitButton.Content = "▶";
         PreviousSymbolUnitButton.ToolTip = "上一单元";
@@ -73,14 +118,22 @@ public partial class MainWindow : Window
         ConfigureThreeDControls();
         ConfigureQuadThreeDControls();
         CompositionTarget.Rendering += ThreeDCompositionTarget_OnRendering;
+        LocationChanged += (_, _) => ScheduleUserInterfacePreferenceSave();
+        SizeChanged += (_, _) => ScheduleUserInterfacePreferenceSave();
+        StateChanged += (_, _) => ScheduleUserInterfacePreferenceSave();
+        Closing += MainWindow_OnClosing;
+        PreviewKeyDown += MainWindow_OnPreviewKeyDown;
         Loaded += async (_, _) =>
         {
-            QuadViewToggle.IsChecked = true;
             await _viewModel.InitializeAsync();
+            RestoreUserInterfacePreferences(_viewModel.UserInterfacePreferences);
+            _preferencesReady = true;
             await _viewModel.SearchAsync();
         };
         Closed += async (_, _) =>
         {
+            _preferencesSaveTimer.Stop();
+            _preferencesSaveTimer.Tick -= PreferencesSaveTimer_OnTick;
             CompositionTarget.Rendering -= ThreeDCompositionTarget_OnRendering;
             _threeDPreviewCancellation?.Cancel();
             _threeDPreviewCancellation?.Dispose();
@@ -89,9 +142,147 @@ public partial class MainWindow : Window
             _selectionPreviewCancellation?.Cancel();
             _selectionPreviewCancellation?.Dispose();
             _productPhotoClient.Dispose();
+            _viewModel.PropertyChanged -= ViewModel_OnPropertyChanged;
             await _viewModel.DisposeAsync();
         };
     }
+
+    private void MainWindow_OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (!_preferencesReady)
+        {
+            return;
+        }
+
+        _preferencesSaveTimer.Stop();
+        try
+        {
+            _viewModel.SaveUserInterfacePreferencesAsync(CaptureUserInterfacePreferences()).GetAwaiter().GetResult();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            Debug.WriteLine(exception);
+        }
+    }
+
+    private async void PreferencesSaveTimer_OnTick(object? sender, EventArgs e)
+    {
+        _preferencesSaveTimer.Stop();
+        if (!_preferencesReady || _restoringUserInterfacePreferences)
+        {
+            return;
+        }
+
+        try
+        {
+            await _viewModel.SaveUserInterfacePreferencesAsync(CaptureUserInterfacePreferences());
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            Debug.WriteLine(exception);
+        }
+    }
+
+    private void ScheduleUserInterfacePreferenceSave()
+    {
+        if (!_preferencesReady || _restoringUserInterfacePreferences)
+        {
+            return;
+        }
+
+        _preferencesSaveTimer.Stop();
+        _preferencesSaveTimer.Start();
+    }
+
+    private UserInterfacePreferences CaptureUserInterfacePreferences()
+    {
+        var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+        return new UserInterfacePreferences
+        {
+            WindowWidth = IsFiniteAndPositive(bounds.Width) ? bounds.Width : null,
+            WindowHeight = IsFiniteAndPositive(bounds.Height) ? bounds.Height : null,
+            WindowLeft = double.IsFinite(bounds.Left) ? bounds.Left : null,
+            WindowTop = double.IsFinite(bounds.Top) ? bounds.Top : null,
+            IsWindowMaximized = WindowState == WindowState.Maximized,
+            ResultsPaneWidth = IsFiniteAndPositive(ResultsPaneColumn.ActualWidth) ? ResultsPaneColumn.ActualWidth : null,
+            IsQuadView = IsQuadView,
+            SelectedPreviewTabIndex = PreviewTabs.SelectedIndex,
+            ShowFootprintDimensions = _showFootprintDimensions,
+            ShowSourcePartIdColumn = SourcePartIdColumn.Visibility == Visibility.Visible,
+            ShowManufacturerPartNumberColumn = ManufacturerPartNumberColumn.Visibility == Visibility.Visible,
+            ShowPackageNameColumn = PackageNameColumn.Visibility == Visibility.Visible,
+            ShowStockColumn = StockColumn.Visibility == Visibility.Visible,
+            MeasurementToolShortcut = _measurementToolShortcut,
+            QuadViewShortcut = _quadViewShortcut,
+            SymbolViewShortcut = _symbolViewShortcut,
+            FootprintViewShortcut = _footprintViewShortcut,
+            ThreeDViewShortcut = _threeDViewShortcut,
+            ParametersViewShortcut = _parametersViewShortcut,
+            FootprintDimensionsShortcut = _footprintDimensionsShortcut,
+            PlaceInAltiumShortcut = _placeInAltiumShortcut,
+            ImportEasyEdaShortcut = _importEasyEdaShortcut,
+            ExportAdLibraryShortcut = _exportAdLibraryShortcut
+        };
+    }
+
+    private void RestoreUserInterfacePreferences(UserInterfacePreferences preferences)
+    {
+        _restoringUserInterfacePreferences = true;
+        try
+        {
+            if (preferences.WindowWidth is { } windowWidth && IsFiniteAndPositive(windowWidth))
+            {
+                Width = Math.Max(MinWidth, windowWidth);
+            }
+            if (preferences.WindowHeight is { } windowHeight && IsFiniteAndPositive(windowHeight))
+            {
+                Height = Math.Max(MinHeight, windowHeight);
+            }
+            if (preferences.WindowLeft is { } left && double.IsFinite(left))
+            {
+                Left = left;
+            }
+            if (preferences.WindowTop is { } top && double.IsFinite(top))
+            {
+                Top = top;
+            }
+            if (preferences.ResultsPaneWidth is { } resultsPaneWidth && IsFiniteAndPositive(resultsPaneWidth))
+            {
+                ResultsPaneColumn.Width = new GridLength(Math.Max(ResultsPaneColumn.MinWidth, resultsPaneWidth));
+            }
+
+            SetResultColumnVisibility(SourcePartIdColumn, "SourcePartId", preferences.ShowSourcePartIdColumn);
+            SetResultColumnVisibility(ManufacturerPartNumberColumn, "ManufacturerPartNumber", preferences.ShowManufacturerPartNumberColumn);
+            SetResultColumnVisibility(PackageNameColumn, "PackageName", preferences.ShowPackageNameColumn);
+            SetResultColumnVisibility(StockColumn, "Stock", preferences.ShowStockColumn);
+            _measurementToolShortcut = NormalizeShortcut(preferences.MeasurementToolShortcut, "M");
+            _quadViewShortcut = NormalizeShortcut(preferences.QuadViewShortcut, "F4");
+            _symbolViewShortcut = NormalizeShortcut(preferences.SymbolViewShortcut, "1");
+            _footprintViewShortcut = NormalizeShortcut(preferences.FootprintViewShortcut, "2");
+            _threeDViewShortcut = NormalizeShortcut(preferences.ThreeDViewShortcut, "3");
+            _parametersViewShortcut = NormalizeShortcut(preferences.ParametersViewShortcut, "4");
+            _footprintDimensionsShortcut = NormalizeShortcut(preferences.FootprintDimensionsShortcut, "D");
+            _placeInAltiumShortcut = NormalizeShortcut(preferences.PlaceInAltiumShortcut, "P");
+            _importEasyEdaShortcut = NormalizeShortcut(preferences.ImportEasyEdaShortcut, "无");
+            _exportAdLibraryShortcut = NormalizeShortcut(preferences.ExportAdLibraryShortcut, "无");
+            RefreshShortcutLabels();
+            PreviewTabs.SelectedIndex = Math.Clamp(preferences.SelectedPreviewTabIndex, 0, Math.Max(0, PreviewTabs.Items.Count - 1));
+            _showFootprintDimensions = preferences.ShowFootprintDimensions;
+            FootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
+            QuadFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
+            QuadViewToggle.IsChecked = preferences.IsQuadView;
+            if (preferences.IsWindowMaximized)
+            {
+                WindowState = WindowState.Maximized;
+            }
+        }
+        finally
+        {
+            _restoringUserInterfacePreferences = false;
+        }
+    }
+
+    private static bool IsFiniteAndPositive(double? value) => value is { } number && double.IsFinite(number) && number > 0;
 
     private async void SearchBox_OnKeyDown(object sender, KeyEventArgs e)
     {
@@ -192,9 +383,13 @@ public partial class MainWindow : Window
             _selectedSymbolUnit = 1;
             _symbolPreview.Reset();
             _footprintPreview.Reset();
+            _footprintMeasurement = null;
+            _measurementCanvas = null;
+            _measurementDragCanvas = null;
+            _footprintMeasurementRevision++;
             DrawPreviews();
             SetThreeDLoading(true);
-            ThreeDStatusText.Text = "3D 模型加载中…";
+            SetThreeDStatus("3D 模型加载中…", "3D 模型加载中…");
             var photoTask = LoadProductPhotoAsync(_viewModel.SelectedComponent);
             await _viewModel.LoadSelectedModelsAsync();
             if (!IsCurrentSelection(cancellation, selected))
@@ -214,6 +409,579 @@ public partial class MainWindow : Window
         {
             Interlocked.CompareExchange(ref _selectionPreviewCancellation, null, cancellation);
             cancellation.Dispose();
+        }
+    }
+
+    private void SettingsMenu_OnSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        TopDebugInformationMenuItem.IsChecked = _viewModel.ShowDebugInformation;
+    }
+
+    private void TopDebugInformationMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        _viewModel.ShowDebugInformation = TopDebugInformationMenuItem.IsChecked;
+    }
+
+    private void ShortcutSettingsMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        MeasurementShortcutTextBox.Text = ShortcutEditorText(_measurementToolShortcut);
+        QuadViewShortcutTextBox.Text = ShortcutEditorText(_quadViewShortcut);
+        SymbolViewShortcutTextBox.Text = ShortcutEditorText(_symbolViewShortcut);
+        FootprintViewShortcutTextBox.Text = ShortcutEditorText(_footprintViewShortcut);
+        ThreeDViewShortcutTextBox.Text = ShortcutEditorText(_threeDViewShortcut);
+        ParametersViewShortcutTextBox.Text = ShortcutEditorText(_parametersViewShortcut);
+        FootprintDimensionsShortcutTextBox.Text = ShortcutEditorText(_footprintDimensionsShortcut);
+        PlaceInAltiumShortcutTextBox.Text = ShortcutEditorText(_placeInAltiumShortcut);
+        SetShortcutSettingsVisible(true);
+        MeasurementShortcutTextBox.Focus();
+        UpdateShortcutConflictState();
+    }
+
+    private void ShortcutEditor_OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            SetShortcutSettingsVisible(false);
+            e.Handled = true;
+            return;
+        }
+
+        if (sender is TextBox textBox && TryFormatShortcut(e, out var shortcut))
+        {
+            textBox.Text = shortcut;
+            textBox.SelectAll();
+            e.Handled = true;
+        }
+    }
+
+    private void ShortcutEditor_OnTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (MeasurementShortcutTextBox is null || QuadViewShortcutTextBox is null || SymbolViewShortcutTextBox is null ||
+            FootprintViewShortcutTextBox is null || ThreeDViewShortcutTextBox is null || ParametersViewShortcutTextBox is null ||
+            FootprintDimensionsShortcutTextBox is null || PlaceInAltiumShortcutTextBox is null)
+        {
+            return;
+        }
+
+        UpdateShortcutConflictState();
+    }
+
+    private void ShortcutClearButton_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string target })
+        {
+            return;
+        }
+
+        var textBox = target switch
+        {
+            "Measurement" => MeasurementShortcutTextBox,
+            "Quad" => QuadViewShortcutTextBox,
+            "Symbol" => SymbolViewShortcutTextBox,
+            "Footprint" => FootprintViewShortcutTextBox,
+            "ThreeD" => ThreeDViewShortcutTextBox,
+            "Parameters" => ParametersViewShortcutTextBox,
+            "Dimensions" => FootprintDimensionsShortcutTextBox,
+            "Place" => PlaceInAltiumShortcutTextBox,
+            _ => null
+        };
+        textBox?.Clear();
+    }
+
+    private void ShortcutCancelButton_OnClick(object sender, RoutedEventArgs e) => SetShortcutSettingsVisible(false);
+
+    private void ShortcutSaveButton_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (!TryGetShortcutEditorValues(out var values) || HasShortcutConflict(values, out _))
+        {
+            UpdateShortcutConflictState();
+            return;
+        }
+
+        _measurementToolShortcut = values[0].Shortcut;
+        _quadViewShortcut = values[1].Shortcut;
+        _symbolViewShortcut = values[2].Shortcut;
+        _footprintViewShortcut = values[3].Shortcut;
+        _threeDViewShortcut = values[4].Shortcut;
+        _parametersViewShortcut = values[5].Shortcut;
+        _footprintDimensionsShortcut = values[6].Shortcut;
+        _placeInAltiumShortcut = values[7].Shortcut;
+        RefreshShortcutLabels();
+        SetShortcutSettingsVisible(false);
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void SetShortcutSettingsVisible(bool isVisible)
+    {
+        _shortcutSettingsOpen = isVisible;
+        ShortcutSettingsPanel.Visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+        UpdateThreeDPreviewHostVisibility();
+    }
+
+    private void RefreshShortcutLabels()
+    {
+        TopFootprintMeasureMenuItem.InputGestureText = ShortcutDisplayText(_measurementToolShortcut);
+        TopQuadViewMenuItem.InputGestureText = ShortcutDisplayText(_quadViewShortcut);
+        TopSymbolViewMenuItem.InputGestureText = ShortcutDisplayText(_symbolViewShortcut);
+        TopFootprintViewMenuItem.InputGestureText = ShortcutDisplayText(_footprintViewShortcut);
+        TopThreeDViewMenuItem.InputGestureText = ShortcutDisplayText(_threeDViewShortcut);
+        TopParametersViewMenuItem.InputGestureText = ShortcutDisplayText(_parametersViewShortcut);
+        TopFootprintDimensionsMenuItem.InputGestureText = ShortcutDisplayText(_footprintDimensionsShortcut);
+        TopPlaceInAltiumMenuItem.InputGestureText = ShortcutDisplayText(_placeInAltiumShortcut);
+        TopImportEasyEdaMenuItem.InputGestureText = ShortcutDisplayText(_importEasyEdaShortcut);
+        TopExportAdLibraryMenuItem.InputGestureText = ShortcutDisplayText(_exportAdLibraryShortcut);
+    }
+
+    private static string ShortcutDisplayText(string shortcut) => shortcut == "无" ? string.Empty : shortcut;
+
+    private void ConfigurableAction_OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ||
+            sender is not FrameworkElement { Uid: { Length: > 0 } action })
+        {
+            return;
+        }
+
+        BeginShortcutCapture(action);
+        e.Handled = true;
+    }
+
+    private void BeginShortcutCapture(string action)
+    {
+        _shortcutCaptureAction = action;
+        ShortcutCaptureActionText.Text = $"正在配置：{ShortcutActionName(action)}";
+        ShortcutCaptureConflictText.Text = string.Empty;
+        ShortcutCapturePanel.Visibility = Visibility.Visible;
+        UpdateThreeDPreviewHostVisibility();
+        Keyboard.Focus(ShortcutCapturePanel);
+    }
+
+    private void EndShortcutCapture()
+    {
+        _shortcutCaptureAction = null;
+        ShortcutCapturePanel.Visibility = Visibility.Collapsed;
+        UpdateThreeDPreviewHostVisibility();
+    }
+
+    private void CaptureShortcut(KeyEventArgs e)
+    {
+        if (_shortcutCaptureAction is not { } action)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            EndShortcutCapture();
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key is Key.Delete or Key.Back)
+        {
+            SetShortcutForAction(action, "无");
+            RefreshShortcutLabels();
+            ScheduleUserInterfacePreferenceSave();
+            EndShortcutCapture();
+            e.Handled = true;
+            return;
+        }
+
+        if (!TryFormatShortcut(e, out var shortcut))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        var previous = ShortcutForAction(action);
+        SetShortcutForAction(action, shortcut);
+        if (HasShortcutConflict(CurrentShortcutBindings(), out var conflict))
+        {
+            SetShortcutForAction(action, previous);
+            ShortcutCaptureConflictText.Text = conflict;
+            e.Handled = true;
+            return;
+        }
+
+        RefreshShortcutLabels();
+        ScheduleUserInterfacePreferenceSave();
+        EndShortcutCapture();
+        e.Handled = true;
+    }
+
+    private IReadOnlyList<ShortcutBinding> CurrentShortcutBindings() =>
+    [
+        new("测量长度", _measurementToolShortcut),
+        new("切换四视图", _quadViewShortcut),
+        new("原理图视图", _symbolViewShortcut),
+        new("PCB 封装视图", _footprintViewShortcut),
+        new("3D 视图", _threeDViewShortcut),
+        new("参数页", _parametersViewShortcut),
+        new("封装尺寸", _footprintDimensionsShortcut),
+        new("放置到 AD", _placeInAltiumShortcut),
+        new("导入 EasyEDA", _importEasyEdaShortcut),
+        new("导出 AD 库", _exportAdLibraryShortcut)
+    ];
+
+    private string ShortcutForAction(string action) => action switch
+    {
+        "Measurement" => _measurementToolShortcut,
+        "Quad" => _quadViewShortcut,
+        "Symbol" => _symbolViewShortcut,
+        "Footprint" => _footprintViewShortcut,
+        "ThreeD" => _threeDViewShortcut,
+        "Parameters" => _parametersViewShortcut,
+        "Dimensions" => _footprintDimensionsShortcut,
+        "Place" => _placeInAltiumShortcut,
+        "ImportEasyEda" => _importEasyEdaShortcut,
+        "ExportAdLibrary" => _exportAdLibraryShortcut,
+        _ => "无"
+    };
+
+    private void SetShortcutForAction(string action, string shortcut)
+    {
+        switch (action)
+        {
+            case "Measurement": _measurementToolShortcut = shortcut; break;
+            case "Quad": _quadViewShortcut = shortcut; break;
+            case "Symbol": _symbolViewShortcut = shortcut; break;
+            case "Footprint": _footprintViewShortcut = shortcut; break;
+            case "ThreeD": _threeDViewShortcut = shortcut; break;
+            case "Parameters": _parametersViewShortcut = shortcut; break;
+            case "Dimensions": _footprintDimensionsShortcut = shortcut; break;
+            case "Place": _placeInAltiumShortcut = shortcut; break;
+            case "ImportEasyEda": _importEasyEdaShortcut = shortcut; break;
+            case "ExportAdLibrary": _exportAdLibraryShortcut = shortcut; break;
+        }
+    }
+
+    private static string ShortcutActionName(string action) => action switch
+    {
+        "Measurement" => "测量长度",
+        "Quad" => "切换四视图",
+        "Symbol" => "原理图视图",
+        "Footprint" => "PCB 封装视图",
+        "ThreeD" => "3D 视图",
+        "Parameters" => "参数页",
+        "Dimensions" => "封装尺寸",
+        "Place" => "放置到 AD",
+        "ImportEasyEda" => "导入 EasyEDA",
+        "ExportAdLibrary" => "导出 AD 库",
+        _ => "快捷键"
+    };
+
+    private void UpdateShortcutConflictState()
+    {
+        var conflict = string.Empty;
+        var shortcutsValid = TryGetShortcutEditorValues(out var values);
+        var hasConflict = shortcutsValid && HasShortcutConflict(values, out conflict);
+        ShortcutConflictText.Text = !shortcutsValid
+            ? "快捷键格式无效"
+            : hasConflict ? conflict : string.Empty;
+        ShortcutSaveButton.IsEnabled = shortcutsValid && !hasConflict;
+    }
+
+    private static string ShortcutEditorText(string shortcut) => shortcut == "无" ? string.Empty : shortcut;
+
+    private bool TryGetShortcutEditorValues(out List<ShortcutBinding> values)
+    {
+        var editors = new (string Name, TextBox Editor)[]
+        {
+            ("测量长度", MeasurementShortcutTextBox),
+            ("切换四视图", QuadViewShortcutTextBox),
+            ("原理图视图", SymbolViewShortcutTextBox),
+            ("PCB 封装视图", FootprintViewShortcutTextBox),
+            ("3D 视图", ThreeDViewShortcutTextBox),
+            ("参数页", ParametersViewShortcutTextBox),
+            ("封装尺寸", FootprintDimensionsShortcutTextBox),
+            ("放置到 AD", PlaceInAltiumShortcutTextBox)
+        };
+        values = [];
+        foreach (var (name, editor) in editors)
+        {
+            if (!TryGetShortcutEditorValue(editor.Text, out var shortcut))
+            {
+                return false;
+            }
+            values.Add(new ShortcutBinding(name, shortcut));
+        }
+        return true;
+    }
+
+    private void ViewMenu_OnSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        SyncViewMenuState();
+        RefreshShortcutLabels();
+    }
+
+    private void TopQuadViewMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        QuadViewToggle.IsChecked = TopQuadViewMenuItem.IsChecked;
+    }
+
+    private void PreviewTabMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string tag } || !int.TryParse(tag, out var tabIndex))
+        {
+            return;
+        }
+
+        QuadViewToggle.IsChecked = false;
+        PreviewTabs.SelectedIndex = Math.Clamp(tabIndex, 0, Math.Max(0, PreviewTabs.Items.Count - 1));
+    }
+
+    private void TopFootprintDimensionsMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        FootprintDimensionsToggle.IsChecked = TopFootprintDimensionsMenuItem.IsChecked;
+    }
+
+    private void TopFootprintMeasureMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        SetFootprintMeasurementTool(TopFootprintMeasureMenuItem.IsChecked);
+    }
+
+    private void MainWindow_OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_shortcutCaptureAction is not null)
+        {
+            CaptureShortcut(e);
+            return;
+        }
+
+        if (e.Key == Key.Escape && _footprintMeasurementToolEnabled)
+        {
+            SetFootprintMeasurementTool(false);
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.FocusedElement is TextBoxBase)
+        {
+            return;
+        }
+
+        if (MatchesShortcut(e, _measurementToolShortcut))
+        {
+            SetFootprintMeasurementTool(!_footprintMeasurementToolEnabled);
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _quadViewShortcut))
+        {
+            QuadViewToggle.IsChecked = !IsQuadView;
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _symbolViewShortcut))
+        {
+            ShowSinglePreviewTab(0);
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _footprintViewShortcut))
+        {
+            ShowSinglePreviewTab(1);
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _threeDViewShortcut))
+        {
+            ShowSinglePreviewTab(2);
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _parametersViewShortcut))
+        {
+            ShowSinglePreviewTab(3);
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _footprintDimensionsShortcut))
+        {
+            FootprintDimensionsToggle.IsChecked = !_showFootprintDimensions;
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _placeInAltiumShortcut) && _viewModel.PlaceInAltiumCommand.CanExecute(null))
+        {
+            _viewModel.PlaceInAltiumCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _importEasyEdaShortcut))
+        {
+            ImportLocalEasyEda_OnClick(this, new RoutedEventArgs());
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _exportAdLibraryShortcut) && _viewModel.CanDownloadSelected)
+        {
+            DownloadResources_OnClick(this, new RoutedEventArgs());
+            e.Handled = true;
+        }
+    }
+
+    private void ShowSinglePreviewTab(int index)
+    {
+        QuadViewToggle.IsChecked = false;
+        PreviewTabs.SelectedIndex = Math.Clamp(index, 0, Math.Max(0, PreviewTabs.Items.Count - 1));
+    }
+
+    private static string NormalizeShortcut(string? value, string fallback) =>
+        string.IsNullOrWhiteSpace(value) || value == "无"
+            ? "无"
+            : TryParseShortcut(value, out var shortcut) ? FormatShortcut(shortcut) : fallback;
+
+    private static bool TryGetShortcutEditorValue(string? value, out string shortcut)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            shortcut = "无";
+            return true;
+        }
+
+        if (TryParseShortcut(value, out var parsed))
+        {
+            shortcut = FormatShortcut(parsed);
+            return true;
+        }
+
+        shortcut = string.Empty;
+        return false;
+    }
+
+    private static bool HasShortcutConflict(IReadOnlyList<ShortcutBinding> shortcuts, out string message)
+    {
+        if (shortcuts.Any(item => item.Shortcut == "Esc"))
+        {
+            message = "Esc 保留用于退出测量";
+            return true;
+        }
+        var duplicate = shortcuts
+            .Where(item => item.Shortcut != "无")
+            .GroupBy(item => item.Shortcut, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault(group => group.Count() > 1);
+        if (duplicate is not null)
+        {
+            message = $"{string.Join("、", duplicate.Select(item => item.Name))} 使用了相同快捷键 {duplicate.Key}";
+            return true;
+        }
+
+        message = string.Empty;
+        return false;
+    }
+
+    private static bool TryFormatShortcut(KeyEventArgs e, out string shortcut)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.None or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
+        {
+            shortcut = string.Empty;
+            return false;
+        }
+
+        shortcut = FormatShortcut(new ShortcutGesture(key, Keyboard.Modifiers));
+        return true;
+    }
+
+    private static bool TryParseShortcut(string value, out ShortcutGesture shortcut)
+    {
+        var parts = value.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+        {
+            shortcut = default;
+            return false;
+        }
+
+        var modifiers = ModifierKeys.None;
+        for (var index = 0; index < parts.Length - 1; index++)
+        {
+            switch (parts[index].ToUpperInvariant())
+            {
+                case "CTRL":
+                case "CONTROL":
+                    modifiers |= ModifierKeys.Control;
+                    break;
+                case "ALT":
+                    modifiers |= ModifierKeys.Alt;
+                    break;
+                case "SHIFT":
+                    modifiers |= ModifierKeys.Shift;
+                    break;
+                case "WIN":
+                case "WINDOWS":
+                    modifiers |= ModifierKeys.Windows;
+                    break;
+                default:
+                    shortcut = default;
+                    return false;
+            }
+        }
+
+        var keyText = parts[^1];
+        var parsedKey = keyText.Equals("Esc", StringComparison.OrdinalIgnoreCase)
+            ? Key.Escape
+            : keyText.Length == 1 && char.IsDigit(keyText[0])
+                ? (Key)((int)Key.D0 + keyText[0] - '0')
+                : Enum.TryParse<Key>(keyText, ignoreCase: true, out var key) ? key : Key.None;
+        if (parsedKey == Key.None)
+        {
+            shortcut = default;
+            return false;
+        }
+
+        shortcut = new ShortcutGesture(parsedKey, modifiers);
+        return true;
+    }
+
+    private static string FormatShortcut(ShortcutGesture shortcut)
+    {
+        var values = new List<string>();
+        if (shortcut.Modifiers.HasFlag(ModifierKeys.Control)) values.Add("Ctrl");
+        if (shortcut.Modifiers.HasFlag(ModifierKeys.Alt)) values.Add("Alt");
+        if (shortcut.Modifiers.HasFlag(ModifierKeys.Shift)) values.Add("Shift");
+        if (shortcut.Modifiers.HasFlag(ModifierKeys.Windows)) values.Add("Win");
+        values.Add(shortcut.Key switch
+        {
+            Key.Escape => "Esc",
+            >= Key.D0 and <= Key.D9 => ((int)shortcut.Key - (int)Key.D0).ToString(CultureInfo.InvariantCulture),
+            _ => shortcut.Key.ToString()
+        });
+        return string.Join('+', values);
+    }
+
+    private static bool MatchesShortcut(KeyEventArgs e, string shortcut)
+    {
+        return shortcut != "无" &&
+               TryParseShortcut(shortcut, out var expected) &&
+               (e.Key == Key.System ? e.SystemKey : e.Key) == expected.Key &&
+               Keyboard.Modifiers == expected.Modifiers;
+    }
+
+    private void SetFootprintMeasurementTool(bool isEnabled)
+    {
+        _footprintMeasurementToolEnabled = isEnabled;
+        _footprintMeasurement = null;
+        _measurementCanvas = null;
+        _measurementDragCanvas?.ReleaseMouseCapture();
+        _measurementDragCanvas = null;
+        _footprintMeasurementRevision++;
+        TopFootprintMeasureMenuItem.IsChecked = isEnabled;
+        var cursor = isEnabled ? Cursors.Cross : Cursors.SizeAll;
+        FootprintCanvas.Cursor = cursor;
+        QuadFootprintCanvas.Cursor = cursor;
+        DrawPreviews();
+    }
+
+    private void ToolsMenu_OnSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        TopFootprintMeasureMenuItem.IsChecked = _footprintMeasurementToolEnabled;
+        RefreshShortcutLabels();
+    }
+
+    private void SyncViewMenuState()
+    {
+        TopQuadViewMenuItem.IsChecked = IsQuadView;
+        TopFootprintDimensionsMenuItem.IsChecked = _showFootprintDimensions;
+    }
+
+    private void ViewModel_OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.ShowDebugInformation))
+        {
+            TopDebugInformationMenuItem.IsChecked = _viewModel.ShowDebugInformation;
+            UpdateThreeDStatus();
         }
     }
 
@@ -259,7 +1027,26 @@ public partial class MainWindow : Window
         };
         if (column is not null)
         {
-            column.Visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+            SetResultColumnVisibility(column, columnKey, isVisible);
+            ScheduleUserInterfacePreferenceSave();
+        }
+    }
+
+    private void SetResultColumnVisibility(DataGridColumn column, string columnKey, bool isVisible)
+    {
+        column.Visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (ResultsGrid.Resources["ResultColumnMenu"] is not ContextMenu menu)
+        {
+            return;
+        }
+
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            if (string.Equals(item.Tag as string, columnKey, StringComparison.Ordinal))
+            {
+                item.IsChecked = isVisible;
+                break;
+            }
         }
     }
 
@@ -279,6 +1066,16 @@ public partial class MainWindow : Window
         _cachedFootprintCanvas = null;
         DrawPreviews();
         await DrawThreeDPreviewAsync();
+        TopQuadViewMenuItem.IsChecked = IsQuadView;
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void PreviewTabs_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(e.Source, PreviewTabs))
+        {
+            ScheduleUserInterfacePreferenceSave();
+        }
     }
 
     private async Task LoadProductPhotoAsync(ComponentRecord? component)
@@ -374,6 +1171,33 @@ public partial class MainWindow : Window
 
     private void PreviewCanvas_OnSizeChanged(object sender, SizeChangedEventArgs e) => DrawPreviews();
 
+    private void FootprintDimensionsToggle_OnChanged(object sender, RoutedEventArgs e)
+    {
+        if (_syncingFootprintDimensionToggles || sender is not ToggleButton toggle)
+        {
+            return;
+        }
+
+        _showFootprintDimensions = toggle.IsChecked == true;
+        _syncingFootprintDimensionToggles = true;
+        try
+        {
+            FootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
+            QuadFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
+            TopFootprintDimensionsMenuItem.IsChecked = _showFootprintDimensions;
+        }
+        finally
+        {
+            _syncingFootprintDimensionToggles = false;
+        }
+
+        _cachedFootprint = null;
+        _cachedAltiumFootprint = null;
+        _cachedFootprintCanvas = null;
+        DrawPreviews();
+        ScheduleUserInterfacePreferenceSave();
+    }
+
     private void PreviewCanvas_OnMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (sender is not GpuPreviewSurface canvas)
@@ -392,6 +1216,7 @@ public partial class MainWindow : Window
             anchor.Y - center.Y - (anchor.Y - center.Y - state.TargetPan.Y) * ratio);
         state.TargetZoom = zoom;
         DrawPreviews();
+        ScheduleUserInterfacePreferenceSave();
         e.Handled = true;
     }
 
@@ -399,6 +1224,19 @@ public partial class MainWindow : Window
     {
         if (sender is GpuPreviewSurface canvas)
         {
+            if (_footprintMeasurementToolEnabled && IsFootprintCanvas(canvas))
+            {
+                var point = SnapFootprintMeasurementPoint(canvas, canvas.ScreenToScene(e.GetPosition(canvas)));
+                _footprintMeasurement = new FootprintMeasurement(point, point);
+                _measurementCanvas = canvas;
+                _measurementDragCanvas = canvas;
+                _footprintMeasurementRevision++;
+                canvas.CaptureMouse();
+                DrawPreviews();
+                e.Handled = true;
+                return;
+            }
+
             var state = PreviewStateFor(canvas);
             state.DragStartPoint = e.GetPosition(canvas);
             state.DragStartPan = state.Pan;
@@ -411,8 +1249,18 @@ public partial class MainWindow : Window
     {
         if (sender is GpuPreviewSurface canvas)
         {
+            if (ReferenceEquals(_measurementDragCanvas, canvas))
+            {
+                _measurementDragCanvas = null;
+                canvas.ReleaseMouseCapture();
+                DrawPreviews();
+                e.Handled = true;
+                return;
+            }
+
             PreviewStateFor(canvas).DragStartPoint = null;
             canvas.ReleaseMouseCapture();
+            ScheduleUserInterfacePreferenceSave();
             e.Handled = true;
         }
     }
@@ -421,6 +1269,12 @@ public partial class MainWindow : Window
     {
         if (sender is GpuPreviewSurface canvas)
         {
+            if (ReferenceEquals(_measurementDragCanvas, canvas))
+            {
+                _measurementDragCanvas = null;
+                return;
+            }
+
             PreviewStateFor(canvas).DragStartPoint = null;
         }
     }
@@ -429,6 +1283,26 @@ public partial class MainWindow : Window
     {
         if (sender is not GpuPreviewSurface canvas || !canvas.IsMouseCaptured)
         {
+            return;
+        }
+
+        if (ReferenceEquals(_measurementDragCanvas, canvas) && _footprintMeasurement is { } measurement)
+        {
+            var end = SnapFootprintMeasurementPoint(canvas, canvas.ScreenToScene(e.GetPosition(canvas)));
+            var snappedEnd = ApplyOrthogonalMeasurementSnap(
+                measurement.Start,
+                end,
+                out var isVerticallySnapped,
+                out var isHorizontallySnapped);
+            _footprintMeasurement = measurement with
+            {
+                End = snappedEnd,
+                IsVerticallySnapped = isVerticallySnapped,
+                IsHorizontallySnapped = isHorizontallySnapped
+            };
+            _footprintMeasurementRevision++;
+            DrawPreviews();
+            e.Handled = true;
             return;
         }
 
@@ -459,7 +1333,8 @@ public partial class MainWindow : Window
     {
         if (_viewModel.SelectedComponent?.Symbol is { } symbol)
         {
-            _selectedSymbolUnit = Math.Min(symbol.UnitCount, _selectedSymbolUnit + 1);
+            var unitCount = _viewModel.SelectedComponent.PreviewScene?.Schematic?.PartCount ?? symbol.UnitCount;
+            _selectedSymbolUnit = Math.Min(unitCount, _selectedSymbolUnit + 1);
         }
 
         DrawPreviews();
@@ -486,6 +1361,11 @@ public partial class MainWindow : Window
 
     private async void DownloadResources_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!_viewModel.CanDownloadSelected)
+        {
+            return;
+        }
+
         var dialog = new Microsoft.Win32.OpenFolderDialog
         {
             Title = "选择器件资源保存目录",
@@ -513,18 +1393,31 @@ public partial class MainWindow : Window
         var footprintCanvas = ActiveFootprintCanvas;
         if (_viewModel.SelectedComponent is { Symbol: { } symbol } component)
         {
-            _selectedSymbolUnit = Math.Clamp(_selectedSymbolUnit, 1, symbol.UnitCount);
-            SymbolUnitText.Text = symbol.UnitCount == 1 ? "单元 1 / 1" : $"单元 {_selectedSymbolUnit} / {symbol.UnitCount}";
+            var altiumSymbol = component.PreviewScene?.Schematic;
+            var unitCount = Math.Max(1, altiumSymbol?.PartCount ?? symbol.UnitCount);
+            _selectedSymbolUnit = Math.Clamp(_selectedSymbolUnit, 1, unitCount);
+            SymbolUnitText.Text = unitCount == 1 ? "单元 1 / 1" : $"单元 {_selectedSymbolUnit} / {unitCount}";
             PreviousSymbolUnitButton.IsEnabled = _selectedSymbolUnit > 1;
-            NextSymbolUnitButton.IsEnabled = _selectedSymbolUnit < symbol.UnitCount;
+            NextSymbolUnitButton.IsEnabled = _selectedSymbolUnit < unitCount;
             var size = new Size(symbolCanvas.ActualWidth, symbolCanvas.ActualHeight);
             var labelZoom = Math.Round(_symbolPreview.TargetZoom, 2);
             if (!ReferenceEquals(symbol, _cachedSymbol) || !ReferenceEquals(symbolCanvas, _cachedSymbolCanvas) ||
-                _cachedSymbolUnit != _selectedSymbolUnit || size != _cachedSymbolSize || _cachedSymbolLabelZoom != labelZoom)
+                !ReferenceEquals(altiumSymbol, _cachedAltiumSymbol) || _cachedSymbolUnit != _selectedSymbolUnit ||
+                size != _cachedSymbolSize || _cachedSymbolLabelZoom != labelZoom)
             {
-                var page = SymbolUnitProjection.ForUnit(symbol, _selectedSymbolUnit);
-                symbolCanvas.SetScene(schematic: true, drawing => DrawSymbol(drawing, symbolCanvas, component, page, _selectedSymbolUnit, labelZoom));
+                if (altiumSymbol is not null)
+                {
+                    symbolCanvas.SetScene(
+                        schematic: true,
+                        drawing => DrawAltiumSymbol(drawing, symbolCanvas, component, altiumSymbol, _selectedSymbolUnit, labelZoom));
+                }
+                else
+                {
+                    var page = SymbolUnitProjection.ForUnit(symbol, _selectedSymbolUnit);
+                    symbolCanvas.SetScene(schematic: true, drawing => DrawSymbol(drawing, symbolCanvas, component, page, _selectedSymbolUnit, labelZoom));
+                }
                 _cachedSymbol = symbol;
+                _cachedAltiumSymbol = altiumSymbol;
                 _cachedSymbolCanvas = symbolCanvas;
                 _cachedSymbolUnit = _selectedSymbolUnit;
                 _cachedSymbolSize = size;
@@ -540,38 +1433,64 @@ public partial class MainWindow : Window
             {
                 symbolCanvas.ClearScene(schematic: true);
                 _cachedSymbol = null;
+                _cachedAltiumSymbol = null;
                 _cachedSymbolCanvas = null;
             }
         }
 
         if (_viewModel.SelectedComponent?.Footprint is { } footprint)
         {
+            var altiumFootprint = _viewModel.SelectedComponent.PreviewScene?.Footprint;
             var size = new Size(footprintCanvas.ActualWidth, footprintCanvas.ActualHeight);
-            var showPadLabels = ShouldShowFootprintPadLabels(footprint, footprintCanvas, _footprintPreview.Zoom);
+            var showPadLabels = altiumFootprint is null
+                ? ShouldShowFootprintPadLabels(footprint, footprintCanvas, _footprintPreview.Zoom)
+                : ShouldShowAltiumPadLabels(altiumFootprint, footprintCanvas, _footprintPreview.Zoom);
             var labelZoom = Math.Round(_footprintPreview.Zoom * 20, MidpointRounding.AwayFromZero) / 20;
+            var measurement = ReferenceEquals(_measurementCanvas, footprintCanvas) ? _footprintMeasurement : null;
+            footprintCanvas.SetGridOrigin(GetFootprintGridOrigin(footprintCanvas, footprint, altiumFootprint));
+            EnsureFootprintSnapEdges(footprintCanvas, footprint, altiumFootprint);
             if (!ReferenceEquals(footprint, _cachedFootprint) ||
                 !ReferenceEquals(footprintCanvas, _cachedFootprintCanvas) ||
+                !ReferenceEquals(altiumFootprint, _cachedAltiumFootprint) ||
                 size != _cachedFootprintSize ||
                 showPadLabels != _cachedFootprintLabelsVisible ||
+                _showFootprintDimensions != _cachedFootprintDimensionsVisible ||
+                _footprintMeasurementRevision != _cachedFootprintMeasurementRevision ||
                 Math.Abs(_cachedFootprintLabelZoom - labelZoom) > 0.001)
             {
-                footprintCanvas.SetScene(
-                    schematic: false,
-                    drawing => DrawFootprint(drawing, footprintCanvas, footprint, new PreviewViewState(), showPadLabels, labelZoom));
+                if (altiumFootprint is not null)
+                {
+                    footprintCanvas.SetScene(
+                        schematic: false,
+                        drawing => DrawAltiumFootprint(drawing, footprintCanvas, altiumFootprint, showPadLabels, labelZoom, _showFootprintDimensions, measurement));
+                }
+                else
+                {
+                    footprintCanvas.SetScene(
+                        schematic: false,
+                        drawing => DrawFootprint(drawing, footprintCanvas, footprint, new PreviewViewState(), showPadLabels, labelZoom, _showFootprintDimensions, measurement));
+                }
                 _cachedFootprint = footprint;
+                _cachedAltiumFootprint = altiumFootprint;
                 _cachedFootprintCanvas = footprintCanvas;
                 _cachedFootprintSize = size;
                 _cachedFootprintLabelsVisible = showPadLabels;
                 _cachedFootprintLabelZoom = labelZoom;
+                _cachedFootprintDimensionsVisible = _showFootprintDimensions;
+                _cachedFootprintMeasurementRevision = _footprintMeasurementRevision;
             }
         }
         else if (_cachedFootprint is not null)
         {
             footprintCanvas.ClearScene(schematic: false);
             _cachedFootprint = null;
+            _cachedAltiumFootprint = null;
             _cachedFootprintCanvas = null;
             _cachedFootprintLabelsVisible = false;
             _cachedFootprintLabelZoom = 0;
+            _cachedFootprintDimensionsVisible = false;
+            _cachedFootprintMeasurementRevision = -1;
+            footprintCanvas.SetGridOrigin(new Point());
         }
 
         symbolCanvas.SetView(_symbolPreview.Zoom, _symbolPreview.Pan);
@@ -599,12 +1518,12 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(stepPath) || !File.Exists(stepPath))
         {
             SetThreeDLoading(false);
-            ThreeDStatusText.Text = selected is null ? "请选择器件" : "当前器件没有可预览的 STEP 模型";
+            SetThreeDStatus(selected is null ? "请选择器件" : "当前器件没有可预览的 STEP 模型");
             return;
         }
 
         SetThreeDLoading(true);
-        ThreeDStatusText.Text = "3D 模型加载中：正在解析并三角化 STEP 模型…";
+        SetThreeDStatus("3D 模型加载中…", "3D 模型加载中：正在解析并三角化 STEP 模型…");
         try
         {
             var prepared = await Task.Run(() =>
@@ -627,7 +1546,9 @@ public partial class MainWindow : Window
             _hasThreeDModel = true;
             var loadElapsed = Stopwatch.GetElapsedTime(loadStarted);
             SetThreeDLoading(false);
-            ThreeDStatusText.Text = $"{selected!.SourcePartId} · {preparedScene.VertexCount:N0} 顶点 · {preparedScene.TriangleCount:N0} 三角面 · {model.Parts.Count} 个材质组 · {model.MeshSourceLabel} · OpenGL VBO/EBO · 加载 {loadElapsed.TotalSeconds:F1}s";
+            SetThreeDStatus(
+                "3D 模型已加载",
+                $"{selected!.SourcePartId} · {preparedScene.VertexCount:N0} 顶点 · {preparedScene.TriangleCount:N0} 三角面 · {model.Parts.Count} 个材质组 · {model.MeshSourceLabel} · OpenGL VBO/EBO · 加载 {loadElapsed.TotalSeconds:F1}s");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -640,19 +1561,42 @@ public partial class MainWindow : Window
                 SetThreeDLoading(false);
             }
 
-            ThreeDStatusText.Text = $"3D 预览失败：{exception.GetBaseException().Message}";
+            SetThreeDStatus("3D 模型无法加载", $"3D 预览失败：{exception.GetBaseException().Message}");
         }
+    }
+
+    private void SetThreeDStatus(string releaseStatus, string? debugStatus = null)
+    {
+        _threeDReleaseStatus = releaseStatus;
+        _threeDDebugStatus = debugStatus;
+        UpdateThreeDStatus();
+    }
+
+    private void UpdateThreeDStatus()
+    {
+        ThreeDStatusText.Text = _viewModel.ShowDebugInformation && !string.IsNullOrWhiteSpace(_threeDDebugStatus)
+            ? _threeDDebugStatus
+            : _threeDReleaseStatus;
     }
 
     private void SetThreeDLoading(bool isLoading)
     {
+        _threeDLoading = isLoading;
         var visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
         ThreeDLoadingOverlay.Visibility = visibility;
         QuadThreeDLoadingOverlay.Visibility = visibility;
-        // WindowsFormsHost owns a native child window that is always above WPF
-        // adorners. Hide it while loading so the WPF status overlay is visible.
-        ThreeDPreview.Visibility = isLoading ? Visibility.Hidden : Visibility.Visible;
-        QuadThreeDPreview.Visibility = isLoading ? Visibility.Hidden : Visibility.Visible;
+        UpdateThreeDPreviewHostVisibility();
+    }
+
+    private void UpdateThreeDPreviewHostVisibility()
+    {
+        // WindowsFormsHost owns a native child window that always renders above
+        // WPF overlays. Keep it hidden while a WPF overlay is open.
+        var visibility = _shortcutSettingsOpen || _shortcutCaptureAction is not null || _threeDLoading
+            ? Visibility.Hidden
+            : Visibility.Visible;
+        ThreeDPreview.Visibility = visibility;
+        QuadThreeDPreview.Visibility = visibility;
     }
 
     private static Transform3D CreateJlcModelPlacementTransform(ThreeDModelPlacement? sourcePlacement)
@@ -975,6 +1919,230 @@ public partial class MainWindow : Window
             ? _symbolPreview
             : _footprintPreview;
 
+    private bool IsFootprintCanvas(GpuPreviewSurface canvas) =>
+        ReferenceEquals(canvas, FootprintCanvas) || ReferenceEquals(canvas, QuadFootprintCanvas);
+
+    private void EnsureFootprintSnapEdges(
+        GpuPreviewSurface canvas,
+        FootprintModel footprint,
+        AltiumFootprintPreviewScene? altiumFootprint)
+    {
+        var size = new Size(canvas.ActualWidth, canvas.ActualHeight);
+        if (ReferenceEquals(_snapEdgeCanvas, canvas) &&
+            ReferenceEquals(_snapEdgeFootprint, footprint) &&
+            ReferenceEquals(_snapEdgeAltiumFootprint, altiumFootprint) &&
+            _snapEdgeCanvasSize == size)
+        {
+            return;
+        }
+
+        var edges = new List<FootprintSnapEdge>();
+        var centers = new List<Point>();
+        if (altiumFootprint is not null)
+        {
+            var bounds = CalculateAltiumFootprintBounds(altiumFootprint, includeOrigin: true);
+            var map = CreateAltiumTransform(canvas, bounds, 65, new PreviewViewState());
+            centers.Add(map(new AltiumPreviewPoint(0, 0)));
+            foreach (var region in altiumFootprint.Regions.Where(region =>
+                         !IsMaskRegion(region) &&
+                         IsVisibleFootprintGraphicLayer(region.Layer, region)))
+            {
+                AddClosedSnapEdges(edges, region.Outline.Select(map));
+            }
+            foreach (var track in altiumFootprint.Tracks.Where(track => IsVisibleFootprintGraphicLayer(track.Layer)))
+            {
+                edges.Add(new FootprintSnapEdge(map(track.Start), map(track.End)));
+            }
+            foreach (var arc in altiumFootprint.Arcs.Where(arc => IsVisibleFootprintGraphicLayer(arc.Layer)))
+            {
+                AddArcSnapEdges(edges, map, arc);
+            }
+            foreach (var pad in altiumFootprint.Pads)
+            {
+                var center = map(pad.Location);
+                centers.Add(center);
+                var width = Math.Abs(map(pad.Location with { X = pad.Location.X + pad.SizeTop.X }).X - center.X);
+                var height = Math.Abs(map(pad.Location with { Y = pad.Location.Y + pad.SizeTop.Y }).Y - center.Y);
+                AddPadSnapEdges(edges, center, width, height, -pad.Rotation, pad.ShapeTop == 1);
+            }
+        }
+        else
+        {
+            var map = CreateTransform(canvas, footprint.BoundingBox, 65, new PreviewViewState());
+            centers.Add(map(footprint.Origin));
+            foreach (var line in footprint.SilkScreen)
+            {
+                edges.Add(new FootprintSnapEdge(map(line.Start), map(line.End)));
+            }
+            foreach (var pad in footprint.Pads)
+            {
+                var projected = AltiumPadProjection.From(footprint, pad);
+                var center = map(projected.SourceCenter);
+                centers.Add(center);
+                var width = Math.Abs(map(new PointUm(projected.SourceCenter.X + projected.Size.Width, projected.SourceCenter.Y)).X - center.X);
+                var height = Math.Abs(map(new PointUm(projected.SourceCenter.X, projected.SourceCenter.Y + projected.Size.Height)).Y - center.Y);
+                AddPadSnapEdges(edges, center, width, height, -projected.RotationDegrees, projected.Shape == AltiumPadPrimitiveShape.Round);
+            }
+        }
+
+        _footprintSnapEdges = edges;
+        _footprintSnapCenters = centers;
+        _footprintSnapVertices = edges.SelectMany(edge => new[] { edge.Start, edge.End }).ToArray();
+        _snapEdgeCanvas = canvas;
+        _snapEdgeFootprint = footprint;
+        _snapEdgeAltiumFootprint = altiumFootprint;
+        _snapEdgeCanvasSize = size;
+    }
+
+    private Point SnapFootprintMeasurementPoint(GpuPreviewSurface canvas, Point point)
+    {
+        if (!ReferenceEquals(_snapEdgeCanvas, canvas) ||
+            (_footprintSnapEdges.Count == 0 && _footprintSnapCenters.Count == 0 && _footprintSnapVertices.Count == 0))
+        {
+            return point;
+        }
+
+        var pointThreshold = 12d / Math.Max(0.01, _footprintPreview.Zoom);
+        var pointDistanceSquared = pointThreshold * pointThreshold;
+        Point? snappedPoint = null;
+        foreach (var center in _footprintSnapCenters)
+        {
+            var distanceSquared = (center - point).LengthSquared;
+            if (distanceSquared < pointDistanceSquared)
+            {
+                pointDistanceSquared = distanceSquared;
+                snappedPoint = center;
+            }
+        }
+        foreach (var vertex in _footprintSnapVertices)
+        {
+            var distanceSquared = (vertex - point).LengthSquared;
+            if (distanceSquared < pointDistanceSquared)
+            {
+                pointDistanceSquared = distanceSquared;
+                snappedPoint = vertex;
+            }
+        }
+        if (snappedPoint is { } pointSnap)
+        {
+            return pointSnap;
+        }
+
+        var edgeThreshold = 10d / Math.Max(0.01, _footprintPreview.Zoom);
+        var maximumDistanceSquared = edgeThreshold * edgeThreshold;
+        var snapped = point;
+        foreach (var edge in _footprintSnapEdges)
+        {
+            var candidate = ClosestPointOnSegment(point, edge.Start, edge.End);
+            var distanceSquared = (candidate - point).LengthSquared;
+            if (distanceSquared < maximumDistanceSquared)
+            {
+                maximumDistanceSquared = distanceSquared;
+                snapped = candidate;
+            }
+        }
+
+        return snapped;
+    }
+
+    private Point ApplyOrthogonalMeasurementSnap(
+        Point start,
+        Point end,
+        out bool isVerticallySnapped,
+        out bool isHorizontallySnapped)
+    {
+        var threshold = 7d / Math.Max(0.01, _footprintPreview.Zoom);
+        isVerticallySnapped = Math.Abs(end.X - start.X) <= threshold;
+        isHorizontallySnapped = Math.Abs(end.Y - start.Y) <= threshold;
+        return new Point(
+            isVerticallySnapped ? start.X : end.X,
+            isHorizontallySnapped ? start.Y : end.Y);
+    }
+
+    private static Point ClosestPointOnSegment(Point point, Point start, Point end)
+    {
+        var segment = end - start;
+        var lengthSquared = segment.LengthSquared;
+        if (lengthSquared < 0.000_001)
+        {
+            return start;
+        }
+
+        var projection = Vector.Multiply(point - start, segment) / lengthSquared;
+        return start + segment * Math.Clamp(projection, 0, 1);
+    }
+
+    private static void AddClosedSnapEdges(List<FootprintSnapEdge> edges, IEnumerable<Point> source)
+    {
+        var points = source.ToArray();
+        for (var index = 1; index < points.Length; index++)
+        {
+            edges.Add(new FootprintSnapEdge(points[index - 1], points[index]));
+        }
+        if (points.Length > 2)
+        {
+            edges.Add(new FootprintSnapEdge(points[^1], points[0]));
+        }
+    }
+
+    private static void AddArcSnapEdges(
+        List<FootprintSnapEdge> edges,
+        Func<AltiumPreviewPoint, Point> map,
+        AltiumPreviewArc arc)
+    {
+        var sweep = NormalizeSweep(arc.EndAngle - arc.StartAngle);
+        var steps = Math.Clamp((int)Math.Ceiling(sweep / 15), 4, 32);
+        var previous = map(PointOnArc(arc.Center, arc.Radius, arc.StartAngle));
+        for (var index = 1; index <= steps; index++)
+        {
+            var point = map(PointOnArc(arc.Center, arc.Radius, arc.StartAngle + sweep * index / steps));
+            edges.Add(new FootprintSnapEdge(previous, point));
+            previous = point;
+        }
+    }
+
+    private static void AddPadSnapEdges(
+        List<FootprintSnapEdge> edges,
+        Point center,
+        double width,
+        double height,
+        double rotationDegrees,
+        bool isRound)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        if (!isRound)
+        {
+            AddClosedSnapEdges(edges,
+            [
+                RotatePoint(center, -width / 2, -height / 2, rotationDegrees),
+                RotatePoint(center, width / 2, -height / 2, rotationDegrees),
+                RotatePoint(center, width / 2, height / 2, rotationDegrees),
+                RotatePoint(center, -width / 2, height / 2, rotationDegrees)
+            ]);
+            return;
+        }
+
+        var points = new Point[24];
+        for (var index = 0; index < points.Length; index++)
+        {
+            var angle = Math.PI * 2 * index / points.Length;
+            points[index] = RotatePoint(center, Math.Cos(angle) * width / 2, Math.Sin(angle) * height / 2, rotationDegrees);
+        }
+        AddClosedSnapEdges(edges, points);
+    }
+
+    private static Point RotatePoint(Point center, double x, double y, double rotationDegrees)
+    {
+        var radians = rotationDegrees * Math.PI / 180;
+        return new Point(
+            center.X + x * Math.Cos(radians) - y * Math.Sin(radians),
+            center.Y + x * Math.Sin(radians) + y * Math.Cos(radians));
+    }
+
     private static double SnapToGrid(double value, double step) =>
         Math.Round(value / Math.Max(1, step), MidpointRounding.AwayFromZero) * Math.Max(1, step);
 
@@ -1009,6 +2177,779 @@ public partial class MainWindow : Window
                 drawing.DrawEllipse(gridBrush, null, new Point(x, y), radius, radius);
             }
         }
+    }
+
+    private static void DrawAltiumSymbol(
+        DrawingContext drawing,
+        GpuPreviewSurface canvas,
+        ComponentRecord component,
+        AltiumSchematicPreviewScene scene,
+        int unitIndex,
+        double effectiveZoom)
+    {
+        var bounds = CalculateAltiumSymbolBounds(scene, unitIndex);
+        var map = CreateAltiumTransform(canvas, bounds, 72, new PreviewViewState());
+        var symbolBrush = new SolidColorBrush(Color.FromRgb(0, 128, 128));
+        var pinBrush = new SolidColorBrush(Color.FromRgb(128, 0, 0));
+        var pins = scene.Pins.Where(pin => BelongsToPart(pin.Part, unitIndex)).ToArray();
+        var labelFontSize = DetermineAltiumSymbolLabelFontSize(pins, map, effectiveZoom);
+        var showPinLabels = labelFontSize * effectiveZoom >= 5.5;
+        var titleAnchor = map(new AltiumPreviewPoint(bounds.MinimumX, bounds.MaximumY));
+        var titleBrush = new SolidColorBrush(Color.FromRgb(0, 64, 128));
+        DrawText(drawing, scene.PartCount == 1 ? "U?" : $"U?{UnitSuffix(unitIndex)}", titleBrush, 11, titleAnchor.X, Math.Max(4, titleAnchor.Y - 35));
+        DrawText(drawing, component.ManufacturerPartNumber, titleBrush, 11, titleAnchor.X, Math.Max(20, titleAnchor.Y - 20));
+
+        foreach (var rectangle in scene.Rectangles.Where(item => BelongsToPart(item.Part, unitIndex)))
+        {
+            var a = map(rectangle.Corner1);
+            var b = map(rectangle.Corner2);
+            var fill = rectangle.Filled && !rectangle.Transparent
+                ? new SolidColorBrush(Color.FromRgb(255, 255, 224))
+                : Brushes.Transparent;
+            drawing.DrawRectangle(fill, new Pen(symbolBrush, 1.2), new Rect(
+                Math.Min(a.X, b.X),
+                Math.Min(a.Y, b.Y),
+                Math.Abs(a.X - b.X),
+                Math.Abs(a.Y - b.Y)));
+        }
+
+        foreach (var polyline in scene.Polylines.Where(item => BelongsToPart(item.Part, unitIndex)))
+        {
+            foreach (var pair in polyline.Points.Zip(polyline.Points.Skip(1)))
+            {
+                AddLine(drawing, map(pair.First), map(pair.Second), symbolBrush, 1.2);
+            }
+        }
+
+        foreach (var arc in scene.Arcs.Where(item => BelongsToPart(item.Part, unitIndex)))
+        {
+            DrawAltiumArc(drawing, map, arc, symbolBrush, 1.2);
+        }
+
+        foreach (var ellipse in scene.Ellipses.Where(item => BelongsToPart(item.Part, unitIndex)))
+        {
+            var center = map(ellipse.Center);
+            var x = map(ellipse.Center with { X = ellipse.Center.X + ellipse.RadiusX });
+            var y = map(ellipse.Center with { Y = ellipse.Center.Y + ellipse.RadiusY });
+            var fill = ellipse.Filled && !ellipse.Transparent ? symbolBrush : Brushes.Transparent;
+            drawing.DrawEllipse(fill, new Pen(symbolBrush, 1.2), center, Math.Abs(x.X - center.X), Math.Abs(y.Y - center.Y));
+        }
+
+        foreach (var label in scene.Labels.Where(item => BelongsToPart(item.Part, unitIndex)))
+        {
+            var location = map(label.Location);
+            DrawText(drawing, label.Text, symbolBrush, 9, location.X, location.Y, rotationDegrees: -90 * label.Orientation);
+        }
+
+        foreach (var pin in pins)
+        {
+            var root = map(pin.Location);
+            var connection = map(AltiumPinConnection(pin));
+            AddLine(drawing, root, connection, pinBrush, 1.2);
+            if (showPinLabels)
+            {
+                DrawAltiumPinLabels(drawing, pin, root, connection, labelFontSize);
+            }
+        }
+    }
+
+    private static Point GetFootprintGridOrigin(
+        GpuPreviewSurface canvas,
+        FootprintModel footprint,
+        AltiumFootprintPreviewScene? altiumFootprint)
+    {
+        if (altiumFootprint is not null)
+        {
+            var bounds = CalculateAltiumFootprintBounds(altiumFootprint, includeOrigin: true);
+            return CreateAltiumTransform(canvas, bounds, 65, new PreviewViewState())(new AltiumPreviewPoint(0, 0));
+        }
+
+        return CreateTransform(canvas, footprint.BoundingBox, 65, new PreviewViewState())(footprint.Origin);
+    }
+
+    private static void DrawAltiumFootprint(
+        DrawingContext drawing,
+        GpuPreviewSurface canvas,
+        AltiumFootprintPreviewScene scene,
+        bool showPadLabels,
+        double labelZoom,
+        bool showDimensions,
+        FootprintMeasurement? measurement)
+    {
+        var bounds = CalculateAltiumFootprintBounds(scene, includeOrigin: true);
+        var geometryBounds = CalculateAltiumFootprintBounds(scene, includeOrigin: false);
+        var map = CreateAltiumTransform(canvas, bounds, 65, new PreviewViewState());
+
+        foreach (var region in scene.Regions.Where(region =>
+                     !IsMaskRegion(region) &&
+                     IsVisibleFootprintGraphicLayer(region.Layer, region) &&
+                     region.Outline.Count >= 3))
+        {
+            var geometry = ClosedGeometry(region.Outline.Select(map));
+            drawing.DrawGeometry(PcbLayerBrush(region.Layer, region), null, geometry);
+        }
+
+        var origin = map(new AltiumPreviewPoint(0, 0));
+        DrawAdOriginMarker(drawing, canvas, origin, labelZoom);
+
+        var padLabels = new List<(string Designator, Point Center, double FontSize)>();
+        foreach (var pad in scene.Pads)
+        {
+            var center = map(pad.Location);
+            var width = Math.Abs(map(pad.Location with { X = pad.Location.X + pad.SizeTop.X }).X - center.X);
+            var height = Math.Abs(map(pad.Location with { Y = pad.Location.Y + pad.SizeTop.Y }).Y - center.Y);
+            var fill = PcbLayerBrush(pad.Layer);
+            drawing.PushTransform(new RotateTransform(-pad.Rotation, center.X, center.Y));
+            switch (pad.ShapeTop)
+            {
+                case 1:
+                    drawing.DrawEllipse(fill, null, center, width / 2, height / 2);
+                    break;
+                case 3:
+                    drawing.DrawGeometry(fill, null, OctagonalPadGeometry(center, width, height));
+                    break;
+                default:
+                    var radius = pad.ShapeTop == 9
+                        ? Math.Min(width, height) * pad.CornerRadiusPercentage / 200d
+                        : 0;
+                    drawing.DrawRoundedRectangle(
+                        fill,
+                        null,
+                        new Rect(center.X - width / 2, center.Y - height / 2, width, height),
+                        radius,
+                        radius);
+                    break;
+            }
+            drawing.Pop();
+
+            if (pad.HoleSize > 0)
+            {
+                DrawAltiumPadHole(drawing, map, pad, center);
+            }
+
+            if (!string.IsNullOrWhiteSpace(pad.Designator) && showPadLabels)
+            {
+                var shortestSide = Math.Min(width, height);
+                var screenFontSize = Math.Clamp(shortestSide * 0.46 * labelZoom, 6, 22);
+                padLabels.Add((pad.Designator, center, screenFontSize / Math.Max(0.01, labelZoom)));
+            }
+        }
+
+        foreach (var track in scene.Tracks.Where(track => IsVisibleFootprintGraphicLayer(track.Layer)))
+        {
+            AddLine(
+                drawing,
+                map(track.Start),
+                map(track.End),
+                PcbLayerBrush(track.Layer),
+                PreviewLineWidth(map, track.Width));
+        }
+
+        foreach (var arc in scene.Arcs.Where(arc => IsVisibleFootprintGraphicLayer(arc.Layer)))
+        {
+            DrawAltiumArc(drawing, map, arc, PcbLayerBrush(arc.Layer), PreviewLineWidth(map, arc.Width));
+        }
+
+        if (showDimensions)
+        {
+            DrawFootprintDimensions(
+                drawing,
+                geometryBounds,
+                point => map(new AltiumPreviewPoint(point.X, point.Y)),
+                labelZoom,
+                AltiumPreviewUnits.RawUnitsPerMillimeter);
+        }
+
+        foreach (var label in padLabels)
+        {
+            DrawText(drawing, label.Designator, Brushes.White, label.FontSize, label.Center.X, label.Center.Y - label.FontSize * 0.65, TextAlignment.Center);
+        }
+
+        DrawFootprintMeasurement(
+            drawing,
+            measurement,
+            labelZoom,
+            Math.Abs(map(new AltiumPreviewPoint((long)Math.Round(AltiumPreviewUnits.RawUnitsPerMillimeter), 0)).X - origin.X));
+    }
+
+    private static void DrawAltiumPadHole(
+        DrawingContext drawing,
+        Func<AltiumPreviewPoint, Point> map,
+        AltiumPreviewPad pad,
+        Point center)
+    {
+        var diameter = Math.Abs(map(pad.Location with { X = pad.Location.X + pad.HoleSize }).X - center.X);
+        var slotLengthRaw = Math.Max(pad.HoleSize, pad.HoleSlotLength);
+        var slotLength = Math.Abs(map(pad.Location with { Y = pad.Location.Y + slotLengthRaw }).Y - center.Y);
+        drawing.PushTransform(new RotateTransform(-pad.HoleRotation, center.X, center.Y));
+        if (pad.HoleType == 2 && slotLengthRaw > pad.HoleSize)
+        {
+            drawing.DrawRoundedRectangle(
+                Brushes.Black,
+                new Pen(Brushes.LightGray, 0.8),
+                new Rect(center.X - diameter / 2, center.Y - slotLength / 2, diameter, slotLength),
+                diameter / 2,
+                diameter / 2);
+        }
+        else if (pad.HoleType == 1)
+        {
+            drawing.DrawRectangle(
+                Brushes.Black,
+                new Pen(Brushes.LightGray, 0.8),
+                new Rect(center.X - diameter / 2, center.Y - diameter / 2, diameter, diameter));
+        }
+        else
+        {
+            drawing.DrawEllipse(Brushes.Black, new Pen(Brushes.LightGray, 0.8), center, diameter / 2, diameter / 2);
+        }
+        drawing.Pop();
+    }
+
+    private static void DrawAltiumArc(
+        DrawingContext drawing,
+        Func<AltiumPreviewPoint, Point> map,
+        AltiumPreviewArc arc,
+        Brush brush,
+        double width)
+    {
+        var center = map(arc.Center);
+        var radiusX = Math.Abs(map(arc.Center with { X = arc.Center.X + arc.Radius }).X - center.X);
+        var radiusY = Math.Abs(map(arc.Center with { Y = arc.Center.Y + arc.Radius }).Y - center.Y);
+        var sweep = NormalizeSweep(arc.EndAngle - arc.StartAngle);
+        if (sweep >= 359.999)
+        {
+            drawing.DrawEllipse(null, CreateContinuousPen(brush, width), center, radiusX, radiusY);
+            return;
+        }
+
+        var start = map(PointOnArc(arc.Center, arc.Radius, arc.StartAngle));
+        var end = map(PointOnArc(arc.Center, arc.Radius, arc.EndAngle));
+        var geometry = new StreamGeometry();
+        using (var context = geometry.Open())
+        {
+            context.BeginFigure(start, false, false);
+            context.ArcTo(
+                end,
+                new Size(radiusX, radiusY),
+                0,
+                sweep > 180,
+                SweepDirection.Clockwise,
+                true,
+                false);
+        }
+        geometry.Freeze();
+        drawing.DrawGeometry(null, CreateContinuousPen(brush, width), geometry);
+    }
+
+    private static void DrawAltiumPinLabels(
+        DrawingContext drawing,
+        AltiumPreviewPin pin,
+        Point root,
+        Point connection,
+        double fontSize)
+    {
+        var numberBrush = new SolidColorBrush(Color.FromRgb(128, 0, 0));
+        var nameBrush = new SolidColorBrush(Color.FromRgb(32, 32, 32));
+        var midpoint = new Point((root.X + connection.X) / 2, (root.Y + connection.Y) / 2);
+        if (pin.ShowDesignator)
+        {
+            var width = EstimateTextWidth(pin.Designator, fontSize, bold: true);
+            DrawText(drawing, pin.Designator, numberBrush, fontSize, midpoint.X - width / 2, midpoint.Y - fontSize - 2);
+        }
+        if (!pin.ShowName || string.IsNullOrWhiteSpace(pin.Name))
+        {
+            return;
+        }
+
+        const double gap = 12;
+        switch (pin.Orientation)
+        {
+            case 0:
+                DrawText(drawing, pin.Name, nameBrush, fontSize, root.X - gap, root.Y - fontSize * 0.75, TextAlignment.Right);
+                break;
+            case 2:
+                DrawText(drawing, pin.Name, nameBrush, fontSize, root.X + gap, root.Y - fontSize * 0.75);
+                break;
+            case 1:
+                DrawText(drawing, pin.Name, nameBrush, fontSize, root.X - fontSize * 0.65, root.Y + gap, rotationDegrees: -90);
+                break;
+            default:
+                DrawText(drawing, pin.Name, nameBrush, fontSize, root.X - fontSize * 0.65, root.Y - gap, rotationDegrees: 90);
+                break;
+        }
+    }
+
+    private static bool ShouldShowAltiumPadLabels(
+        AltiumFootprintPreviewScene scene,
+        GpuPreviewSurface canvas,
+        double zoom)
+    {
+        var sides = scene.Pads
+            .Where(pad => !string.IsNullOrWhiteSpace(pad.Designator))
+            .Select(pad => Math.Min(Math.Abs(pad.SizeTop.X), Math.Abs(pad.SizeTop.Y)))
+            .Where(side => side > 0)
+            .OrderBy(side => side)
+            .ToArray();
+        if (sides.Length == 0 || canvas.ActualWidth <= 0 || canvas.ActualHeight <= 0)
+        {
+            return false;
+        }
+
+        var bounds = CalculateAltiumFootprintBounds(scene, includeOrigin: true);
+        var scale = Math.Min(
+            Math.Max(1, canvas.ActualWidth - 130) / Math.Max(1, bounds.Width),
+            Math.Max(1, canvas.ActualHeight - 130) / Math.Max(1, bounds.Height));
+        return sides[sides.Length / 2] * scale * zoom >= 12;
+    }
+
+    private static double DetermineAltiumSymbolLabelFontSize(
+        IReadOnlyList<AltiumPreviewPin> pins,
+        Func<AltiumPreviewPoint, Point> map,
+        double effectiveZoom)
+    {
+        var minimumSpacing = double.PositiveInfinity;
+        foreach (var side in pins.GroupBy(pin => pin.Orientation))
+        {
+            var positions = side
+                .Select(pin => map(pin.Location))
+                .Select(point => side.Key is 0 or 2 ? point.Y : point.X)
+                .OrderBy(position => position)
+                .ToArray();
+            for (var index = 1; index < positions.Length; index++)
+            {
+                minimumSpacing = Math.Min(minimumSpacing, positions[index] - positions[index - 1]);
+            }
+        }
+
+        var visibleSize = double.IsPositiveInfinity(minimumSpacing)
+            ? 10d
+            : Math.Min(10d, minimumSpacing * effectiveZoom * 0.72);
+        return visibleSize / Math.Max(0.01, effectiveZoom);
+    }
+
+    private static BoundingBoxUm CalculateAltiumSymbolBounds(AltiumSchematicPreviewScene scene, int part)
+    {
+        var bounds = new PreviewBounds();
+        foreach (var pin in scene.Pins.Where(pin => BelongsToPart(pin.Part, part)))
+        {
+            bounds.Include(pin.Location);
+            bounds.Include(AltiumPinConnection(pin));
+        }
+        foreach (var rectangle in scene.Rectangles.Where(item => BelongsToPart(item.Part, part)))
+        {
+            bounds.Include(rectangle.Corner1);
+            bounds.Include(rectangle.Corner2);
+        }
+        foreach (var polyline in scene.Polylines.Where(item => BelongsToPart(item.Part, part)))
+        {
+            bounds.Include(polyline.Points);
+        }
+        foreach (var arc in scene.Arcs.Where(item => BelongsToPart(item.Part, part)))
+        {
+            bounds.IncludeCircle(arc.Center, arc.Radius);
+        }
+        foreach (var ellipse in scene.Ellipses.Where(item => BelongsToPart(item.Part, part)))
+        {
+            bounds.IncludeEllipse(ellipse.Center, ellipse.RadiusX, ellipse.RadiusY);
+        }
+        foreach (var label in scene.Labels.Where(item => BelongsToPart(item.Part, part)))
+        {
+            bounds.Include(label.Location);
+        }
+        return bounds.Finish();
+    }
+
+    private static BoundingBoxUm CalculateAltiumFootprintBounds(AltiumFootprintPreviewScene scene, bool includeOrigin)
+    {
+        var bounds = new PreviewBounds();
+        if (includeOrigin)
+        {
+            bounds.Include(new AltiumPreviewPoint(0, 0));
+        }
+        foreach (var pad in scene.Pads)
+        {
+            var radians = pad.Rotation * Math.PI / 180d;
+            var halfWidth = Math.Abs(pad.SizeTop.X) / 2d;
+            var halfHeight = Math.Abs(pad.SizeTop.Y) / 2d;
+            var extentX = Math.Abs(Math.Cos(radians)) * halfWidth + Math.Abs(Math.Sin(radians)) * halfHeight;
+            var extentY = Math.Abs(Math.Sin(radians)) * halfWidth + Math.Abs(Math.Cos(radians)) * halfHeight;
+            bounds.IncludeSpan(
+                (long)Math.Floor(pad.Location.X - extentX),
+                (long)Math.Ceiling(pad.Location.X + extentX),
+                (long)Math.Floor(pad.Location.Y - extentY),
+                (long)Math.Ceiling(pad.Location.Y + extentY));
+        }
+        foreach (var track in scene.Tracks.Where(track => IsVisibleFootprintGraphicLayer(track.Layer)))
+        {
+            var halfWidth = Math.Abs(track.Width) / 2;
+            bounds.IncludeSpan(
+                Math.Min(track.Start.X, track.End.X) - halfWidth,
+                Math.Max(track.Start.X, track.End.X) + halfWidth,
+                Math.Min(track.Start.Y, track.End.Y) - halfWidth,
+                Math.Max(track.Start.Y, track.End.Y) + halfWidth);
+        }
+        foreach (var arc in scene.Arcs.Where(arc => IsVisibleFootprintGraphicLayer(arc.Layer)))
+        {
+            IncludeAltiumArcBounds(bounds, arc);
+        }
+        foreach (var region in scene.Regions.Where(region =>
+                     !IsMaskRegion(region) &&
+                     IsVisibleFootprintGraphicLayer(region.Layer, region)))
+        {
+            bounds.Include(region.Outline);
+        }
+        return bounds.Finish();
+    }
+
+    private static void IncludeAltiumArcBounds(PreviewBounds bounds, AltiumPreviewArc arc)
+    {
+        var sweep = NormalizeSweep(arc.EndAngle - arc.StartAngle);
+        var halfWidth = Math.Abs(arc.Width) / 2;
+        if (sweep >= 359.999)
+        {
+            bounds.IncludeSpan(
+                arc.Center.X - arc.Radius - halfWidth,
+                arc.Center.X + arc.Radius + halfWidth,
+                arc.Center.Y - arc.Radius - halfWidth,
+                arc.Center.Y + arc.Radius + halfWidth);
+            return;
+        }
+
+        foreach (var angle in new[] { arc.StartAngle, arc.EndAngle, 0d, 90d, 180d, 270d })
+        {
+            if (angle != arc.StartAngle && angle != arc.EndAngle && !AngleFallsWithinSweep(angle, arc.StartAngle, sweep))
+            {
+                continue;
+            }
+
+            var point = PointOnArc(arc.Center, arc.Radius, angle);
+            bounds.IncludeSpan(
+                point.X - halfWidth,
+                point.X + halfWidth,
+                point.Y - halfWidth,
+                point.Y + halfWidth);
+        }
+    }
+
+    private static bool AngleFallsWithinSweep(double angle, double startAngle, double sweep) =>
+        NormalizeAngle(angle - startAngle) <= sweep + 0.000_001;
+
+    private static double NormalizeAngle(double value)
+    {
+        var normalized = value % 360;
+        return normalized < 0 ? normalized + 360 : normalized;
+    }
+
+    private static AltiumPreviewPoint AltiumPinConnection(AltiumPreviewPin pin) => pin.Orientation switch
+    {
+        0 => pin.Location with { X = pin.Location.X + pin.Length },
+        1 => pin.Location with { Y = pin.Location.Y + pin.Length },
+        2 => pin.Location with { X = pin.Location.X - pin.Length },
+        _ => pin.Location with { Y = pin.Location.Y - pin.Length }
+    };
+
+    private static bool BelongsToPart(int ownerPart, int selectedPart) => ownerPart <= 0 || ownerPart == selectedPart;
+
+    private static Func<AltiumPreviewPoint, Point> CreateAltiumTransform(
+        GpuPreviewSurface canvas,
+        BoundingBoxUm box,
+        double margin,
+        PreviewViewState view)
+    {
+        var transform = CreateTransform(canvas, box, margin, view);
+        return point => transform(new PointUm(point.X, point.Y));
+    }
+
+    private static AltiumPreviewPoint PointOnArc(AltiumPreviewPoint center, long radius, double angle)
+    {
+        var radians = angle * Math.PI / 180d;
+        return new AltiumPreviewPoint(
+            center.X + (long)Math.Round(radius * Math.Cos(radians)),
+            center.Y + (long)Math.Round(radius * Math.Sin(radians)));
+    }
+
+    private static double NormalizeSweep(double value)
+    {
+        var normalized = value % 360;
+        if (normalized < 0)
+        {
+            normalized += 360;
+        }
+        return Math.Abs(normalized) < 0.000_001 ? 360 : normalized;
+    }
+
+    private static double PreviewLineWidth(Func<AltiumPreviewPoint, Point> map, long rawWidth)
+    {
+        if (rawWidth <= 0)
+        {
+            return 1;
+        }
+        var origin = map(new AltiumPreviewPoint(0, 0));
+        var edge = map(new AltiumPreviewPoint(rawWidth, 0));
+        return Math.Clamp(Math.Abs(edge.X - origin.X), 0.8, 8);
+    }
+
+    private static void DrawFootprintDimensions(
+        DrawingContext drawing,
+        BoundingBoxUm bounds,
+        Func<PointUm, Point> map,
+        double zoom,
+        double coordinateUnitsPerMillimeter)
+    {
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            return;
+        }
+
+        var safeZoom = Math.Max(0.01, zoom);
+        var strokeWidth = 1.1 / safeZoom;
+        var offset = 24 / safeZoom;
+        var gap = 4 / safeZoom;
+        var arrow = 5 / safeZoom;
+        var fontSize = 10 / safeZoom;
+        var brush = Brushes.White;
+
+        var topLeft = map(new PointUm(bounds.MinimumX, bounds.MaximumY));
+        var bottomLeft = map(new PointUm(bounds.MinimumX, bounds.MinimumY));
+        var topRight = map(new PointUm(bounds.MaximumX, bounds.MaximumY));
+        var horizontalY = topLeft.Y - offset;
+        var verticalX = topLeft.X - offset;
+
+        AddLine(drawing, new Point(topLeft.X, topLeft.Y - gap), new Point(topLeft.X, horizontalY - arrow), brush, strokeWidth);
+        AddLine(drawing, new Point(topRight.X, topRight.Y - gap), new Point(topRight.X, horizontalY - arrow), brush, strokeWidth);
+        AddLine(drawing, new Point(topLeft.X, horizontalY), new Point(topRight.X, horizontalY), brush, strokeWidth);
+        AddLine(drawing, new Point(topLeft.X, horizontalY), new Point(topLeft.X + arrow, horizontalY - arrow / 2), brush, strokeWidth);
+        AddLine(drawing, new Point(topLeft.X, horizontalY), new Point(topLeft.X + arrow, horizontalY + arrow / 2), brush, strokeWidth);
+        AddLine(drawing, new Point(topRight.X, horizontalY), new Point(topRight.X - arrow, horizontalY - arrow / 2), brush, strokeWidth);
+        AddLine(drawing, new Point(topRight.X, horizontalY), new Point(topRight.X - arrow, horizontalY + arrow / 2), brush, strokeWidth);
+        DrawText(
+            drawing,
+            FormatDimension(bounds.Width, coordinateUnitsPerMillimeter),
+            brush,
+            fontSize,
+            (topLeft.X + topRight.X) / 2,
+            horizontalY - fontSize - 3 / safeZoom,
+            TextAlignment.Center);
+
+        AddLine(drawing, new Point(topLeft.X - gap, topLeft.Y), new Point(verticalX - arrow, topLeft.Y), brush, strokeWidth);
+        AddLine(drawing, new Point(bottomLeft.X - gap, bottomLeft.Y), new Point(verticalX - arrow, bottomLeft.Y), brush, strokeWidth);
+        var heightLabel = FormatDimension(bounds.Height, coordinateUnitsPerMillimeter);
+        var heightLabelLength = MeasureTextWidth(heightLabel, fontSize);
+        var verticalCenterY = (topLeft.Y + bottomLeft.Y) / 2;
+        var labelGapHalf = (heightLabelLength + 8 / safeZoom) / 2;
+        if (verticalCenterY - labelGapHalf > topLeft.Y + arrow &&
+            verticalCenterY + labelGapHalf < bottomLeft.Y - arrow)
+        {
+            AddLine(drawing, new Point(verticalX, topLeft.Y), new Point(verticalX, verticalCenterY - labelGapHalf), brush, strokeWidth);
+            AddLine(drawing, new Point(verticalX, verticalCenterY + labelGapHalf), new Point(verticalX, bottomLeft.Y), brush, strokeWidth);
+        }
+        else
+        {
+            AddLine(drawing, new Point(verticalX, topLeft.Y), new Point(verticalX, bottomLeft.Y), brush, strokeWidth);
+        }
+        AddLine(drawing, new Point(verticalX, topLeft.Y), new Point(verticalX - arrow / 2, topLeft.Y + arrow), brush, strokeWidth);
+        AddLine(drawing, new Point(verticalX, topLeft.Y), new Point(verticalX + arrow / 2, topLeft.Y + arrow), brush, strokeWidth);
+        AddLine(drawing, new Point(verticalX, bottomLeft.Y), new Point(verticalX - arrow / 2, bottomLeft.Y - arrow), brush, strokeWidth);
+        AddLine(drawing, new Point(verticalX, bottomLeft.Y), new Point(verticalX + arrow / 2, bottomLeft.Y - arrow), brush, strokeWidth);
+        DrawCenteredRotatedText(
+            drawing,
+            heightLabel,
+            brush,
+            fontSize,
+            verticalX,
+            verticalCenterY,
+            -90);
+    }
+
+    private static void DrawFootprintMeasurement(
+        DrawingContext drawing,
+        FootprintMeasurement? measurement,
+        double zoom,
+        double pixelsPerMillimeter)
+    {
+        if (measurement is null || pixelsPerMillimeter <= 0.000_001)
+        {
+            return;
+        }
+
+        var safeZoom = Math.Max(0.01, zoom);
+        var brush = measurement.IsVerticallySnapped || measurement.IsHorizontallySnapped
+            ? new SolidColorBrush(Color.FromRgb(83, 215, 131))
+            : new SolidColorBrush(Color.FromRgb(126, 220, 255));
+        var lineWidth = 1.2 / safeZoom;
+        var endpointRadius = 3 / safeZoom;
+        var start = measurement.Start;
+        var end = measurement.End;
+        var projectionBrush = new SolidColorBrush(Color.FromArgb(185, 126, 220, 255));
+        var projectionCorner = new Point(end.X, start.Y);
+        AddLine(drawing, start, projectionCorner, projectionBrush, 0.8 / safeZoom);
+        AddLine(drawing, projectionCorner, end, projectionBrush, 0.8 / safeZoom);
+        AddLine(drawing, start, end, brush, lineWidth);
+        if (measurement.IsVerticallySnapped)
+        {
+            var tick = 5 / safeZoom;
+            AddLine(drawing, new Point(start.X - tick, start.Y), new Point(start.X + tick, start.Y), brush, lineWidth);
+            AddLine(drawing, new Point(end.X - tick, end.Y), new Point(end.X + tick, end.Y), brush, lineWidth);
+        }
+        if (measurement.IsHorizontallySnapped)
+        {
+            var tick = 5 / safeZoom;
+            AddLine(drawing, new Point(start.X, start.Y - tick), new Point(start.X, start.Y + tick), brush, lineWidth);
+            AddLine(drawing, new Point(end.X, end.Y - tick), new Point(end.X, end.Y + tick), brush, lineWidth);
+        }
+        drawing.DrawEllipse(Brushes.Transparent, CreateContinuousPen(brush, lineWidth), start, endpointRadius, endpointRadius);
+        drawing.DrawEllipse(Brushes.Transparent, CreateContinuousPen(brush, lineWidth), end, endpointRadius, endpointRadius);
+
+        var lengthMillimeters = (end - start).Length / pixelsPerMillimeter;
+        var horizontalMillimeters = Math.Abs(end.X - start.X) / pixelsPerMillimeter;
+        var verticalMillimeters = Math.Abs(end.Y - start.Y) / pixelsPerMillimeter;
+        var label = $"L {lengthMillimeters:0.###} mm   X {horizontalMillimeters:0.###}   Y {verticalMillimeters:0.###}";
+        var fontSize = 11 / safeZoom;
+        var textWidth = MeasureTextWidth(label, fontSize);
+        var midpoint = new Point((start.X + end.X) / 2, (start.Y + end.Y) / 2);
+        var padding = 4 / safeZoom;
+        var labelHeight = fontSize + padding * 2;
+        var labelTop = midpoint.Y - labelHeight - 6 / safeZoom;
+        var labelRect = new Rect(
+            midpoint.X - textWidth / 2 - padding,
+            labelTop,
+            textWidth + padding * 2,
+            labelHeight);
+        drawing.DrawRoundedRectangle(
+            new SolidColorBrush(Color.FromArgb(220, 18, 28, 34)),
+            null,
+            labelRect,
+            2 / safeZoom,
+            2 / safeZoom);
+        DrawText(drawing, label, brush, fontSize, midpoint.X, labelTop + padding, TextAlignment.Center);
+    }
+
+    private static void DrawAdOriginMarker(
+        DrawingContext drawing,
+        GpuPreviewSurface canvas,
+        Point origin,
+        double viewZoom)
+    {
+        // Altium-style origin: a screen-space circle crossed by two diagonals.
+        // The inverse scale keeps it separate from the footprint geometry.
+        var devicePixel = 1d / VisualTreeHelper.GetDpi(canvas).PixelsPerDip;
+        var scale = Math.Max(0.01, viewZoom);
+        var unit = devicePixel / scale;
+        var radius = 19d * unit;
+        var diagonal = 19d * unit;
+        var width = 0.75d * unit;
+        var brush = new SolidColorBrush(Color.FromRgb(238, 238, 238));
+
+        drawing.DrawEllipse(null, CreateContinuousPen(brush, width), origin, radius, radius);
+        AddLine(drawing, new Point(origin.X - diagonal, origin.Y - diagonal), new Point(origin.X + diagonal, origin.Y + diagonal), brush, width);
+        AddLine(drawing, new Point(origin.X - diagonal, origin.Y + diagonal), new Point(origin.X + diagonal, origin.Y - diagonal), brush, width);
+    }
+
+    private static string FormatDimension(long coordinateUnits, double coordinateUnitsPerMillimeter) =>
+        $"{coordinateUnits / coordinateUnitsPerMillimeter:0.###} mm";
+
+    private static double MeasureTextWidth(string text, double fontSize)
+    {
+        var formatted = new FormattedText(
+            text,
+            CultureInfo.CurrentCulture,
+            FlowDirection.LeftToRight,
+            new Typeface("Microsoft YaHei UI"),
+            fontSize,
+            Brushes.Black,
+            1);
+        return formatted.WidthIncludingTrailingWhitespace;
+    }
+
+    private static void DrawCenteredRotatedText(
+        DrawingContext drawing,
+        string text,
+        Brush brush,
+        double fontSize,
+        double centerX,
+        double centerY,
+        double rotationDegrees)
+    {
+        var formatted = new FormattedText(
+            text,
+            CultureInfo.CurrentCulture,
+            FlowDirection.LeftToRight,
+            new Typeface("Microsoft YaHei UI"),
+            fontSize,
+            brush,
+            1);
+        drawing.PushTransform(new RotateTransform(rotationDegrees, centerX, centerY));
+        drawing.DrawText(
+            formatted,
+            new Point(
+                centerX - formatted.WidthIncludingTrailingWhitespace / 2,
+                centerY - formatted.Height / 2));
+        drawing.Pop();
+    }
+
+    private static Brush PcbLayerBrush(byte layer, AltiumPreviewRegion? region = null)
+    {
+        if (region is not null && HasRegionParameter(region, "V7_LAYER", "TOP"))
+        {
+            return new SolidColorBrush(Color.FromRgb(220, 55, 55));
+        }
+        return layer switch
+        {
+            1 => new SolidColorBrush(Color.FromRgb(220, 55, 55)),
+            32 => new SolidColorBrush(Color.FromRgb(62, 120, 205)),
+            33 or 34 => new SolidColorBrush(Color.FromRgb(242, 210, 0)),
+            74 => new SolidColorBrush(Color.FromRgb(190, 92, 142)),
+            _ => Brushes.DimGray
+        };
+    }
+
+    private static bool IsVisibleFootprintGraphicLayer(byte layer, AltiumPreviewRegion? region = null) =>
+        (region is not null && HasRegionParameter(region, "V7_LAYER", "TOP")) ||
+        layer is 1 or 32 or 33 or 34 or 74;
+
+    private static bool IsMaskRegion(AltiumPreviewRegion region) =>
+        HasRegionParameter(region, "TYPE", "Mask");
+
+    private static bool HasRegionParameter(AltiumPreviewRegion region, string name, string value) =>
+        region.AdditionalParameters.Any(pair =>
+            pair.Count >= 2 &&
+            string.Equals(pair[0], name, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(pair[1], value, StringComparison.OrdinalIgnoreCase));
+
+    private static StreamGeometry ClosedGeometry(IEnumerable<Point> points)
+    {
+        var values = points.ToArray();
+        var geometry = new StreamGeometry();
+        if (values.Length == 0)
+        {
+            return geometry;
+        }
+        using (var context = geometry.Open())
+        {
+            context.BeginFigure(values[0], true, true);
+            context.PolyLineTo(values.Skip(1).ToArray(), true, false);
+        }
+        geometry.Freeze();
+        return geometry;
+    }
+
+    private static StreamGeometry OctagonalPadGeometry(Point center, double width, double height)
+    {
+        var left = center.X - width / 2;
+        var right = center.X + width / 2;
+        var top = center.Y - height / 2;
+        var bottom = center.Y + height / 2;
+        var chamfer = Math.Min(width, height) * 0.25;
+        return ClosedGeometry([
+            new Point(left + chamfer, top),
+            new Point(right - chamfer, top),
+            new Point(right, top + chamfer),
+            new Point(right, bottom - chamfer),
+            new Point(right - chamfer, bottom),
+            new Point(left + chamfer, bottom),
+            new Point(left, bottom - chamfer),
+            new Point(left, top + chamfer)
+        ]);
     }
 
     private static void DrawSymbol(DrawingContext drawing, GpuPreviewSurface canvas, ComponentRecord component, SymbolModel model, int unitIndex, double effectiveZoom)
@@ -1080,7 +3021,9 @@ public partial class MainWindow : Window
         FootprintModel model,
         PreviewViewState view,
         bool showPadLabels,
-        double labelZoom)
+        double labelZoom,
+        bool showDimensions,
+        FootprintMeasurement? measurement)
     {
         // The neutral model and exported PcbLib both use Altium's Y-up
         // coordinates. CreateTransform already converts that to the WPF screen
@@ -1100,8 +3043,7 @@ public partial class MainWindow : Window
         // Draw the coordinate origin below copper. A central exposed pad must keep its
         // actual designator readable instead of being covered by the origin crosshair.
         var origin = map(model.Origin);
-        AddLine(drawing, new Point(origin.X - 4, origin.Y), new Point(origin.X + 4, origin.Y), Brushes.White, 1);
-        AddLine(drawing, new Point(origin.X, origin.Y - 4), new Point(origin.X, origin.Y + 4), Brushes.White, 1);
+        DrawAdOriginMarker(drawing, canvas, origin, labelZoom);
 
         foreach (var pad in model.Pads)
         {
@@ -1154,10 +3096,21 @@ public partial class MainWindow : Window
             }
         }
 
+        if (showDimensions)
+        {
+            DrawFootprintDimensions(drawing, model.BoundingBox, map, labelZoom, 1000d);
+        }
+
         foreach (var label in padLabels)
         {
             DrawText(drawing, label.Designator, Brushes.White, label.FontSize, label.Center.X, label.Center.Y - label.FontSize * 0.65, TextAlignment.Center);
         }
+
+        DrawFootprintMeasurement(
+            drawing,
+            measurement,
+            labelZoom,
+            Math.Abs(map(new PointUm(1000, 0)).X - map(new PointUm(0, 0)).X));
     }
 
     private static bool ShouldShowFootprintPadLabels(FootprintModel model, GpuPreviewSurface canvas, double zoom)
@@ -1277,7 +3230,7 @@ public partial class MainWindow : Window
         foreach (var pin in pins)
         {
             var name = string.IsNullOrWhiteSpace(pin.Name) ? "(未命名)" : pin.Name;
-            var formatted = new FormattedText(name, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), fontSize, Brushes.Black, 1);
+            var formatted = new FormattedText(name, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Microsoft YaHei UI"), fontSize, Brushes.Black, 1);
             widest = Math.Max(widest, formatted.WidthIncludingTrailingWhitespace + 2);
         }
 
@@ -1292,11 +3245,19 @@ public partial class MainWindow : Window
     };
 
     private static void AddLine(DrawingContext drawing, Point start, Point end, Brush brush, double width) =>
-        drawing.DrawLine(new Pen(brush, width), start, end);
+        drawing.DrawLine(CreateContinuousPen(brush, width), start, end);
+
+    private static Pen CreateContinuousPen(Brush brush, double width) => new(brush, width)
+    {
+        StartLineCap = PenLineCap.Round,
+        EndLineCap = PenLineCap.Round,
+        DashCap = PenLineCap.Round,
+        LineJoin = PenLineJoin.Round
+    };
 
     private static void DrawText(DrawingContext drawing, string text, Brush brush, double fontSize, double x, double y, TextAlignment alignment = TextAlignment.Left, double maxWidth = double.PositiveInfinity, double rotationDegrees = 0)
     {
-        var formatted = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), fontSize, brush, 1)
+        var formatted = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Microsoft YaHei UI"), fontSize, brush, 1)
         {
             TextAlignment = alignment,
             Trimming = TextTrimming.CharacterEllipsis
@@ -1447,6 +3408,54 @@ public partial class MainWindow : Window
 
     private sealed record ThreeDScene(Model3DGroup Model, Model3DGroup Visual, Rect3D Bounds);
 
+    private sealed class PreviewBounds
+    {
+        private long? _minimumX;
+        private long? _minimumY;
+        private long? _maximumX;
+        private long? _maximumY;
+
+        public void Include(AltiumPreviewPoint point) =>
+            IncludeSpan(point.X, point.X, point.Y, point.Y);
+
+        public void Include(IEnumerable<AltiumPreviewPoint> points)
+        {
+            foreach (var point in points)
+            {
+                Include(point);
+            }
+        }
+
+        public void IncludeCircle(AltiumPreviewPoint center, long radius) =>
+            IncludeEllipse(center, radius, radius);
+
+        public void IncludeEllipse(AltiumPreviewPoint center, long radiusX, long radiusY) =>
+            IncludeSpan(
+                center.X - Math.Abs(radiusX),
+                center.X + Math.Abs(radiusX),
+                center.Y - Math.Abs(radiusY),
+                center.Y + Math.Abs(radiusY));
+
+        public void IncludeSpan(long minimumX, long maximumX, long minimumY, long maximumY)
+        {
+            _minimumX = _minimumX is null ? minimumX : Math.Min(_minimumX.Value, minimumX);
+            _minimumY = _minimumY is null ? minimumY : Math.Min(_minimumY.Value, minimumY);
+            _maximumX = _maximumX is null ? maximumX : Math.Max(_maximumX.Value, maximumX);
+            _maximumY = _maximumY is null ? maximumY : Math.Max(_maximumY.Value, maximumY);
+        }
+
+        public BoundingBoxUm Finish()
+        {
+            if (_minimumX is null || _minimumY is null || _maximumX is null || _maximumY is null)
+            {
+                return new BoundingBoxUm(-1, -1, 1, 1);
+            }
+            var maximumX = _maximumX.Value == _minimumX.Value ? _maximumX.Value + 1 : _maximumX.Value;
+            var maximumY = _maximumY.Value == _minimumY.Value ? _maximumY.Value + 1 : _maximumY.Value;
+            return new BoundingBoxUm(_minimumX.Value, _minimumY.Value, maximumX, maximumY);
+        }
+    }
+
     private sealed class PreviewViewState
     {
         public double Zoom { get; set; } = 1;
@@ -1466,5 +3475,17 @@ public partial class MainWindow : Window
             DragStartPan = default;
         }
     }
+
+    private sealed record FootprintMeasurement(
+        Point Start,
+        Point End,
+        bool IsVerticallySnapped = false,
+        bool IsHorizontallySnapped = false);
+
+    private sealed record FootprintSnapEdge(Point Start, Point End);
+
+    private readonly record struct ShortcutGesture(Key Key, ModifierKeys Modifiers);
+
+    private sealed record ShortcutBinding(string Name, string Shortcut);
 
 }

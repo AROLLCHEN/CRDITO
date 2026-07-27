@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using Lcsc2Ad.Core.Models;
 using OpenMcdf;
 using OriginalCircuit.Altium.Models.Pcb;
@@ -15,6 +16,57 @@ namespace Lcsc2Ad.Providers.Models;
 /// </summary>
 public static class NpnpDirectLibraryExporter
 {
+    private static readonly JsonSerializerOptions PreviewJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    public static async Task<AltiumPreviewScene> ExportPreviewSceneAsync(
+        string componentName,
+        string symbolSourcePath,
+        string footprintSourcePath,
+        string outputPath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(componentName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(symbolSourcePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(footprintSourcePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        if (!File.Exists(symbolSourcePath) || !File.Exists(footprintSourcePath))
+        {
+            throw new FileNotFoundException("生成精确预览需要有效的原理图和封装源文件。");
+        }
+
+        var backend = ResolveBackendPath();
+        var fullOutputPath = Path.GetFullPath(outputPath);
+        var workingDirectory = Path.GetDirectoryName(fullOutputPath) ?? Directory.GetCurrentDirectory();
+        Directory.CreateDirectory(workingDirectory);
+        await RunBackendAsync(
+            backend,
+            workingDirectory,
+            [
+                "export-preview-source",
+                "--symbol", Path.GetFullPath(symbolSourcePath),
+                "--footprint", Path.GetFullPath(footprintSourcePath),
+                "--component-name", componentName.Trim(),
+                "--output", fullOutputPath,
+                "--force"
+            ],
+            cancellationToken).ConfigureAwait(false);
+
+        await using var stream = File.OpenRead(fullOutputPath);
+        var scene = await JsonSerializer.DeserializeAsync<AltiumPreviewScene>(
+            stream,
+            PreviewJsonOptions,
+            cancellationToken).ConfigureAwait(false);
+        if (scene is not { SchemaVersion: 1, Schematic: not null, Footprint: not null })
+        {
+            throw new InvalidDataException("NPNP 返回了不兼容或不完整的预览场景。");
+        }
+
+        return scene;
+    }
+
     public static async Task<AltiumLibraryExportResult> ExportAsync(
         ComponentRecord component,
         string destinationDirectory,

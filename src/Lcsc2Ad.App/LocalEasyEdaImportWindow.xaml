@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="导入用户授权的 EasyEDA 标准版文件" Height="610" Width="760"
         MinHeight="610" MinWidth="760" WindowStartupLocation="CenterOwner"
-        Background="{StaticResource WindowBrush}" FontFamily="Segoe UI" ResizeMode="NoResize">
+        Background="{StaticResource WindowBrush}" FontFamily="Microsoft YaHei UI" ResizeMode="NoResize">
     <Grid Margin="24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />

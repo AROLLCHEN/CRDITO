@@ -13,6 +13,7 @@ Var
     ConflictPolicy;
     UsePrebuiltLibraries;
     PrebuiltLibrariesDirectlyValidated;
+    ReusePublishedLibraries;
     ExpectedPinCount;
     ExpectedPadCount;
     CurrentPhase;
@@ -230,6 +231,7 @@ Begin
     ConflictPolicy := 'CreateNewVersion';
     UsePrebuiltLibraries := False;
     PrebuiltLibrariesDirectlyValidated := False;
+    ReusePublishedLibraries := False;
     ExpectedPinCount := -1;
     ExpectedPadCount := -1;
     PlaceSchematicAfterImport := False;
@@ -258,6 +260,7 @@ Begin
             UsePrebuiltLibraries := TextEquals(Field(Line, 1), 'PREBUILT') Or
                                     TextEquals(Field(Line, 1), 'PREBUILT_VALIDATED');
             PrebuiltLibrariesDirectlyValidated := TextEquals(Field(Line, 1), 'PREBUILT_VALIDATED');
+            ReusePublishedLibraries := TextEquals(Field(Line, 1), 'PUBLISHED');
         End
         Else If RecordKind(Line) = 'END' Then
         Begin
@@ -344,6 +347,26 @@ Begin
     WriteLog('PcbLib installed in available libraries; pcblib=' + PcbPath);
     RefreshInstalledLibraryIndex;
     EnsurePcbLibraryLoadedForPlacement(PcbPath);
+End;
+
+{ A published-library reuse job never changes the unified-library files.  Once
+  a full registration has loaded that exact PcbLib into both AD's available
+  library index and PCBServer, repeating the install/Refresh All sequence only
+  adds several seconds before the interactive cursor appears.  Do not infer
+  this from the file's existence: require the hidden DXP document and the
+  corresponding PCBServer library to still be alive in this AD session. }
+Function IsPcbLibraryReadyForReuse(PcbPath);
+Var
+    PcbDocument;
+    PcbLibrary;
+Begin
+    Result := False;
+    If Not FileExists(PcbPath) Then Exit;
+    Client.StartServer('PCB');
+    PcbDocument := Client.GetDocumentByPath(PcbPath);
+    If PcbDocument = Nil Then Exit;
+    PcbLibrary := PCBServer.GetPCBLibraryByPath(PcbPath);
+    Result := PcbLibrary <> Nil;
 End;
 
 { The available-library index is separate from project source documents and
@@ -494,6 +517,62 @@ Begin
         SchematicPath + '; pcblib=' + PcbPath);
 End;
 
+{ The fast registration path is deliberately conservative.  It is used only
+  for an IMPORT_IDENTICAL/PUBLISHED task, so the fixed library files have not
+  been replaced.  If the project or PCBServer state was lost (for example after
+  restarting AD), it falls back to the full path below. }
+Procedure ReuseUnifiedLibrariesForPlacement(Project; SchematicPath; PcbPath);
+Var
+    DocumentIndex;
+    ProjectSourceDocument;
+    ProjectSourcePath;
+    SchematicRegistered;
+    PcbRegistered;
+    ProjectSourcesChanged;
+Begin
+    If Project = Nil Then Raise('Cannot reuse unified libraries without a project.');
+    SchematicRegistered := False;
+    PcbRegistered := False;
+    For DocumentIndex := 0 To Project.DM_LogicalDocumentCount - 1 Do
+    Begin
+        ProjectSourceDocument := Project.DM_LogicalDocuments(DocumentIndex);
+        If ProjectSourceDocument <> Nil Then
+        Begin
+            ProjectSourcePath := ProjectSourceDocument.DM_FullPath;
+            If TextEquals(ProjectSourcePath, SchematicPath) Then
+                SchematicRegistered := True;
+            If TextEquals(ProjectSourcePath, PcbPath) Then
+                PcbRegistered := True;
+        End;
+    End;
+
+    ProjectSourcesChanged := False;
+    If Not SchematicRegistered Then
+    Begin
+        Project.DM_AddSourceDocument(SchematicPath);
+        ProjectSourcesChanged := True;
+        WriteLog('Unified SchLib added to project for published reuse; schlib=' + SchematicPath);
+    End;
+    If Not PcbRegistered Then
+    Begin
+        Project.DM_AddSourceDocument(PcbPath);
+        ProjectSourcesChanged := True;
+        WriteLog('Unified PcbLib added to project for published reuse; pcblib=' + PcbPath);
+    End;
+    If ProjectSourcesChanged Then Project.DM_RefreshInWorkspaceForm;
+
+    If IsPcbLibraryReadyForReuse(PcbPath) Then
+    Begin
+        WriteLog('Published library reuse hit; skipped available-library reinstall and index refresh; pcblib=' +
+            PcbPath);
+        Exit;
+    End;
+
+    WriteLog('Published library reuse cache miss; performing full PcbLib registration; pcblib=' +
+        PcbPath);
+    EnsurePcbLibraryAvailableForPlacement(PcbPath);
+End;
+
 Procedure RegisterUnifiedLibrariesForPlacement(SchematicDocument; SchematicPath; PcbPath);
 Var
     Workspace;
@@ -519,12 +598,18 @@ Begin
         ProjectDocument.DM_FullPath + '; project=' + Project.DM_ProjectFullPath);
 
     RemoveLegacyGeneratedLibrariesFromProject(Project, SchematicPath, PcbPath);
-    ReloadUnifiedLibrariesForPlacement(Project, SchematicPath, PcbPath);
+    If ReusePublishedLibraries Then
+        ReuseUnifiedLibrariesForPlacement(Project, SchematicPath, PcbPath)
+    Else
+    Begin
+        ReloadUnifiedLibrariesForPlacement(Project, SchematicPath, PcbPath);
 
-    { OpenDocument inside EnsurePcbLibraryAvailableForPlacement intentionally
-      stays hidden.  Do not call ShowDocument/ShowDocumentDontFocus here: those
-      APIs create the visible PcbLib tab that interrupted earlier placements. }
-    EnsurePcbLibraryAvailableForPlacement(PcbPath);
+        { OpenDocument inside EnsurePcbLibraryAvailableForPlacement intentionally
+          stays hidden.  Do not call ShowDocument/ShowDocumentDontFocus here:
+          those APIs create the visible PcbLib tab that interrupted earlier
+          placements. }
+        EnsurePcbLibraryAvailableForPlacement(PcbPath);
+    End;
     WriteLog('Unified libraries registered for placement; schlib=' +
         SchematicPath + '; pcblib=' + PcbPath);
 End;
@@ -683,44 +768,63 @@ Begin
     If SchematicDocument = Nil Then
         Raise('Open and activate a SchDoc before submitting a placement request.');
     WriteLog('placement-target-resolved');
-    Client.ShowDocument(SchematicDocument);
-    WriteLog('placement-target-shown');
+    { The resident extension has already activated and focused the SchDoc before
+      launching this procedure. Re-showing the same document makes AD restore
+      its saved graphical-view state, which visibly changes the user's zoom.
+      Keep ShowDocument only as a fallback for a manually run script, where no
+      placement target was captured by the extension. }
+    If PlacementSchematicDocument = Nil Then
+    Begin
+        Client.ShowDocument(SchematicDocument);
+        WriteLog('placement-target-shown-fallback');
+    End
+    Else
+        WriteLog('placement-target-kept-active');
     CurrentPhase := 'register-pcblib-in-project';
     RegisterUnifiedLibrariesForPlacement(SchematicDocument, SchematicPath, PcbPath);
-    Client.ShowDocument(SchematicDocument);
 
     { IntegratedLibrary:PlaceLibraryComponent crashes WorkspaceManager in AD 22
       for generated SchLib files. PlaceSchComponent uses SchServer directly and
       is the same path exercised by the strict project-validation workflow. }
     PlacedComponent := Nil;
-    WriteLog('placement-api-begin; schlib=' + SchematicPath + '; component=' + DesignItemId);
-    SchematicDocument.PlaceSchComponent(
-        SchematicPath, DesignItemId, PlacedComponent);
-    WriteLog('placement-api-returned');
-    If PlacedComponent = Nil Then
-        Raise('SchDoc rejected component placement from generated SchLib.');
-    PlacedUnitCount := PlacedComponent.PartCount;
-    If PlacedUnitCount < 1 Then PlacedUnitCount := 1;
-    PlacedComponent.CurrentPartID := 1;
-    CurrentPhase := 'attach-pcb-implementation';
-    AttachPlacedComponentFootprint(PlacedComponent, PcbPath);
-    CurrentPhase := 'annotate-schematic-component';
-    AnnotateGeneratedSchematicComponent(SchematicDocument, PlacedComponent);
-    If PlacedComponent.Designator = Nil Then
-        Raise('Placed component has no designator object.');
-    SharedDesignator := Trim(PlacedComponent.Designator.Text);
-    If (SharedDesignator = '') Or (Pos('?', SharedDesignator) > 0) Then
-        Raise('Placed component could not be assigned a stable designator.');
-    CurrentPhase := 'interactive-schematic-placement';
-    If HasPlacementCursor Then
-    Begin
-        { Align the component's native move anchor with the physical click
-          that armed this job. Without this, AD anchors the mouse at the
-          component's construction location and appears to pull the mouse. }
-        PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY);
-        HasPlacementCursor := False;
-        WriteLog('placement-anchor-set; schematic=' + IntToStr(PlacementCursorX) +
-            ',' + IntToStr(PlacementCursorY));
+    { Keep AD from painting the component at the SchLib origin.  That temporary
+      object expands the editor's visible extents and produces a one-frame
+      auto-zoom before MoveToXY anchors it under the cursor. }
+    SchematicDocument.LockViewUpdate;
+    WriteLog('placement-view-update-locked');
+    Try
+        WriteLog('placement-api-begin; schlib=' + SchematicPath + '; component=' + DesignItemId);
+        SchematicDocument.PlaceSchComponent(
+            SchematicPath, DesignItemId, PlacedComponent);
+        WriteLog('placement-api-returned');
+        If PlacedComponent = Nil Then
+            Raise('SchDoc rejected component placement from generated SchLib.');
+        PlacedUnitCount := PlacedComponent.PartCount;
+        If PlacedUnitCount < 1 Then PlacedUnitCount := 1;
+        PlacedComponent.CurrentPartID := 1;
+        CurrentPhase := 'attach-pcb-implementation';
+        AttachPlacedComponentFootprint(PlacedComponent, PcbPath);
+        CurrentPhase := 'annotate-schematic-component';
+        AnnotateGeneratedSchematicComponent(SchematicDocument, PlacedComponent);
+        If PlacedComponent.Designator = Nil Then
+            Raise('Placed component has no designator object.');
+        SharedDesignator := Trim(PlacedComponent.Designator.Text);
+        If (SharedDesignator = '') Or (Pos('?', SharedDesignator) > 0) Then
+            Raise('Placed component could not be assigned a stable designator.');
+        CurrentPhase := 'interactive-schematic-placement';
+        If HasPlacementCursor Then
+        Begin
+            { Align the component's native move anchor with the physical click
+              that armed this job. Without this, AD anchors the mouse at the
+              component's construction location and appears to pull the mouse. }
+            PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY);
+            HasPlacementCursor := False;
+            WriteLog('placement-anchor-set; schematic=' + IntToStr(PlacementCursorX) +
+                ',' + IntToStr(PlacementCursorY));
+        End;
+    Finally
+        SchematicDocument.UnLockViewUpdate;
+        WriteLog('placement-view-update-unlocked');
     End;
     PlacedComponent.Selection := True;
     SchematicDocument.GraphicallyInvalidate;
@@ -739,20 +843,25 @@ Begin
     For UnitIndex := 2 To PlacedUnitCount Do
     Begin
         PlacedComponent := Nil;
-        WriteLog('placement-api-begin; schlib=' + SchematicPath + '; component=' +
-            DesignItemId + '; unit=' + IntToStr(UnitIndex));
-        SchematicDocument.PlaceSchComponent(
-            SchematicPath, DesignItemId, PlacedComponent);
-        WriteLog('placement-api-returned; unit=' + IntToStr(UnitIndex));
-        If PlacedComponent = Nil Then
-            Raise('SchDoc rejected component unit ' + IntToStr(UnitIndex) +
-                ' placement from generated SchLib.');
-        PlacedComponent.CurrentPartID := UnitIndex;
-        If PlacedComponent.Designator = Nil Then
-            Raise('Placed component unit ' + IntToStr(UnitIndex) +
-                ' has no designator object.');
-        PlacedComponent.Designator.Text := SharedDesignator;
-        AttachPlacedComponentFootprint(PlacedComponent, PcbPath);
+        SchematicDocument.LockViewUpdate;
+        Try
+            WriteLog('placement-api-begin; schlib=' + SchematicPath + '; component=' +
+                DesignItemId + '; unit=' + IntToStr(UnitIndex));
+            SchematicDocument.PlaceSchComponent(
+                SchematicPath, DesignItemId, PlacedComponent);
+            WriteLog('placement-api-returned; unit=' + IntToStr(UnitIndex));
+            If PlacedComponent = Nil Then
+                Raise('SchDoc rejected component unit ' + IntToStr(UnitIndex) +
+                    ' placement from generated SchLib.');
+            PlacedComponent.CurrentPartID := UnitIndex;
+            If PlacedComponent.Designator = Nil Then
+                Raise('Placed component unit ' + IntToStr(UnitIndex) +
+                    ' has no designator object.');
+            PlacedComponent.Designator.Text := SharedDesignator;
+            AttachPlacedComponentFootprint(PlacedComponent, PcbPath);
+        Finally
+            SchematicDocument.UnLockViewUpdate;
+        End;
         PlacedComponent.Selection := True;
         SchematicDocument.GraphicallyInvalidate;
         WriteLog('interactive-placement-begin; unit=' + IntToStr(UnitIndex) + '/' +
@@ -2010,6 +2119,25 @@ Begin
     LoadBridge;
     LoadPlacementCursor;
     WriteLog('Job claimed: ' + JobPath + '; component=' + DesignItemId);
+    If ReusePublishedLibraries Then
+    Begin
+        CurrentPhase := 'reuse-published-libraries';
+        CompleteResult := RunHost('complete-existing --job ' + QuoteArg(JobPath) +
+            ' --schlib ' + QuoteArg(TargetRoot + '\LCSC2AD.SchLib') +
+            ' --pcblib ' + QuoteArg(TargetRoot + '\LCSC2AD.PcbLib'));
+        If Copy(CompleteResult, 1, 10) <> 'COMPLETED' + #9 Then
+            Raise('Unexpected published-library reuse response: ' + CompleteResult);
+        CompletedJobPath := Field(CompleteResult, 1);
+        FinalSchematicPath := Field(CompleteResult, 2);
+        FinalPcbPath := Field(CompleteResult, 3);
+        CompletionCode := Field(CompleteResult, 4);
+        If (CompletedJobPath = '') Or (FinalSchematicPath = '') Or (FinalPcbPath = '') Then
+            Raise('Published-library reuse response is missing library paths: ' + CompleteResult);
+        PlaceSchematicComponent(FinalSchematicPath, FinalPcbPath);
+        WriteLog('Reused published libraries; completion=' + CompletionCode +
+            '; schlib=' + FinalSchematicPath + '; pcblib=' + FinalPcbPath);
+        Exit;
+    End;
     OutputPath := JobPath + '\library-output';
     If DirectoryExists(OutputPath) Then
         Raise('Staging output already exists: ' + OutputPath);

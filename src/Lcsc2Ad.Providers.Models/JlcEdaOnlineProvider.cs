@@ -139,6 +139,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         SymbolModel? symbol = null;
         FootprintModel? footprint = null;
         ThreeDModel? threeDModel = null;
+        AltiumPreviewScene? previewScene = null;
         string? symbolPath = null;
         string? footprintPath = null;
         string? stepPath = null;
@@ -251,12 +252,39 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         parameters["JLC EDA 3D UUID"] = modelUuid ?? string.Empty;
         parameters["Online model mode"] = "Experimental, user initiated, cached";
 
+        if (!string.IsNullOrWhiteSpace(symbolPath) && File.Exists(symbolPath) &&
+            !string.IsNullOrWhiteSpace(footprintPath) && File.Exists(footprintPath))
+        {
+            try
+            {
+                var previewPath = Path.Combine(
+                    componentCache,
+                    $"{SanitizeFileName(normalized)}.altium-preview.json");
+                previewScene = await NpnpDirectLibraryExporter.ExportPreviewSceneAsync(
+                    baseComponent.ManufacturerPartNumber,
+                    symbolPath,
+                    footprintPath,
+                    previewPath,
+                    cancellationToken).ConfigureAwait(false);
+                parameters["Preview scene"] = "NPNP post-conversion Altium primitives";
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException)
+            {
+                parameters["Preview scene fallback"] = exception.Message;
+            }
+        }
+
         var compositeHash = Sha256(string.Join("|", contentHashes.Prepend(baseComponent.ContentHash)));
         var component = baseComponent with
         {
             Parameters = parameters,
             Symbol = symbol,
             Footprint = footprint,
+            PreviewScene = previewScene,
             ThreeDModel = threeDModel,
             ModelVersion = "easyeda-pro-symbol-1.1-footprint-1.8-model-transform-1.0",
             ContentHash = compositeHash,

@@ -17,6 +17,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
         Assert.Equal(60, settings.SupplyCacheSeconds);
         Assert.Equal(24, settings.MetadataCacheHours);
         Assert.Equal(paths.Libraries, settings.LibraryRoot, ignoreCase: true);
+        Assert.False(settings.ShowDebugInformation);
     }
 
     [Fact]
@@ -31,7 +32,8 @@ public sealed class JsonSettingsStoreTests : IDisposable
             MetadataCacheHours = 12,
             LibraryRoot = Path.Combine(_root, "libraries"),
             InStockOnly = true,
-            EdaModelOnly = true
+            EdaModelOnly = true,
+            ShowDebugInformation = true
         };
 
         await store.SaveAsync(expected);

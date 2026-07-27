@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using Lcsc2Ad.Core.Models;
 using Lcsc2Ad.Core.Providers;
 using Lcsc2Ad.Core.Validation;
@@ -16,6 +17,7 @@ namespace Lcsc2Ad.App.ViewModels;
 public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 {
     private const int InitialOnlineSearchPages = 5;
+    private const string JlcEdaDataSourceDisplayName = "嘉立创EDA在线模型";
     private readonly AppDataPaths _paths = new();
     private readonly IComponentMetadataProvider _mockProvider;
     private readonly AtomicJobWriter _jobWriter;
@@ -36,9 +38,10 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _isLoadingMore;
     private string? _onlineSearchKey;
     private string _query = "0603";
-    private string _selectedDataSource = "Mock 离线数据";
+    private string _selectedDataSource = JlcEdaDataSourceDisplayName;
     private bool _inStockOnly;
     private bool _hasEdaModelOnly = true;
+    private bool _showDebugInformation;
     private bool _isLoadingSelectedModel;
     private ComponentRecord? _selectedComponent;
     private string _statusMessage = "尚未创建任务；点击按钮后将原子写入 %LOCALAPPDATA%\\LCSC2AD\\jobs\\pending。";
@@ -79,7 +82,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     public ObservableCollection<ComponentRecord> Results { get; } = [];
-    public IReadOnlyList<string> DataSources { get; } = ["Mock 离线数据", JlcEdaOnlineProvider.SourceName, "LCSC 官方 API"];
+    public IReadOnlyList<string> DataSources { get; } = [JlcEdaDataSourceDisplayName, "LCSC 官方 API"];
     public IReadOnlyList<ConflictPolicyOption> ConflictPolicies { get; }
     public AsyncCommand SearchCommand { get; }
     public AsyncCommand ForceRefreshCommand { get; }
@@ -108,7 +111,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                 {
                     HasEdaModelOnly = false;
                 }
-                else if (value == JlcEdaOnlineProvider.SourceName)
+                else if (value == JlcEdaDataSourceDisplayName)
                 {
                     HasEdaModelOnly = true;
                 }
@@ -185,7 +188,34 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         return candidate;
     }
 
-    public string StatusMessage { get => _statusMessage; private set => SetProperty(ref _statusMessage, value); }
+    public string StatusMessage
+    {
+        get => _statusMessage;
+        private set
+        {
+            if (SetProperty(ref _statusMessage, value))
+            {
+                OnPropertyChanged(nameof(DisplayStatusMessage));
+            }
+        }
+    }
+
+    public string DisplayStatusMessage => ShowDebugInformation
+        ? StatusMessage
+        : ToReleaseStatusMessage(StatusMessage);
+
+    public bool ShowDebugInformation
+    {
+        get => _showDebugInformation;
+        set
+        {
+            if (SetProperty(ref _showDebugInformation, value))
+            {
+                OnPropertyChanged(nameof(DisplayStatusMessage));
+                _ = SaveSettingsSafelyAsync();
+            }
+        }
+    }
     public bool IsLoadingMore { get => _isLoadingMore; private set => SetProperty(ref _isLoadingMore, value); }
     public bool IsLoadingSelectedModel { get => _isLoadingSelectedModel; private set => SetProperty(ref _isLoadingSelectedModel, value); }
     public string ValidationSummary { get => _validationSummary; private set => SetProperty(ref _validationSummary, value); }
@@ -209,11 +239,20 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     public Task InitializeAsync() => _initialization.Value;
 
+    public UserInterfacePreferences UserInterfacePreferences => _settings.UserInterface;
+
+    public Task SaveUserInterfacePreferencesAsync(UserInterfacePreferences preferences)
+    {
+        ArgumentNullException.ThrowIfNull(preferences);
+        _settings = _settings with { UserInterface = preferences };
+        return _settingsStore.SaveAsync(BuildCurrentSettings());
+    }
+
     public async Task SearchAsync() => await SearchAsync(forceRefresh: false);
 
     public async Task LoadMoreResultsAsync()
     {
-        if (SelectedDataSource != JlcEdaOnlineProvider.SourceName || !_onlineSearchHasMore || string.IsNullOrEmpty(_onlineSearchKey))
+        if (SelectedDataSource != JlcEdaDataSourceDisplayName || !_onlineSearchHasMore || string.IsNullOrEmpty(_onlineSearchKey))
         {
             return;
         }
@@ -319,7 +358,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         var selected = SelectedComponent;
         if (selected is null ||
             !string.Equals(selected.Source, JlcEdaOnlineProvider.SourceName, StringComparison.Ordinal) ||
-            selected is { Symbol: not null, Footprint: not null })
+            selected is { Symbol: not null, Footprint: not null, PreviewScene: not null })
         {
             return;
         }
@@ -459,7 +498,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             StatusMessage = $"正在从 {SelectedDataSource} 搜索…";
             var searchQuery = new SearchQuery(Query, InStockOnly, HasEdaModelOnly, forceRefresh);
             SearchResult result;
-            if (SelectedDataSource == JlcEdaOnlineProvider.SourceName)
+            if (SelectedDataSource == JlcEdaDataSourceDisplayName)
             {
                 var page = await _jlcEdaProvider.SearchPageAsync(searchQuery, 1, cancellation.Token);
                 var items = page.Items.ToList();
@@ -614,7 +653,14 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             // validation run. AD is activated only after the atomic job exists.
             var altiumActivated = false;
             AltiumLibraryExportResult? prebuilt = null;
-            if (SelectedDataSource == JlcEdaOnlineProvider.SourceName)
+            var reusePublishedLibraries = placeSchematicAfterImport &&
+                                          SelectedConflictPolicy.Value == ImportConflictPolicy.CreateNewVersion &&
+                                          await HasPublishedLibraryForComponentAsync(SelectedComponent);
+            if (reusePublishedLibraries)
+            {
+                StatusMessage = $"{SelectedComponent.SourcePartId} 已命中已验证统一库，跳过 NPNP 生成和重复校验。";
+            }
+            else if (SelectedDataSource == JlcEdaDataSourceDisplayName)
             {
                 StatusMessage = $"正在用 NPNP 生成并严格校验 {SelectedComponent.SourcePartId} 的 AD 库...";
                 var bundle = await _jlcEdaProvider.GetBundleAsync(SelectedComponent.SourcePartId);
@@ -629,11 +675,13 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     componentName: AltiumBridgeSerializer.GetDesignItemId(bundle.Component),
                     footprintName: AltiumBridgeSerializer.GetFootprintName(bundle.Component));
             }
-            var differenceBase = _existingComponentForConflict is not null &&
-                                 string.Equals(_existingComponentForConflict.Source, SelectedComponent.Source, StringComparison.Ordinal) &&
-                                 string.Equals(_existingComponentForConflict.SourcePartId, SelectedComponent.SourcePartId, StringComparison.Ordinal)
-                ? _existingComponentForConflict
-                : null;
+            var differenceBase = reusePublishedLibraries
+                ? SelectedComponent
+                : _existingComponentForConflict is not null &&
+                  string.Equals(_existingComponentForConflict.Source, SelectedComponent.Source, StringComparison.Ordinal) &&
+                  string.Equals(_existingComponentForConflict.SourcePartId, SelectedComponent.SourcePartId, StringComparison.Ordinal)
+                    ? _existingComponentForConflict
+                    : null;
             var path = await _jobWriter.CreatePendingAsync(
                 SelectedComponent,
                 new ImportJobOptions
@@ -645,7 +693,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     PrebuiltSchematicLibraryPath = prebuilt?.SchematicLibraryPath,
                     PrebuiltPcbLibraryPath = prebuilt?.PcbLibraryPath,
                     PrebuiltLibrariesDirectlyValidated = prebuilt is not null,
-                    PrebuiltValidationReportPath = prebuilt?.ValidationReportPath
+                    PrebuiltValidationReportPath = prebuilt?.ValidationReportPath,
+                    ReusePublishedLibraries = reusePublishedLibraries
                 });
             if (placeSchematicAfterImport)
             {
@@ -675,7 +724,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                 Properties = new Dictionary<string, object?>
                 {
                     ["altiumActivationRequested"] = placeSchematicAfterImport,
-                    ["altiumActivated"] = altiumActivated
+                    ["altiumActivated"] = altiumActivated,
+                    ["reusedPublishedLibraries"] = reusePublishedLibraries
                 }
             });
         }
@@ -697,6 +747,52 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    private async Task<bool> HasPublishedLibraryForComponentAsync(ComponentRecord component)
+    {
+        if (!File.Exists(_paths.UnifiedSchematicLibrary) || !File.Exists(_paths.UnifiedPcbLibrary) ||
+            !Directory.Exists(_paths.JobsCompleted))
+        {
+            return false;
+        }
+
+        var expectedLibraryHash = AltiumBridgeSerializer.ComputeLibraryContentHash(component.ContentHash);
+        foreach (var completedJob in Directory.EnumerateDirectories(_paths.JobsCompleted)
+                     .OrderDescending(StringComparer.Ordinal))
+        {
+            var bridgePath = Path.Combine(completedJob, AltiumBridgeSerializer.FileName);
+            if (!File.Exists(bridgePath))
+            {
+                continue;
+            }
+
+            try
+            {
+                var lines = await File.ReadAllLinesAsync(bridgePath, Encoding.Unicode);
+                var fields = lines
+                    .Select(line => line.Split('\t'))
+                    .FirstOrDefault(values => values.Length >= 8 && values[0] == "COMPONENT");
+                if (fields is null ||
+                    !string.Equals(fields[1], component.Source, StringComparison.Ordinal) ||
+                    !string.Equals(fields[2], component.SourcePartId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                return string.Equals(fields[7], expectedLibraryHash, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (IOException)
+            {
+                // A concurrent AD completion may still be moving this job directory.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Treat an inaccessible receipt as a cache miss and regenerate safely.
+            }
+        }
+
+        return false;
+    }
+
     private bool CanCreateJob() => SelectedComponent is { Symbol: not null, Footprint: not null } component &&
                                    ModelValidator.Validate(component).CanImport;
 
@@ -707,7 +803,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             return _mockProvider;
         }
 
-        if (SelectedDataSource == JlcEdaOnlineProvider.SourceName)
+        if (SelectedDataSource == JlcEdaDataSourceDisplayName)
         {
             return _jlcEdaProvider;
         }
@@ -744,17 +840,67 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             : DataSources[0];
         _inStockOnly = settings.InStockOnly;
         _hasEdaModelOnly = settings.EdaModelOnly;
+        _showDebugInformation = settings.ShowDebugInformation;
         OnPropertyChanged(nameof(SelectedDataSource));
         OnPropertyChanged(nameof(InStockOnly));
         OnPropertyChanged(nameof(HasEdaModelOnly));
+        OnPropertyChanged(nameof(ShowDebugInformation));
+        OnPropertyChanged(nameof(DisplayStatusMessage));
     }
 
-    private Task SaveSettingsSafelyAsync() => ExecuteSafelyAsync(() => _settingsStore.SaveAsync(_settings with
+    private AppSettings BuildCurrentSettings() => _settings with
     {
+        SchemaVersion = 2,
         SelectedSource = SelectedDataSource,
         InStockOnly = InStockOnly,
-        EdaModelOnly = HasEdaModelOnly
-    }));
+        EdaModelOnly = HasEdaModelOnly,
+        ShowDebugInformation = ShowDebugInformation
+    };
+
+    private Task SaveSettingsSafelyAsync() => ExecuteSafelyAsync(() => _settingsStore.SaveAsync(BuildCurrentSettings()));
+
+    private static string ToReleaseStatusMessage(string status)
+    {
+        if (string.IsNullOrWhiteSpace(status) || status.StartsWith("尚未创建任务", StringComparison.Ordinal))
+        {
+            return "准备就绪";
+        }
+
+        if (status.Contains("搜索", StringComparison.Ordinal))
+        {
+            return status.Contains("正在", StringComparison.Ordinal) ? "正在搜索器件…" : "搜索完成";
+        }
+
+        if (status.Contains("加载", StringComparison.Ordinal))
+        {
+            if (status.Contains("失败", StringComparison.Ordinal))
+            {
+                return "加载失败，请检查网络后重试";
+            }
+
+            return status.Contains("完成", StringComparison.Ordinal) ? "器件模型已加载" : "正在加载器件模型…";
+        }
+
+        if (status.Contains("导出", StringComparison.Ordinal))
+        {
+            return status.Contains("正在", StringComparison.Ordinal) ? "正在导出 AD 库…" : "AD 库已导出";
+        }
+
+        if (status.Contains("任务创建失败", StringComparison.Ordinal) ||
+            status.StartsWith("E_", StringComparison.Ordinal))
+        {
+            return "操作未完成，请检查网络或在设置中开启调试信息";
+        }
+
+        if (status.Contains("放置", StringComparison.Ordinal) || status.Contains("任务", StringComparison.Ordinal))
+        {
+            return status.Contains("失败", StringComparison.Ordinal)
+                ? "放置任务未完成，请重试"
+                : "放置任务已创建";
+        }
+
+        return "操作已完成";
+    }
 
     private Task WriteFailureLogSafelyAsync(string operation, string errorCode, Exception exception, long durationMs) =>
         WriteLogSafelyAsync(new StructuredLogEntry

@@ -452,8 +452,14 @@ namespace CSharpPlugin
             }
 
             var designItemId = ReadBridgeDesignItemId(jobPath);
-            ActivateHostWindow();
-            FocusActiveSchematicView();
+            if (!canvasClickPoint.HasValue)
+            {
+                // Manual toolbar dispatch may need to recover the host focus.
+                // Automatic dispatch follows a real click in the active SchDoc,
+                // so focusing that same view again can disturb its live zoom.
+                ActivateHostWindow();
+                FocusActiveSchematicView();
+            }
             if (canvasClickPoint.HasValue &&
                 TryGetSchematicLocation(canvasClickPoint.Value, out var cursorX, out var cursorY))
             {
@@ -591,17 +597,26 @@ namespace CSharpPlugin
                 return;
             }
 
-            ShowWindow(handle, ShowWindowNormal);
+            // Showing a maximized AD window with SW_SHOWNORMAL exits its
+            // maximized/full-screen layout. Restore only a minimized window;
+            // SetForegroundWindow is sufficient for every visible state.
+            if (IsIconic(handle))
+            {
+                ShowWindow(handle, ShowWindowRestore);
+            }
             SetForegroundWindow(handle);
         }
 
-        private const int ShowWindowNormal = 1;
+        private const int ShowWindowRestore = 9;
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();

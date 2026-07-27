@@ -21,6 +21,11 @@ public sealed record ImportJobOptions
     public string? PrebuiltPcbLibraryPath { get; init; }
     public bool PrebuiltLibrariesDirectlyValidated { get; init; }
     public string? PrebuiltValidationReportPath { get; init; }
+    /// <summary>
+    /// Reuse the already published unified libraries for a placement whose
+    /// component content and library generator version are known to match.
+    /// </summary>
+    public bool ReusePublishedLibraries { get; init; }
 }
 
 public sealed class ImportJobPolicyException(string code, string message) : InvalidOperationException(message)

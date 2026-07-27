@@ -94,6 +94,13 @@ public sealed class AtomicJobWriter
         {
             throw new InvalidOperationException("Directly validated prebuilt libraries require a validation report.");
         }
+        if (options.ReusePublishedLibraries &&
+            (hasPrebuiltSchLib || !options.PlaceSchematicAfterImport ||
+             options.ConflictPolicy != ImportConflictPolicy.CreateNewVersion ||
+             difference is not { IsIdentical: true }))
+        {
+            throw new InvalidOperationException("Published library reuse requires a content-identical CreateNewVersion placement job.");
+        }
 
         var jobId = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}";
         var temporaryDirectory = Path.Combine(_paths.Temp, jobId);
@@ -148,6 +155,7 @@ public sealed class AtomicJobWriter
                 options.PlaceSchematicAfterImport,
                 hasPrebuiltSchLib,
                 options.PrebuiltLibrariesDirectlyValidated,
+                options.ReusePublishedLibraries,
                 cancellationToken);
             await File.WriteAllTextAsync(
                 Path.Combine(temporaryDirectory, "preview-symbol.svg"),

@@ -224,6 +224,10 @@ public sealed class ImportJobQueue
             throw new InvalidOperationException(
                 "Only CreateNewVersion jobs can reuse an existing published library.");
         }
+        if (!target.ReusePublishedLibraries)
+        {
+            throw new InvalidOperationException("The claimed job is not marked for published-library reuse.");
+        }
 
         var schematic = ResolveExistingPublishedLibraryPath(
             target,
@@ -355,6 +359,11 @@ public sealed class ImportJobQueue
         {
             throw new InvalidOperationException("CompareThenDecide 策略必须在桌面端完成决策后才能提交 AD 任务。");
         }
+        if (target.ReusePublishedLibraries)
+        {
+            throw new InvalidOperationException(
+                "A published-library reuse job must be completed with complete-existing; refusing duplicate generation.");
+        }
 
         var merged = await libraryMerger.MergeAsync(
             target.LibraryRoot,
@@ -426,7 +435,16 @@ public sealed class ImportJobQueue
         var conflictPolicy = target.Length >= 5 && Enum.TryParse<ImportConflictPolicy>(Unescape(target[4]), ignoreCase: true, out var parsedPolicy)
             ? parsedPolicy
             : ImportConflictPolicy.CreateNewVersion;
-        return new BridgeTarget(Unescape(target[1]), Unescape(target[2]), Unescape(component[7]), conflictPolicy);
+        var librarySource = lines.Select(line => line.Split('\t'))
+            .SingleOrDefault(fields => fields.Length >= 2 && fields[0] == "LIBRARY_SOURCE");
+        var reusePublishedLibraries = librarySource is not null &&
+                                      string.Equals(Unescape(librarySource[1]), "PUBLISHED", StringComparison.OrdinalIgnoreCase);
+        return new BridgeTarget(
+            Unescape(target[1]),
+            Unescape(target[2]),
+            Unescape(component[7]),
+            conflictPolicy,
+            reusePublishedLibraries);
     }
 
     private static string Unescape(string value)
@@ -464,7 +482,8 @@ public sealed class ImportJobQueue
         string LibraryRoot,
         string DesignItemId,
         string ContentHash,
-        ImportConflictPolicy ConflictPolicy);
+        ImportConflictPolicy ConflictPolicy,
+        bool ReusePublishedLibraries);
 
     private string ResolveProcessingJob(string value)
     {

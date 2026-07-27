@@ -69,6 +69,75 @@ pub fn build_component_from_payload_with_metadata(
     build_component(payload, component_name, metadata)
 }
 
+/// Returns the exact primitives produced by the SchLib conversion pipeline.
+/// Coordinates are Altium raw schematic coordinates, so the desktop renderer
+/// does not need to repeat any EasyEDA orientation or pagination rules.
+pub fn build_preview_scene_from_payload(payload: &Value, component_name: &str) -> Result<Value> {
+    let component = build_component_from_payload(payload, component_name)?;
+    Ok(serde_json::json!({
+        "name": component.name,
+        "part_count": component.part_count,
+        "pins": component.pins.iter().map(|pin| serde_json::json!({
+            "designator": pin.designator,
+            "name": pin.name,
+            "location": { "x": pin.location.x_raw, "y": pin.location.y_raw },
+            "length": pin.length_raw,
+            "orientation": pin.orientation,
+            "electrical_type": pin.electrical_type,
+            "show_name": pin.show_name,
+            "show_designator": pin.show_designator,
+            "color_bgr": pin.color_bgr,
+            "part": pin.owner_part_id
+        })).collect::<Vec<_>>(),
+        "rectangles": component.rectangles.iter().map(|rectangle| serde_json::json!({
+            "corner1": { "x": rectangle.corner1.x_raw, "y": rectangle.corner1.y_raw },
+            "corner2": { "x": rectangle.corner2.x_raw, "y": rectangle.corner2.y_raw },
+            "color_bgr": rectangle.color_bgr,
+            "fill_color_bgr": rectangle.fill_color_bgr,
+            "filled": rectangle.is_filled,
+            "transparent": rectangle.is_transparent,
+            "line_width": rectangle.line_width_index,
+            "part": rectangle.owner_part_id
+        })).collect::<Vec<_>>(),
+        "polylines": component.polylines.iter().map(|polyline| serde_json::json!({
+            "points": polyline.points.iter().map(|point| serde_json::json!({
+                "x": point.x_raw,
+                "y": point.y_raw
+            })).collect::<Vec<_>>(),
+            "color_bgr": polyline.color_bgr,
+            "line_width": polyline.line_width_index,
+            "part": polyline.owner_part_id
+        })).collect::<Vec<_>>(),
+        "arcs": component.arcs.iter().map(|arc| serde_json::json!({
+            "center": { "x": arc.center.x_raw, "y": arc.center.y_raw },
+            "radius": arc.radius_raw,
+            "start_angle": arc.start_angle,
+            "end_angle": arc.end_angle,
+            "color_bgr": arc.color_bgr,
+            "line_width": arc.line_width_index,
+            "part": arc.owner_part_id
+        })).collect::<Vec<_>>(),
+        "ellipses": component.ellipses.iter().map(|ellipse| serde_json::json!({
+            "center": { "x": ellipse.center.x_raw, "y": ellipse.center.y_raw },
+            "radius_x": ellipse.radius_x_raw,
+            "radius_y": ellipse.radius_y_raw,
+            "color_bgr": ellipse.color_bgr,
+            "fill_color_bgr": ellipse.fill_color_bgr,
+            "filled": ellipse.is_filled,
+            "transparent": ellipse.is_transparent,
+            "line_width": ellipse.line_width_index,
+            "part": ellipse.owner_part_id
+        })).collect::<Vec<_>>(),
+        "labels": component.labels.iter().map(|label| serde_json::json!({
+            "text": label.text,
+            "location": { "x": label.location.x_raw, "y": label.location.y_raw },
+            "orientation": label.orientation,
+            "color_bgr": label.color_bgr,
+            "part": label.owner_part_id
+        })).collect::<Vec<_>>()
+    }))
+}
+
 fn build_component(
     payload: &Value,
     component_name: &str,

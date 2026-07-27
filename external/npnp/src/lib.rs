@@ -7,6 +7,7 @@ pub mod lceda;
 pub mod lcsc;
 pub mod merge;
 pub mod pcblib;
+pub mod preview;
 pub mod schlib;
 pub mod util;
 pub mod workflow;

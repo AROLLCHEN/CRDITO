@@ -32,7 +32,13 @@ internal static class AltiumWindowActivator
         }
 
         GetWindowThreadProcessId(target, out var targetProcessId);
-        ShowWindowAsync(target, ShowWindowRestore);
+        // SW_RESTORE also restores a maximized window to its normal bounds.
+        // Only use it for an actually minimized AD window so foreground
+        // activation preserves the user's maximized/full-screen layout.
+        if (IsIconic(target))
+        {
+            ShowWindowAsync(target, ShowWindowRestore);
+        }
         if (SetForegroundWindow(target) && IsProcessForeground(targetProcessId))
         {
             return true;
@@ -132,6 +138,9 @@ internal static class AltiumWindowActivator
 
     [DllImport("user32.dll")]
     private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);

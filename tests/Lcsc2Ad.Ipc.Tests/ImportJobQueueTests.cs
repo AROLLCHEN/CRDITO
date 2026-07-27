@@ -165,7 +165,14 @@ public sealed class ImportJobQueueTests : IDisposable
         var schematic = initialReceipt.RootElement.GetProperty("schematicLibraryPath").GetString()!;
         var pcb = initialReceipt.RootElement.GetProperty("pcbLibraryPath").GetString()!;
 
-        await writer.CreatePendingAsync(component, new ImportJobOptions { PlaceSchematicAfterImport = true });
+        await writer.CreatePendingAsync(
+            component,
+            new ImportJobOptions
+            {
+                ExistingComponent = component,
+                PlaceSchematicAfterImport = true,
+                ReusePublishedLibraries = true
+            });
         var reuseProcessing = Assert.IsType<string>(await queue.ClaimNextPlacementAsync());
         var completed = await queue.CompleteExistingAsync(reuseProcessing, schematic, pcb);
 
@@ -176,6 +183,28 @@ public sealed class ImportJobQueueTests : IDisposable
         Assert.Equal("IMPORT_IDENTICAL", receipt.RootElement.GetProperty("errorCode").GetString());
         Assert.Equal(schematic, receipt.RootElement.GetProperty("schematicLibraryPath").GetString());
         Assert.Equal(pcb, receipt.RootElement.GetProperty("pcbLibraryPath").GetString());
+    }
+
+    [Fact]
+    public async Task Complete_RejectsPublishedReuseJobFromOlderBridgeScript()
+    {
+        var paths = new AppDataPaths(_root);
+        var component = MockComponentFactory.Create0603Resistor();
+        await CreateWriter(paths).CreatePendingAsync(
+            component,
+            new ImportJobOptions
+            {
+                ExistingComponent = component,
+                PlaceSchematicAfterImport = true,
+                ReusePublishedLibraries = true
+            });
+        var queue = CreateQueue(paths);
+        var processing = Assert.IsType<string>(await queue.ClaimNextPlacementAsync());
+        var output = await CreateStagedOutputAsync(processing, "must-not-publish");
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => queue.CompleteAsync(processing, output));
+
+        Assert.Contains("complete-existing", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

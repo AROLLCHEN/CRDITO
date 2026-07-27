@@ -110,6 +110,28 @@ public sealed class AtomicJobWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task IdenticalPlacement_CanReusePublishedLibrariesWithoutPrebuiltFiles()
+    {
+        var paths = new AppDataPaths(_root);
+        var component = MockComponentFactory.Create0603Resistor();
+
+        var placement = await new AtomicJobWriter(paths).CreatePendingAsync(
+            component,
+            new ImportJobOptions
+            {
+                ExistingComponent = component,
+                ConflictPolicy = ImportConflictPolicy.CreateNewVersion,
+                PlaceSchematicAfterImport = true,
+                ReusePublishedLibraries = true
+            });
+
+        var bridgeLines = await File.ReadAllLinesAsync(Path.Combine(placement, AltiumBridgeSerializer.FileName));
+        Assert.Contains("LIBRARY_SOURCE\tPUBLISHED", bridgeLines);
+        Assert.False(File.Exists(Path.Combine(placement, "prebuilt.SchLib")));
+        Assert.False(File.Exists(Path.Combine(placement, "prebuilt.PcbLib")));
+    }
+
+    [Fact]
     public async Task EveryMockComponent_CreatesCompletePendingJob()
     {
         var paths = new AppDataPaths(_root);

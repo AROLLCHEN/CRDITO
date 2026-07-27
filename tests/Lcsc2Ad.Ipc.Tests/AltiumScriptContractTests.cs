@@ -48,6 +48,9 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("eImplementation", script, StringComparison.Ordinal);
         Assert.Contains("library-output", script, StringComparison.Ordinal);
         Assert.Contains("'PREBUILT_VALIDATED'", script, StringComparison.Ordinal);
+        Assert.Contains("ReusePublishedLibraries := TextEquals(Field(Line, 1), 'PUBLISHED');", script, StringComparison.Ordinal);
+        Assert.Contains("RunHost('complete-existing --job '", script, StringComparison.Ordinal);
+        Assert.Contains("CurrentPhase := 'reuse-published-libraries';", script, StringComparison.Ordinal);
         Assert.Contains("PrebuiltLibrariesDirectlyValidated := TextEquals(Field(Line, 1), 'PREBUILT_VALIDATED');", script, StringComparison.Ordinal);
         Assert.Contains("If Not PrebuiltLibrariesDirectlyValidated Then", script, StringComparison.Ordinal);
         Assert.Contains("NPNP direct read-back validation accepted; skipping duplicate AD library traversal.", script, StringComparison.Ordinal);
@@ -110,6 +113,8 @@ public sealed class AltiumScriptContractTests
         Assert.DoesNotContain("Project.DM_RemoveSourceDocument(PcbPath);", cacheReload, StringComparison.Ordinal);
         Assert.Contains("Procedure EnsurePcbLibraryAvailableForPlacement", script, StringComparison.Ordinal);
         Assert.Contains("Procedure EnsurePcbLibraryLoadedForPlacement", script, StringComparison.Ordinal);
+        Assert.Contains("Function IsPcbLibraryReadyForReuse", script, StringComparison.Ordinal);
+        Assert.Contains("Procedure ReuseUnifiedLibrariesForPlacement", script, StringComparison.Ordinal);
         Assert.Contains("Procedure UninstallPcbLibraryCache", script, StringComparison.Ordinal);
         Assert.Contains("Function IsLegacyGeneratedLibraryPath", script, StringComparison.Ordinal);
         Assert.Contains("Procedure RemoveLegacyGeneratedLibrariesFromProject", script, StringComparison.Ordinal);
@@ -126,15 +131,31 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("Project.DM_RemoveSourceDocument(ProjectSourcePath);", script, StringComparison.Ordinal);
         Assert.DoesNotContain("EnsureProjectPcbLibrariesAvailable(Project);", script, StringComparison.Ordinal);
         Assert.Contains("Unified libraries registered for placement", script, StringComparison.Ordinal);
+        var reuseRegistrationStart = script.IndexOf("Procedure ReuseUnifiedLibrariesForPlacement", StringComparison.Ordinal);
+        var normalRegistrationStart = script.IndexOf("Procedure RegisterUnifiedLibrariesForPlacement", StringComparison.Ordinal);
+        var reuseRegistration = script[reuseRegistrationStart..normalRegistrationStart];
+        Assert.Contains("If IsPcbLibraryReadyForReuse(PcbPath) Then", reuseRegistration, StringComparison.Ordinal);
+        Assert.Contains("skipped available-library reinstall and index refresh", reuseRegistration, StringComparison.Ordinal);
+        Assert.Contains("EnsurePcbLibraryAvailableForPlacement(PcbPath);", reuseRegistration, StringComparison.Ordinal);
+        Assert.DoesNotContain("ReloadUnifiedLibrariesForPlacement", reuseRegistration, StringComparison.Ordinal);
         var registerPcbLibraryStart = script.IndexOf("Procedure RegisterUnifiedLibrariesForPlacement", StringComparison.Ordinal);
         var placeSchematicStart = script.IndexOf("Procedure PlaceSchematicComponent", StringComparison.Ordinal);
         var placementRegistration = script[registerPcbLibraryStart..placeSchematicStart];
+        Assert.Contains("If ReusePublishedLibraries Then", placementRegistration, StringComparison.Ordinal);
+        Assert.Contains("ReuseUnifiedLibrariesForPlacement(Project, SchematicPath, PcbPath)", placementRegistration, StringComparison.Ordinal);
         Assert.True(
             placementRegistration.IndexOf("ReloadUnifiedLibrariesForPlacement(Project, SchematicPath, PcbPath);", StringComparison.Ordinal) <
             placementRegistration.IndexOf("EnsurePcbLibraryAvailableForPlacement(PcbPath);", StringComparison.Ordinal),
             "The project library cache must be invalidated before the PcbLib is loaded for placement.");
         Assert.DoesNotContain("Client.CloseDocument(PcbDocument)", placementRegistration, StringComparison.Ordinal);
         Assert.DoesNotContain("Client.ShowDocumentDontFocus(PcbDocument)", placementRegistration, StringComparison.Ordinal);
+        var closeDocumentStart = script.IndexOf("Procedure CloseDocumentAtPath", placeSchematicStart, StringComparison.Ordinal);
+        var interactivePlacement = script[placeSchematicStart..closeDocumentStart];
+        Assert.Contains("If PlacementSchematicDocument = Nil Then", interactivePlacement, StringComparison.Ordinal);
+        Assert.Contains("placement-target-kept-active", interactivePlacement, StringComparison.Ordinal);
+        Assert.Equal(
+            1,
+            interactivePlacement.Split("Client.ShowDocument(SchematicDocument);", StringSplitOptions.None).Length - 1);
         var availableStart = script.IndexOf("Procedure EnsurePcbLibraryAvailableForPlacement", StringComparison.Ordinal);
         var uninstallStart = script.IndexOf("Procedure UninstallPcbLibraryCache", StringComparison.Ordinal);
         var availableRegistration = script[availableStart..uninstallStart];
@@ -161,12 +182,25 @@ public sealed class AltiumScriptContractTests
         Assert.DoesNotContain("Pos('Generated from EasyEDA symbol', Component.ComponentDescription)", script, StringComparison.Ordinal);
         Assert.Contains("Procedure RefreshPlacementProject", script, StringComparison.Ordinal);
         Assert.Contains("PlacementProject.DM_Compile", script, StringComparison.Ordinal);
+        Assert.Contains("PlacementProject.DM_RefreshInWorkspaceForm", script, StringComparison.Ordinal);
         Assert.Contains("RefreshPlacementProject;", script, StringComparison.Ordinal);
         Assert.Contains("PlacedComponent.Selection := True;", script, StringComparison.Ordinal);
         Assert.Contains("RunProcess('Sch:MoveSelectedObjects');", script, StringComparison.Ordinal);
         Assert.DoesNotContain("PlacedComponent.MoveToXY(MilsToCoord(4000), MilsToCoord(3000));", script, StringComparison.Ordinal);
         Assert.Contains("Procedure LoadPlacementCursor", script, StringComparison.Ordinal);
         Assert.Contains("PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY);", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("GetViewState", interactivePlacement, StringComparison.Ordinal);
+        Assert.DoesNotContain("SetViewState", interactivePlacement, StringComparison.Ordinal);
+        Assert.Contains("SchematicDocument.LockViewUpdate;", interactivePlacement, StringComparison.Ordinal);
+        Assert.Contains("SchematicDocument.UnLockViewUpdate;", interactivePlacement, StringComparison.Ordinal);
+        Assert.True(
+            interactivePlacement.IndexOf("SchematicDocument.LockViewUpdate;", StringComparison.Ordinal) <
+            interactivePlacement.IndexOf("SchematicDocument.PlaceSchComponent(", StringComparison.Ordinal),
+            "View painting must be locked before AD creates the component at its temporary library origin.");
+        Assert.True(
+            interactivePlacement.IndexOf("PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY);", StringComparison.Ordinal) <
+            interactivePlacement.IndexOf("SchematicDocument.UnLockViewUpdate;", StringComparison.Ordinal),
+            "The component must be anchored before view painting is unlocked.");
         Assert.Contains("LCSC2AD\\placement-cursor", script, StringComparison.Ordinal);
         Assert.Contains("PlacedUnitCount := PlacedComponent.PartCount;", script, StringComparison.Ordinal);
         Assert.Contains("For UnitIndex := 2 To PlacedUnitCount Do", script, StringComparison.Ordinal);
@@ -305,7 +339,15 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("ActivateHostWindow();", extension, StringComparison.Ordinal);
         Assert.Contains("FocusActiveSchematicView();", extension, StringComparison.Ordinal);
         Assert.Contains("view.SetFocus();", extension, StringComparison.Ordinal);
+        var manualFocusGuard = extension.IndexOf("if (!canvasClickPoint.HasValue)", StringComparison.Ordinal);
+        var cursorAnchor = extension.IndexOf("if (canvasClickPoint.HasValue &&", manualFocusGuard, StringComparison.Ordinal);
+        var guardedFocus = extension[manualFocusGuard..cursorAnchor];
+        Assert.Contains("ActivateHostWindow();", guardedFocus, StringComparison.Ordinal);
+        Assert.Contains("FocusActiveSchematicView();", guardedFocus, StringComparison.Ordinal);
         Assert.Contains("SetForegroundWindow", extension, StringComparison.Ordinal);
+        Assert.Contains("if (IsIconic(handle))", extension, StringComparison.Ordinal);
+        Assert.Contains("ShowWindow(handle, ShowWindowRestore);", extension, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShowWindow(handle, ShowWindowNormal);", extension, StringComparison.Ordinal);
         Assert.Contains("IsUserBridgeCurrent(commonHost, userHost)", extension, StringComparison.Ordinal);
         Assert.Contains("File.GetLastWriteTimeUtc(userHost) > File.GetLastWriteTimeUtc(commonHost)", extension, StringComparison.Ordinal);
         var dispatchStart = extension.IndexOf("private void DispatchBridge", StringComparison.Ordinal);
@@ -319,6 +361,24 @@ public sealed class AltiumScriptContractTests
         Assert.DoesNotContain("SnapshotPlacementJobs", extension, StringComparison.Ordinal);
         Assert.DoesNotContain("_ignoredExistingJobs", extension, StringComparison.Ordinal);
         Assert.Contains("SystemExtension   = True", manifest, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AppActivation_PreservesVisibleAltiumWindowState()
+    {
+        var root = FindWorkspaceRoot();
+        var activator = await File.ReadAllTextAsync(Path.Combine(
+            root,
+            "src",
+            "Lcsc2Ad.App",
+            "AltiumWindowActivator.cs"));
+
+        Assert.Contains("if (IsIconic(target))", activator, StringComparison.Ordinal);
+        Assert.Contains("ShowWindowAsync(target, ShowWindowRestore);", activator, StringComparison.Ordinal);
+        var minimizedGuard = activator.IndexOf("if (IsIconic(target))", StringComparison.Ordinal);
+        var foregroundActivation = activator.IndexOf("SetForegroundWindow(target)", minimizedGuard, StringComparison.Ordinal);
+        var guardedRestore = activator[minimizedGuard..foregroundActivation];
+        Assert.Contains("ShowWindowAsync(target, ShowWindowRestore);", guardedRestore, StringComparison.Ordinal);
     }
 
     private static string FindWorkspaceRoot()

@@ -161,6 +161,24 @@ pub enum Commands {
         #[arg(long)]
         force: bool,
     },
+    /// Export the exact post-conversion Altium primitives used by the desktop preview
+    #[command(name = "export-preview-source")]
+    ExportPreviewSource {
+        /// EasyEDA symbol dataStr file (one JSON element per line)
+        #[arg(long)]
+        symbol: PathBuf,
+        /// EasyEDA footprint dataStr file (one JSON element per line)
+        #[arg(long)]
+        footprint: PathBuf,
+        /// Component name assigned to the converted preview scene
+        #[arg(long)]
+        component_name: String,
+        /// JSON file to write
+        #[arg(long, default_value = "preview-scene.json")]
+        output: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
     /// Merge locally generated libraries into one persistent SchLib/PcbLib pair
     #[command(name = "merge-local")]
     MergeLocal {
@@ -278,6 +296,39 @@ mod tests {
             model_transform.as_deref(),
             Some("251.969,255.906,0,90,0,0,0.0005,0,0")
         );
+    }
+
+    #[test]
+    fn parses_exact_preview_source_command() {
+        let cli = Cli::try_parse_from([
+            "npnp",
+            "export-preview-source",
+            "--symbol",
+            "symbol.jsonl",
+            "--footprint",
+            "footprint.jsonl",
+            "--component-name",
+            "C2040",
+            "--output",
+            "preview.json",
+            "--force",
+        ])
+        .expect("preview source command should parse");
+        let Some(Commands::ExportPreviewSource {
+            symbol,
+            footprint,
+            component_name,
+            output,
+            force,
+        }) = cli.command
+        else {
+            panic!("expected export-preview-source command");
+        };
+        assert_eq!(symbol, PathBuf::from("symbol.jsonl"));
+        assert_eq!(footprint, PathBuf::from("footprint.jsonl"));
+        assert_eq!(component_name, "C2040");
+        assert_eq!(output, PathBuf::from("preview.json"));
+        assert!(force);
     }
 
     #[test]

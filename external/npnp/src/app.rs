@@ -8,6 +8,7 @@ use crate::cli::{Cli, Commands};
 use crate::error::Result;
 use crate::lceda::LcedaClient;
 use crate::merge::merge_local_libraries;
+use crate::preview::export_preview_scene_from_source_files;
 use crate::workflow::{
     download_obj, download_step, export_bundle, export_easyeda_sources, export_pcblib,
     export_pcblib_from_source_file, export_schlib_from_source_file_with_footprint,
@@ -172,6 +173,22 @@ pub async fn run_cli(cli: Cli, invoked_as: &str) -> Result<()> {
                 force,
             )?;
             println!("PcbLib saved: {}", path.display());
+        }
+        Commands::ExportPreviewSource {
+            symbol,
+            footprint,
+            component_name,
+            output,
+            force,
+        } => {
+            let path = export_preview_scene_from_source_files(
+                &symbol,
+                &footprint,
+                &component_name,
+                &output,
+                force,
+            )?;
+            println!("Preview scene saved: {}", path.display());
         }
         Commands::Bundle {
             keyword,

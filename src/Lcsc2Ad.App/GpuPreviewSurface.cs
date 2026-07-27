@@ -17,6 +17,7 @@ public sealed class GpuPreviewSurface : FrameworkElement
     private double _zoom = 1;
     private Vector _pan;
     private bool _mirrorHorizontally;
+    private Point _gridOrigin;
 
     public void SetScene(bool schematic, Action<DrawingContext> renderer)
     {
@@ -42,6 +43,26 @@ public sealed class GpuPreviewSurface : FrameworkElement
         InvalidateVisual();
     }
 
+    public void SetGridOrigin(Point origin)
+    {
+        if (_gridOrigin == origin)
+        {
+            return;
+        }
+
+        _gridOrigin = origin;
+        InvalidateVisual();
+    }
+
+    public Point ScreenToScene(Point point)
+    {
+        var center = new Point(ActualWidth / 2, ActualHeight / 2);
+        var horizontalScale = _mirrorHorizontally ? -_zoom : _zoom;
+        return new Point(
+            center.X + (point.X - center.X - _pan.X) / horizontalScale,
+            center.Y + (point.Y - center.Y - _pan.Y) / _zoom);
+    }
+
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
@@ -58,10 +79,17 @@ public sealed class GpuPreviewSurface : FrameworkElement
         matrix.Scale(_mirrorHorizontally ? -_zoom : _zoom, _zoom);
         matrix.Translate(center.X + _pan.X, center.Y + _pan.Y);
         drawingContext.PushTransform(new MatrixTransform(matrix));
+        var contentBounds = VisibleContentBounds(center);
+        drawingContext.PushTransform(new TranslateTransform(_gridOrigin.X, _gridOrigin.Y));
         drawingContext.DrawRectangle(
             _schematic ? SchematicGridBrush : FootprintGridBrush,
             null,
-            VisibleContentBounds(center));
+            new Rect(
+                contentBounds.X - _gridOrigin.X,
+                contentBounds.Y - _gridOrigin.Y,
+                contentBounds.Width,
+                contentBounds.Height));
+        drawingContext.Pop();
         drawingContext.DrawDrawing(_scene);
         drawingContext.Pop();
     }
