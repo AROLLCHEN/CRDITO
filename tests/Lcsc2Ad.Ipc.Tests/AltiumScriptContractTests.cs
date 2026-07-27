@@ -258,16 +258,24 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("protected override void ApplicationIdleImpl()", extension, StringComparison.Ordinal);
         Assert.Contains("TryProcessPendingPlacement();", extension, StringComparison.Ordinal);
         Assert.Contains("SchematicClickLifetime", extension, StringComparison.Ordinal);
+        Assert.Contains("ArmedScanInterval", extension, StringComparison.Ordinal);
         Assert.Contains("IsAutomaticPlacementReady()", extension, StringComparison.Ordinal);
         Assert.Contains("ArmPlacementJob(pendingJob);", extension, StringComparison.Ordinal);
         Assert.Contains("TryConsumeRecentSchematicClick(", extension, StringComparison.Ordinal);
         Assert.Contains("File.GetLastWriteTimeUtc(bridgePath)", extension, StringComparison.Ordinal);
         Assert.Contains("placement job armed; waiting for a SchDoc left click after", extension, StringComparison.Ordinal);
         Assert.Contains("SetWindowsHookEx", extension, StringComparison.Ordinal);
+        Assert.Contains("GetModuleHandle(null)", extension, StringComparison.Ordinal);
+        Assert.Contains("schematic click hook installed", extension, StringComparison.Ordinal);
         Assert.Contains("WmLButtonDown", extension, StringComparison.Ordinal);
         Assert.Contains("LlmhfInjected", extension, StringComparison.Ordinal);
         Assert.Contains("TryGetPhysicalMouseClick(data, out var point)", extension, StringComparison.Ordinal);
         Assert.Contains("TryGetSchematicCanvasPoint(point, out var canvasPoint)", extension, StringComparison.Ordinal);
+        Assert.Contains("schematic canvas click consumed", extension, StringComparison.Ordinal);
+        Assert.Contains("TryCaptureSchematicClickFromButtonState();", extension, StringComparison.Ordinal);
+        Assert.Contains("GetAsyncKeyState(VkLButton)", extension, StringComparison.Ordinal);
+        Assert.Contains("_leftButtonReleasedAfterArm", extension, StringComparison.Ordinal);
+        Assert.Contains("schematic canvas click captured by idle polling", extension, StringComparison.Ordinal);
         Assert.Contains("ClientToSCHLocation", extension, StringComparison.Ordinal);
         Assert.Contains("WritePlacementCursor(jobPath, cursorX, cursorY);", extension, StringComparison.Ordinal);
         Assert.Contains("\"placement-cursor\"", extension, StringComparison.Ordinal);
@@ -283,6 +291,10 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("IsCurrentApplicationForeground()", extension, StringComparison.Ordinal);
         Assert.Contains("GetForegroundWindow", extension, StringComparison.Ordinal);
         Assert.Contains("FailedDispatchRetryPeriod", extension, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "TryGetPhysicalMouseClick(data, out var point) &&\n                IsCurrentApplicationForeground()",
+            extension,
+            StringComparison.Ordinal);
         Assert.DoesNotContain("WaitForCompletedPlacement", extension, StringComparison.Ordinal);
         Assert.DoesNotContain("Thread.Sleep", extension, StringComparison.Ordinal);
         Assert.DoesNotContain("System.Windows.Forms.Timer", extension, StringComparison.Ordinal);

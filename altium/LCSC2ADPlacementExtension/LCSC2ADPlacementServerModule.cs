@@ -20,8 +20,10 @@ namespace CSharpPlugin
     public class PluginServerModule : ServerModule
     {
         private static readonly TimeSpan ScanInterval = TimeSpan.FromMilliseconds(300);
+        private static readonly TimeSpan ArmedScanInterval = TimeSpan.FromMilliseconds(40);
         private static readonly TimeSpan SchematicClickLifetime = TimeSpan.FromSeconds(2);
         private static readonly TimeSpan FailedDispatchRetryPeriod = TimeSpan.FromMinutes(1);
+        private const int VkLButton = 0x01;
         private const int WhMouseLl = 14;
         private const int WmLButtonDown = 0x0201;
         private const uint GaRoot = 2;
@@ -44,6 +46,8 @@ namespace CSharpPlugin
         private bool _lastDispatchFailed;
         private string _armedPlacementJob;
         private DateTime _armedPlacementNotBeforeUtc = DateTime.MinValue;
+        private bool _leftButtonReleasedAfterArm;
+        private bool _leftButtonWasDown;
 
         public PluginServerModule(IClient client, string moduleName)
             : base(client, moduleName)
@@ -52,7 +56,7 @@ namespace CSharpPlugin
             _hostProcessId = Process.GetCurrentProcess().Id;
             InstallMouseHook();
             WriteDiagnostic("extension loaded");
-            WriteDiagnostic("placement idle polling started; waiting for a foreground SchDoc left click");
+            WriteDiagnostic("placement idle polling started; waiting for a SchDoc left click");
         }
 
         protected override IServerDocument NewDocumentInstance(string argKind, string argFileName) => null;
@@ -83,12 +87,14 @@ namespace CSharpPlugin
                 }
 
                 ArmPlacementJob(pendingJob);
+                _nextScanUtc = DateTime.UtcNow + ArmedScanInterval;
 
                 if (!IsAutomaticPlacementReady())
                 {
                     return;
                 }
 
+                TryCaptureSchematicClickFromButtonState();
                 if (!TryConsumeRecentSchematicClick(
                         _armedPlacementNotBeforeUtc,
                         out var canvasClickPoint))
@@ -210,6 +216,9 @@ namespace CSharpPlugin
             var bridgePath = Path.Combine(jobPath, "altium-bridge.tsv");
             _armedPlacementJob = jobPath;
             _armedPlacementNotBeforeUtc = File.GetLastWriteTimeUtc(bridgePath);
+            var buttonState = GetAsyncKeyState(VkLButton);
+            _leftButtonWasDown = (buttonState & 0x8000) != 0;
+            _leftButtonReleasedAfterArm = !_leftButtonWasDown;
             WriteDiagnostic($"placement job armed; waiting for a SchDoc left click after {_armedPlacementNotBeforeUtc:O}; job={Path.GetFileName(jobPath)}");
         }
 
@@ -232,20 +241,31 @@ namespace CSharpPlugin
                 return;
             }
 
-            _mouseHook = SetWindowsHookEx(WhMouseLl, MouseHookCallback, IntPtr.Zero, 0);
+            // WH_MOUSE_LL is global when threadId is zero. Supplying the host
+            // executable module handle is required for Windows to route clicks
+            // that occur while another process (the desktop app) is foreground.
+            // A null module handle can return a hook handle but only observe the
+            // installing thread on some AD/Windows combinations.
+            var moduleHandle = GetModuleHandle(null);
+            _mouseHook = SetWindowsHookEx(WhMouseLl, MouseHookCallback, moduleHandle, 0);
             if (_mouseHook == IntPtr.Zero)
             {
                 WriteDiagnostic($"could not install schematic click hook; win32={Marshal.GetLastWin32Error()}");
+                return;
             }
+
+            WriteDiagnostic($"schematic click hook installed; module=0x{moduleHandle.ToInt64():X}; hook=0x{_mouseHook.ToInt64():X}");
         }
 
         private static IntPtr OnMouseHook(int code, IntPtr message, IntPtr data)
         {
             if (code >= 0 && message.ToInt64() == WmLButtonDown &&
                 TryGetPhysicalMouseClick(data, out var point) &&
-                IsCurrentApplicationForeground() &&
                 TryGetSchematicCanvasPoint(point, out var canvasPoint))
             {
+                // A low-level mouse hook runs before Windows activates the clicked
+                // window. The canvas/process check above is sufficient and lets the
+                // first click on a visible background AD canvas arm the placement.
                 System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasX, canvasPoint.X);
                 System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasY, canvasPoint.Y);
                 System.Threading.Interlocked.Exchange(ref _lastSchematicClickUtcTicks, DateTime.UtcNow.Ticks);
@@ -312,6 +332,36 @@ namespace CSharpPlugin
             return ScreenToClient(clickedWindow, ref canvasPoint);
         }
 
+        private void TryCaptureSchematicClickFromButtonState()
+        {
+            var buttonState = GetAsyncKeyState(VkLButton);
+            var isDown = (buttonState & 0x8000) != 0;
+            var wasPressedSinceLastPoll = (buttonState & 0x0001) != 0;
+
+            if (!_leftButtonReleasedAfterArm)
+            {
+                if (!isDown)
+                {
+                    _leftButtonReleasedAfterArm = true;
+                }
+                _leftButtonWasDown = isDown;
+                return;
+            }
+
+            var isNewPress = wasPressedSinceLastPoll || (isDown && !_leftButtonWasDown);
+            _leftButtonWasDown = isDown;
+            if (!isNewPress || !GetCursorPos(out var screenPoint) ||
+                !TryGetSchematicCanvasPoint(screenPoint, out var canvasPoint))
+            {
+                return;
+            }
+
+            System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasX, canvasPoint.X);
+            System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasY, canvasPoint.Y);
+            System.Threading.Interlocked.Exchange(ref _lastSchematicClickUtcTicks, DateTime.UtcNow.Ticks);
+            WriteDiagnostic($"schematic canvas click captured by idle polling; client={canvasPoint.X},{canvasPoint.Y}");
+        }
+
         private static bool TryConsumeRecentSchematicClick(DateTime notBeforeUtc, out Point canvasPoint)
         {
             canvasPoint = default;
@@ -332,6 +382,7 @@ namespace CSharpPlugin
                 X = System.Threading.Interlocked.CompareExchange(ref _lastSchematicClickCanvasX, 0, 0),
                 Y = System.Threading.Interlocked.CompareExchange(ref _lastSchematicClickCanvasY, 0, 0)
             };
+            WriteDiagnostic($"schematic canvas click consumed; client={canvasPoint.X},{canvasPoint.Y}; clicked={clickedAtUtc:O}");
             return true;
         }
 
@@ -570,8 +621,17 @@ namespace CSharpPlugin
         [DllImport("user32.dll")]
         private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int virtualKey);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out Point point);
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc callback, IntPtr module, uint threadId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern IntPtr GetModuleHandle(string moduleName);
 
         [DllImport("user32.dll")]
         private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
