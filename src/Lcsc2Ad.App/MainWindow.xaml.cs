@@ -27,12 +27,12 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _threeDPreviewCancellation;
     private CancellationTokenSource? _productPhotoCancellation;
     private CancellationTokenSource? _selectionPreviewCancellation;
-    private PerspectiveCamera? _threeDCamera;
+    private PerspectiveCamera? _threeDCamera = new();
     private Model3DGroup? _threeDModelGroup;
-    private Rect3D _threeDBounds;
-    private Point3D _threeDTarget;
+    private Point3D _threeDTarget = new();
     private Point? _threeDDragStart;
-    private Viewport3D? _activeThreeDViewport;
+    private OpenGlModelPreviewHost? _activeThreeDPreview;
+    private bool _hasThreeDModel;
     private double _threeDYaw = 38;
     private double _threeDTargetYaw = 38;
     private double _threeDPitch = 27;
@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private double _threeDYawVelocity;
     private double _threeDPitchVelocity;
     private long _threeDLastFrameTimestamp;
+    private bool _threeDCameraDirty;
     private long _previewLastFrameTimestamp;
     private int _selectedSymbolUnit = 1;
     private readonly PreviewViewState _symbolPreview = new();
@@ -56,6 +57,7 @@ public partial class MainWindow : Window
     private Size _cachedSymbolSize;
     private Size _cachedFootprintSize;
     private bool _cachedFootprintLabelsVisible;
+    private double _cachedFootprintLabelZoom;
     private bool _normalizingResultSelection;
 
     public MainWindow()
@@ -69,6 +71,7 @@ public partial class MainWindow : Window
         PreviousSymbolUnitButton.Padding = NextSymbolUnitButton.Padding = new Thickness(7, 1, 7, 1);
         PreviousSymbolUnitButton.MinWidth = NextSymbolUnitButton.MinWidth = 30;
         ConfigureThreeDControls();
+        ConfigureQuadThreeDControls();
         CompositionTarget.Rendering += ThreeDCompositionTarget_OnRendering;
         Loaded += async (_, _) =>
         {
@@ -191,6 +194,7 @@ public partial class MainWindow : Window
             _footprintPreview.Reset();
             DrawPreviews();
             SetThreeDLoading(true);
+            ThreeDStatusText.Text = "3D 模型加载中…";
             var photoTask = LoadProductPhotoAsync(_viewModel.SelectedComponent);
             await _viewModel.LoadSelectedModelsAsync();
             if (!IsCurrentSelection(cancellation, selected))
@@ -265,7 +269,7 @@ public partial class MainWindow : Window
 
     private GpuPreviewSurface ActiveFootprintCanvas => IsQuadView ? QuadFootprintCanvas : FootprintCanvas;
 
-    private Viewport3D ActiveThreeDViewport => IsQuadView ? QuadThreeDViewport : ThreeDViewport;
+    private OpenGlModelPreviewHost ActiveThreeDPreview => IsQuadView ? QuadThreeDPreview : ThreeDPreview;
 
     private async void QuadViewToggle_OnChanged(object sender, RoutedEventArgs e)
     {
@@ -544,18 +548,21 @@ public partial class MainWindow : Window
         {
             var size = new Size(footprintCanvas.ActualWidth, footprintCanvas.ActualHeight);
             var showPadLabels = ShouldShowFootprintPadLabels(footprint, footprintCanvas, _footprintPreview.Zoom);
+            var labelZoom = Math.Round(_footprintPreview.Zoom * 20, MidpointRounding.AwayFromZero) / 20;
             if (!ReferenceEquals(footprint, _cachedFootprint) ||
                 !ReferenceEquals(footprintCanvas, _cachedFootprintCanvas) ||
                 size != _cachedFootprintSize ||
-                showPadLabels != _cachedFootprintLabelsVisible)
+                showPadLabels != _cachedFootprintLabelsVisible ||
+                Math.Abs(_cachedFootprintLabelZoom - labelZoom) > 0.001)
             {
                 footprintCanvas.SetScene(
                     schematic: false,
-                    drawing => DrawFootprint(drawing, footprintCanvas, footprint, new PreviewViewState(), showPadLabels));
+                    drawing => DrawFootprint(drawing, footprintCanvas, footprint, new PreviewViewState(), showPadLabels, labelZoom));
                 _cachedFootprint = footprint;
                 _cachedFootprintCanvas = footprintCanvas;
                 _cachedFootprintSize = size;
                 _cachedFootprintLabelsVisible = showPadLabels;
+                _cachedFootprintLabelZoom = labelZoom;
             }
         }
         else if (_cachedFootprint is not null)
@@ -564,6 +571,7 @@ public partial class MainWindow : Window
             _cachedFootprint = null;
             _cachedFootprintCanvas = null;
             _cachedFootprintLabelsVisible = false;
+            _cachedFootprintLabelZoom = 0;
         }
 
         symbolCanvas.SetView(_symbolPreview.Zoom, _symbolPreview.Pan);
@@ -578,14 +586,16 @@ public partial class MainWindow : Window
         var cancellation = new CancellationTokenSource();
         var cancellationToken = cancellation.Token;
         _threeDPreviewCancellation = cancellation;
-        var viewport = ActiveThreeDViewport;
-        _activeThreeDViewport = viewport;
-        ThreeDViewport.Children.Clear();
-        QuadThreeDViewport.Children.Clear();
+        var preview = ActiveThreeDPreview;
+        _activeThreeDPreview = preview;
+        ThreeDPreview.ClearScene();
+        QuadThreeDPreview.ClearScene();
         _threeDModelGroup = null;
+        _hasThreeDModel = false;
 
         var selected = _viewModel.SelectedComponent;
         var stepPath = selected?.ThreeDModel?.LocalPath;
+        var modelPlacement = selected?.ThreeDModel?.Placement;
         if (string.IsNullOrWhiteSpace(stepPath) || !File.Exists(stepPath))
         {
             SetThreeDLoading(false);
@@ -597,11 +607,15 @@ public partial class MainWindow : Window
         ThreeDStatusText.Text = "3D 模型加载中：正在解析并三角化 STEP 模型…";
         try
         {
-            var model = await Task.Run(() =>
+            var prepared = await Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return StepMaterialMeshImporter.Import(stepPath);
+                var model = StepMaterialMeshImporter.Import(stepPath);
+                cancellationToken.ThrowIfCancellationRequested();
+                return (Model: model, Scene: OpenGlPreviewScene.Create(model, modelPlacement));
             }, cancellationToken);
+            var model = prepared.Model;
+            var preparedScene = prepared.Scene;
             cancellationToken.ThrowIfCancellationRequested();
             if (_threeDPreviewCancellation != cancellation ||
                 !string.Equals(_viewModel.SelectedComponent?.SourcePartId, selected?.SourcePartId, StringComparison.OrdinalIgnoreCase))
@@ -609,46 +623,11 @@ public partial class MainWindow : Window
                 return;
             }
 
-            _threeDModelGroup = new Model3DGroup();
-            foreach (var part in model.Parts)
-            {
-                var material = CreateThreeDMaterial(part);
-                _threeDModelGroup.Children.Add(new GeometryModel3D(part.Mesh, material) { BackMaterial = material });
-            }
-
-            _threeDModelGroup.Transform = CreateJlcModelPlacementTransform(selected!.ThreeDModel?.Placement);
-
-            _threeDBounds = _threeDModelGroup.Bounds;
-            _threeDTarget = new Point3D(
-                _threeDBounds.X + _threeDBounds.SizeX / 2,
-                _threeDBounds.Y + _threeDBounds.SizeY / 2,
-                _threeDBounds.Z + _threeDBounds.SizeZ / 2);
-
-            var group = new Model3DGroup();
-            group.Children.Add(new AmbientLight(Color.FromRgb(96, 96, 96)));
-            group.Children.Add(new DirectionalLight(Colors.White, new Vector3D(-1, -1, -2.2)));
-            group.Children.Add(new DirectionalLight(Color.FromRgb(195, 205, 218), new Vector3D(1, 0.5, -0.7)));
-            group.Children.Add(_threeDModelGroup);
-            viewport.Children.Add(new ModelVisual3D { Content = group });
-
-            _threeDModelRadius = Math.Max(1, Math.Max(_threeDBounds.SizeX, Math.Max(_threeDBounds.SizeY, _threeDBounds.SizeZ)));
-            _threeDYaw = _threeDTargetYaw = 38;
-            _threeDPitch = _threeDTargetPitch = 27;
-            _threeDCameraDistance = _threeDTargetCameraDistance = _threeDModelRadius * 3.15;
-            _threeDYawVelocity = 0;
-            _threeDPitchVelocity = 0;
-            _threeDCamera = new PerspectiveCamera
-            {
-                UpDirection = new Vector3D(0, 0, 1),
-                FieldOfView = 38,
-                NearPlaneDistance = Math.Max(0.01, _threeDModelRadius / 1000),
-                FarPlaneDistance = _threeDModelRadius * 100
-            };
-            ApplyThreeDCamera();
-            viewport.Camera = _threeDCamera;
+            preview.SetScene(preparedScene);
+            _hasThreeDModel = true;
             var loadElapsed = Stopwatch.GetElapsedTime(loadStarted);
             SetThreeDLoading(false);
-            ThreeDStatusText.Text = $"{selected!.SourcePartId} · {model.VertexCount:N0} 顶点 · {model.TriangleCount:N0} 三角面 · {model.Parts.Count} 个材质组 · {model.MeshSourceLabel} · {App.RenderBackendLabel} · 加载 {loadElapsed.TotalSeconds:F1}s";
+            ThreeDStatusText.Text = $"{selected!.SourcePartId} · {preparedScene.VertexCount:N0} 顶点 · {preparedScene.TriangleCount:N0} 三角面 · {model.Parts.Count} 个材质组 · {model.MeshSourceLabel} · OpenGL VBO/EBO · 加载 {loadElapsed.TotalSeconds:F1}s";
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -670,6 +649,10 @@ public partial class MainWindow : Window
         var visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
         ThreeDLoadingOverlay.Visibility = visibility;
         QuadThreeDLoadingOverlay.Visibility = visibility;
+        // WindowsFormsHost owns a native child window that is always above WPF
+        // adorners. Hide it while loading so the WPF status overlay is visible.
+        ThreeDPreview.Visibility = isLoading ? Visibility.Hidden : Visibility.Visible;
+        QuadThreeDPreview.Visibility = isLoading ? Visibility.Hidden : Visibility.Visible;
     }
 
     private static Transform3D CreateJlcModelPlacementTransform(ThreeDModelPlacement? sourcePlacement)
@@ -694,6 +677,47 @@ public partial class MainWindow : Window
         return transform;
     }
 
+    private static ThreeDScene CreateThreeDScene(StepMaterialModel model, ThreeDModelPlacement? placement)
+    {
+        var modelGroup = new Model3DGroup();
+        foreach (var part in model.Parts)
+        {
+            var material = CreateThreeDMaterial(part);
+            if (material.CanFreeze)
+            {
+                material.Freeze();
+            }
+
+            // Correctly triangulated STEP faces are single sided. Rendering a
+            // second material for every face doubles the work on large models.
+            var geometry = new GeometryModel3D(part.Mesh, material);
+            if (geometry.CanFreeze)
+            {
+                geometry.Freeze();
+            }
+
+            modelGroup.Children.Add(geometry);
+        }
+
+        modelGroup.Transform = CreateJlcModelPlacementTransform(placement);
+        if (modelGroup.CanFreeze)
+        {
+            modelGroup.Freeze();
+        }
+
+        var visual = new Model3DGroup();
+        visual.Children.Add(new AmbientLight(Color.FromRgb(96, 96, 96)));
+        visual.Children.Add(new DirectionalLight(Colors.White, new Vector3D(-1, -1, -2.2)));
+        visual.Children.Add(new DirectionalLight(Color.FromRgb(195, 205, 218), new Vector3D(1, 0.5, -0.7)));
+        visual.Children.Add(modelGroup);
+        if (visual.CanFreeze)
+        {
+            visual.Freeze();
+        }
+
+        return new ThreeDScene(modelGroup, visual, modelGroup.Bounds);
+    }
+
     private static void AddRotation(Transform3DGroup target, Vector3D axis, double angle)
     {
         if (Math.Abs(angle) > 0.000_001)
@@ -709,7 +733,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        _activeThreeDViewport = viewport;
         _threeDDragStart = e.GetPosition(viewport);
         _threeDYawVelocity = 0;
         _threeDPitchVelocity = 0;
@@ -736,7 +759,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        _activeThreeDViewport = viewport;
         var current = e.GetPosition(viewport);
         var deltaX = current.X - previous.X;
         var deltaY = current.Y - previous.Y;
@@ -747,7 +769,7 @@ public partial class MainWindow : Window
         _threeDYawVelocity = Math.Clamp(-deltaX * 4, -180, 180);
         _threeDPitchVelocity = Math.Clamp(deltaY * 3.5, -140, 140);
         _threeDDragStart = current;
-        ApplyThreeDCamera();
+        _threeDCameraDirty = true;
     }
 
     private void ThreeDViewport_OnMouseWheel(object sender, MouseWheelEventArgs e)
@@ -757,41 +779,22 @@ public partial class MainWindow : Window
             return;
         }
 
-        _activeThreeDViewport = viewport;
         var factor = e.Delta > 0 ? 0.82 : 1.2;
         _threeDTargetCameraDistance = Math.Clamp(
             _threeDTargetCameraDistance * factor,
             _threeDModelRadius * 0.7,
             _threeDModelRadius * 16);
+        _threeDCameraDirty = true;
     }
 
     private void ThreeDView_OnClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: string view } || _threeDModelGroup is null)
+        if (sender is not Button { Tag: string view } || !_hasThreeDModel)
         {
             return;
         }
 
-        (_threeDTargetYaw, _threeDTargetPitch) = view switch
-        {
-            "Top" => (0, 89.5),
-            "Bottom" => (0, -89.5),
-            "Front" => (0, 0),
-            "Right" => (90, 0),
-            "Back" => (180, 0),
-            "Left" => (-90, 0),
-            _ => (38, 27)
-        };
-        _threeDYaw = _threeDTargetYaw;
-        _threeDPitch = _threeDTargetPitch;
-        _threeDYawVelocity = 0;
-        _threeDPitchVelocity = 0;
-        if (view == "Iso")
-        {
-            _threeDTargetCameraDistance = _threeDModelRadius * 3.15;
-        }
-
-        ApplyThreeDCamera();
+        ActiveThreeDPreview.SetView(view);
     }
 
     private void ConfigureThreeDControls()
@@ -821,6 +824,34 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ConfigureQuadThreeDControls()
+    {
+        QuadThreeDControls.Children.Clear();
+        foreach (var (label, view, tooltip) in new[]
+        {
+            ("\u7b49\u8f74", "Iso", "\u7b49\u8f74\u6d4b\u89c6"),
+            ("\u4e0a", "Top", "\u9876\u89c6"),
+            ("\u4e0b", "Bottom", "\u5e95\u89c6"),
+            ("\u524d", "Front", "\u524d\u89c6"),
+            ("\u540e", "Back", "\u540e\u89c6"),
+            ("\u5de6", "Left", "\u5de6\u89c6"),
+            ("\u53f3", "Right", "\u53f3\u89c6")
+        })
+        {
+            var button = new Button
+            {
+                Content = label,
+                Tag = view,
+                ToolTip = tooltip,
+                Padding = new Thickness(6, 1, 6, 1),
+                MinHeight = 22,
+                Margin = new Thickness(0, 0, 2, 0)
+            };
+            button.Click += ThreeDView_OnClick;
+            QuadThreeDControls.Children.Add(button);
+        }
+    }
+
     private void ThreeDCompositionTarget_OnRendering(object? sender, EventArgs e)
     {
         AnimatePreviewViews();
@@ -845,11 +876,24 @@ public partial class MainWindow : Window
             _threeDPitchVelocity *= friction;
         }
 
-        var response = 1 - Math.Exp(-14 * elapsed);
-        _threeDYaw += ShortestAngleDifference(_threeDTargetYaw, _threeDYaw) * response;
-        _threeDPitch += (_threeDTargetPitch - _threeDPitch) * response;
-        _threeDCameraDistance += (_threeDTargetCameraDistance - _threeDCameraDistance) * response;
-        ApplyThreeDCamera();
+        var yawDelta = ShortestAngleDifference(_threeDTargetYaw, _threeDYaw);
+        var pitchDelta = _threeDTargetPitch - _threeDPitch;
+        var distanceDelta = _threeDTargetCameraDistance - _threeDCameraDistance;
+        var cameraIsMoving = Math.Abs(yawDelta) > 0.001 ||
+                             Math.Abs(pitchDelta) > 0.001 ||
+                             Math.Abs(distanceDelta) > 0.001 ||
+                             Math.Abs(_threeDYawVelocity) > 0.01 ||
+                             Math.Abs(_threeDPitchVelocity) > 0.01;
+        if (_threeDCameraDirty || cameraIsMoving)
+        {
+            var response = 1 - Math.Exp(-14 * elapsed);
+            _threeDYaw += yawDelta * response;
+            _threeDPitch += pitchDelta * response;
+            _threeDCameraDistance += distanceDelta * response;
+            ApplyThreeDCamera();
+        }
+
+        _threeDCameraDirty = cameraIsMoving;
     }
 
     private void AnimatePreviewViews()
@@ -901,10 +945,6 @@ public partial class MainWindow : Window
         _threeDCamera.UpDirection = Math.Abs(cosPitch) < 0.02
             ? new Vector3D(0, 1, 0)
             : new Vector3D(0, 0, 1);
-        if (_activeThreeDViewport is not null)
-        {
-            _activeThreeDViewport.Camera = _threeDCamera;
-        }
     }
 
     private static Material CreateThreeDMaterial(StepMaterialMesh part)
@@ -1039,7 +1079,8 @@ public partial class MainWindow : Window
         GpuPreviewSurface canvas,
         FootprintModel model,
         PreviewViewState view,
-        bool showPadLabels)
+        bool showPadLabels,
+        double labelZoom)
     {
         // The neutral model and exported PcbLib both use Altium's Y-up
         // coordinates. CreateTransform already converts that to the WPF screen
@@ -1059,8 +1100,8 @@ public partial class MainWindow : Window
         // Draw the coordinate origin below copper. A central exposed pad must keep its
         // actual designator readable instead of being covered by the origin crosshair.
         var origin = map(model.Origin);
-        AddLine(drawing, new Point(origin.X - 10, origin.Y), new Point(origin.X + 10, origin.Y), Brushes.White, 1);
-        AddLine(drawing, new Point(origin.X, origin.Y - 10), new Point(origin.X, origin.Y + 10), Brushes.White, 1);
+        AddLine(drawing, new Point(origin.X - 4, origin.Y), new Point(origin.X + 4, origin.Y), Brushes.White, 1);
+        AddLine(drawing, new Point(origin.X, origin.Y - 4), new Point(origin.X, origin.Y + 4), Brushes.White, 1);
 
         foreach (var pad in model.Pads)
         {
@@ -1074,13 +1115,13 @@ public partial class MainWindow : Window
             drawing.PushTransform(new RotateTransform(-projected.RotationDegrees, center.X, center.Y));
             if (projected.Shape == AltiumPadPrimitiveShape.Round)
             {
-                drawing.DrawEllipse(fill, new Pen(Brushes.White, 0.7), center, width / 2, height / 2);
+                drawing.DrawEllipse(fill, null, center, width / 2, height / 2);
             }
             else
             {
                 // Altium expresses this percentage relative to half of the shortest pad side.
                 var radius = Math.Min(width, height) * projected.CornerRadiusPercentage / 200d;
-                drawing.DrawRoundedRectangle(fill, new Pen(Brushes.White, 0.7), new Rect(center.X - width / 2, center.Y - height / 2, width, height), radius, radius);
+                drawing.DrawRoundedRectangle(fill, null, new Rect(center.X - width / 2, center.Y - height / 2, width, height), radius, radius);
             }
             drawing.Pop();
 
@@ -1104,7 +1145,11 @@ public partial class MainWindow : Window
             if (!projected.IsMechanical && showPadLabels)
             {
                 var shortestSide = Math.Min(width, height);
-                var fontSize = Math.Clamp(shortestSide * 0.46, 6, 10);
+                // GpuPreviewSurface applies the current zoom after this retained
+                // scene is drawn. Calculate in scene coordinates so pad numbers
+                // follow zoom while keeping a practical on-screen size.
+                var screenFontSize = Math.Clamp(shortestSide * 0.46 * labelZoom, 6, 22);
+                var fontSize = screenFontSize / Math.Max(0.01, labelZoom);
                 padLabels.Add((projected.Designator, center, fontSize));
             }
         }
@@ -1399,6 +1444,8 @@ public partial class MainWindow : Window
         double LeftNameWidth,
         double RightNameWidth,
         double FallbackNameWidth);
+
+    private sealed record ThreeDScene(Model3DGroup Model, Model3DGroup Visual, Rect3D Bounds);
 
     private sealed class PreviewViewState
     {

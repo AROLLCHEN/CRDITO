@@ -300,7 +300,15 @@ pub fn export_schlib_from_source_file(
     out_dir: &Path,
     force: bool,
 ) -> Result<PathBuf> {
-    export_schlib_from_source_file_with_footprint(input, component_name, None, None, out_dir, force)
+    export_schlib_from_source_file_with_footprint(
+        input,
+        component_name,
+        None,
+        None,
+        None,
+        out_dir,
+        force,
+    )
 }
 
 pub fn export_schlib_from_source_file_with_footprint(
@@ -308,6 +316,7 @@ pub fn export_schlib_from_source_file_with_footprint(
     component_name: &str,
     footprint_model_name: Option<&str>,
     footprint_library_file: Option<&str>,
+    description: Option<&str>,
     out_dir: &Path,
     force: bool,
 ) -> Result<PathBuf> {
@@ -319,7 +328,21 @@ pub fn export_schlib_from_source_file_with_footprint(
 
     let data_str = fs::read_to_string(input)?;
     let payload = serde_json::json!({ "dataStr": data_str });
+    let description = description
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
     let metadata = SchlibMetadata {
+        parameters: description
+            .as_ref()
+            .map(|value| {
+                vec![SchlibParameter {
+                    name: "Description".to_string(),
+                    value: value.clone(),
+                }]
+            })
+            .unwrap_or_default(),
+        description,
         footprint_model_name: footprint_model_name.map(ToOwned::to_owned),
         footprint_library_file: footprint_library_file.map(ToOwned::to_owned),
         ..SchlibMetadata::default()

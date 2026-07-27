@@ -15,7 +15,7 @@ internal static class StepMeshCache
 {
     private const string Magic = "LCSC2AD-STEP-MESH";
     private const int FormatVersion = 2;
-    private const string AlgorithmVersion = "parallel-xcaf-r08-a08-v2";
+    private const string AlgorithmVersion = "parallel-xcaf-r60-a15-continuous-preview-v5";
     private const int MaximumMeshCount = 100_000;
     private const int MaximumVertexCount = 10_000_000;
     private const int MaximumIndexCount = 60_000_000;

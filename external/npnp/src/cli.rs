@@ -84,6 +84,9 @@ pub enum Commands {
         /// PcbLib file name stored in the schematic implementation link
         #[arg(long)]
         footprint_library_file: Option<String>,
+        /// Component description written to the Altium library and Description parameter
+        #[arg(long)]
+        description: Option<String>,
         #[arg(long, default_value = "schlib")]
         output: PathBuf,
         #[arg(long)]

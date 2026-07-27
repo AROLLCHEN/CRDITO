@@ -174,17 +174,16 @@
                     </TabItem>
                     <TabItem Header="3D 模型">
                         <Grid Background="#E8E8E8" ClipToBounds="True">
-                            <Viewport3D x:Name="ThreeDViewport"
-                                        Cursor="SizeAll"
-                                        MouseLeftButtonDown="ThreeDViewport_OnMouseLeftButtonDown"
-                                        MouseLeftButtonUp="ThreeDViewport_OnMouseLeftButtonUp"
-                                        LostMouseCapture="ThreeDViewport_OnLostMouseCapture"
-                                        MouseMove="ThreeDViewport_OnMouseMove"
-                                        MouseWheel="ThreeDViewport_OnMouseWheel" />
-                            <Border x:Name="ThreeDLoadingOverlay" Visibility="Collapsed" Background="#99FFFFFF" IsHitTestVisible="False">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="36" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="32" />
+                            </Grid.RowDefinitions>
+                            <local:OpenGlModelPreviewHost x:Name="ThreeDPreview" Grid.Row="1" />
+                            <Border x:Name="ThreeDLoadingOverlay" Grid.Row="1" Visibility="Collapsed" Background="#99FFFFFF" IsHitTestVisible="False">
                                 <TextBlock Text="3D 模型加载中" Foreground="#444444" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
-                            <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8"
+                            <Border Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0"
                                     Background="#F2FFFFFF" BorderBrush="#B8B8B8" BorderThickness="1" Padding="6,4">
                                 <StackPanel x:Name="ThreeDControls" Orientation="Horizontal">
                                     <Button Content="底" Tag="Bottom" Click="ThreeDView_OnClick" Padding="8,3" MinHeight="24" Margin="0,0,8,0" />
@@ -200,7 +199,7 @@
                                     <Button Content="左" Tag="Left" Click="ThreeDView_OnClick" Padding="8,3" MinHeight="24" />
                                 </StackPanel>
                             </Border>
-                            <Border VerticalAlignment="Bottom" Background="#E6FFFFFF" BorderBrush="#C8C8C8" BorderThickness="0,1,0,0" Padding="8,5" IsHitTestVisible="False">
+                            <Border Grid.Row="2" Background="#E6FFFFFF" BorderBrush="#C8C8C8" BorderThickness="0,1,0,0" Padding="8,5" IsHitTestVisible="False">
                                 <DockPanel>
                                     <TextBlock x:Name="ThreeDStatusText" Text="选择在线器件后加载 STEP 预览" Foreground="#444444" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Text="拖动旋转并带惯性，滚轮平滑缩放" Foreground="#777777" DockPanel.Dock="Right" HorizontalAlignment="Right" />
@@ -293,12 +292,9 @@
                             <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
                                 <TextBlock Text="3D 模型" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </Border>
-                            <Viewport3D x:Name="QuadThreeDViewport" Grid.Row="1" Cursor="SizeAll"
-                                        MouseLeftButtonDown="ThreeDViewport_OnMouseLeftButtonDown"
-                                        MouseLeftButtonUp="ThreeDViewport_OnMouseLeftButtonUp"
-                                        LostMouseCapture="ThreeDViewport_OnLostMouseCapture"
-                                        MouseMove="ThreeDViewport_OnMouseMove"
-                                        MouseWheel="ThreeDViewport_OnMouseWheel" />
+                            <StackPanel x:Name="QuadThreeDControls" Grid.Row="0" Panel.ZIndex="1"
+                                        Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,0" />
+                            <local:OpenGlModelPreviewHost x:Name="QuadThreeDPreview" Grid.Row="1" />
                             <Border x:Name="QuadThreeDLoadingOverlay" Grid.Row="1" Visibility="Collapsed" Background="#99FFFFFF" IsHitTestVisible="False">
                                 <TextBlock Text="3D 模型加载中" Foreground="#444444" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>

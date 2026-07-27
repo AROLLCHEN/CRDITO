@@ -61,7 +61,7 @@ fn fixture_payloads_write_openable_altium_stream_layouts() {
     assert_eq!(pcb_component.pads.len(), 2);
     assert_eq!(pcb_component.tracks.len(), 1);
     assert_eq!(pcb_component.arcs.len(), 1);
-    assert_eq!(pcb_component.regions.len(), 3);
+    assert_eq!(pcb_component.regions.len(), 2);
     assert_eq!(pcb_component.bodies.len(), 1);
     assert_eq!(pcblib.models.len(), 1);
 
@@ -97,6 +97,7 @@ fn local_source_exports_preserve_requested_component_and_footprint_names() {
         "DEVICE_C1521826",
         Some("FCBGA_484_C1521826"),
         Some("DEVICE_C1521826.PcbLib"),
+        Some("Source export description"),
         &output_dir,
         true,
     )
@@ -113,6 +114,7 @@ fn local_source_exports_preserve_requested_component_and_footprint_names() {
 
     let schlib_data = read_cfb_stream_text(&schlib_path, "/DEVICE_C1521826/Data");
     assert!(schlib_data.contains("|LIBREFERENCE=DEVICE_C1521826|"));
+    assert!(schlib_data.contains("Source export description"));
     assert!(schlib_data.contains("|MODELNAME=FCBGA_484_C1521826|"));
     assert!(schlib_data.contains("|MODELDATAFILEENTITY1=DEVICE_C1521826.PcbLib|"));
     assert_cfb_stream_exists(&pcblib_path, "/FCBGA_484_C1521826/Data");

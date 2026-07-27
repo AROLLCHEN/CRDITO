@@ -1036,7 +1036,7 @@ fn choose_step_model_name(component_name: &str, title: &str) -> String {
 }
 
 fn is_overlay_layer(layer_code: i32) -> bool {
-    matches!(layer_code, 3 | 4 | 12 | 13 | 49)
+    matches!(layer_code, 3 | 4 | 12 | 13)
 }
 
 fn is_component_body_layer(layer_code: i32) -> bool {
@@ -1055,7 +1055,11 @@ fn map_graphic_layer(layer_code: i32) -> u8 {
         8 => crate::pcblib::LAYER_BOTTOM_PASTE,
         11 | 48 => LAYER_MECHANICAL_1,
         13 => LAYER_MECHANICAL_2,
-        49 => LAYER_TOP_OVERLAY,
+        // EasyEDA Pro layer 49 is its internal component/pin-1 marking layer.
+        // It is deliberately excluded from exported graphics, but keep a
+        // non-overlay fallback here so a future caller cannot turn it into
+        // fabrication silkscreen by accident.
+        49 => LAYER_MECHANICAL_1,
         50 => LAYER_MECHANICAL_5,
         51 => LAYER_MECHANICAL_6,
         12 => LAYER_MULTI,
@@ -1935,7 +1939,7 @@ mod tests {
 ["PAD","e1",0,"",1,"1",10,20,90,null,["OVAL",30,40],[],0,0,0,1]
 ["TRACK","t1",0,"",3,6,0,0,10,0]
 ["CIRCLE","c1",0,"",3,2,5,5,2]
-["FILL","f1",0,"",49,0.2,0,[[0,0,"L",10,0,10,10,0,10,0,0]],0]"#, "model_3d": {"title":"BODY-H1.2", "uri":"modeluuid", "transform":"100,200,0,90,10,20,1.5,-2,3"}}});
+["FILL","f1",0,"",3,0.2,0,[[0,0,"L",10,0,10,10,0,10,0,0]],0]"#, "model_3d": {"title":"BODY-H1.2", "uri":"modeluuid", "transform":"100,200,0,90,10,20,1.5,-2,3"}}});
         let library =
             build_pcblib_from_payload(&payload, "TEST", Some(b"ISO-10303-21;END-ISO-10303-21;"))
                 .unwrap();
@@ -1962,6 +1966,39 @@ mod tests {
         assert_eq!(library.models[0].rotation_y, 20.0);
         assert_eq!(library.models[0].rotation_z, 90.0);
         assert_eq!(library.models[0].dz_raw, -30_000);
+    }
+
+    #[test]
+    fn ignores_easyeda_component_marking_layer_graphics() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e1",0,"",1,"1",-31.5,-15.75,0,null,["RECT",30,40],[],0,0,0,1]
+["FILL","mark-fill",0,"",49,0.2,0,[["CIRCLE",-31.5,-15.75,2.361]],0]
+["TRACK","mark-track",0,"",49,1,-10,0,10,0]
+["CIRCLE","mark-circle",0,"",49,1,0,0,5]
+["ARC","mark-arc",0,"",49,1,0,0,5,0,180]
+["POLY","mark-poly",0,"",49,1,[0,0,"L",10,0,10,10,0,10,0,0],0]"#}});
+        let library = build_pcblib_from_payload(&payload, "COMPONENT-MARKING", None).unwrap();
+        let component = &library.components[0];
+
+        assert_eq!(component.pads.len(), 1);
+        assert!(
+            component
+                .tracks
+                .iter()
+                .all(|track| track.layer != LAYER_TOP_OVERLAY)
+        );
+        assert!(
+            component
+                .arcs
+                .iter()
+                .all(|arc| arc.layer != LAYER_TOP_OVERLAY)
+        );
+        assert!(
+            component
+                .regions
+                .iter()
+                .all(|region| region.layer != LAYER_TOP_OVERLAY)
+        );
     }
 
     #[test]
@@ -2008,7 +2045,7 @@ END-ISO-10303-21;"#;
     fn converts_negative_through_hole_model_z_offset_to_altium_axis() {
         let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
 ["PAD","e1",0,"",1,"1",0,0,0,null,["ELLIPSE",60,60],[],40,0,0,1]
-["FILL","body",0,"",49,0.2,0,[[-100,80,"L",100,80,100,-80,-100,-80,-100,80]],0]"#, "model_3d": {"title":"DIP-8", "uri":"modeluuid", "transform":"377.952,309.842,0,0,0,0,0,0,-137.795"}}});
+["FILL","body",0,"",48,0.2,0,[[-100,80,"L",100,80,100,-80,-100,-80,-100,80]],0]"#, "model_3d": {"title":"DIP-8", "uri":"modeluuid", "transform":"377.952,309.842,0,0,0,0,0,0,-137.795"}}});
         let library =
             build_pcblib_from_payload(&payload, "DIP-8", Some(b"ISO-10303-21;END-ISO-10303-21;"))
                 .unwrap();
@@ -2022,7 +2059,7 @@ END-ISO-10303-21;"#;
         let step = b"ISO-10303-21;END-ISO-10303-21;";
         let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
 ["PAD","e1",0,"",1,"A1",0,0,0,null,["ELLIPSE",16,16],[],0,0,0,1]
-["FILL","body",0,"",49,0.2,0,[[-20,20,"L",20,20,20,-20,-20,-20,-20,20]],0]"#}});
+["FILL","body",0,"",48,0.2,0,[[-20,20,"L",20,20,20,-20,-20,-20,-20,20]],0]"#}});
         let library = build_pcblib_from_payload(&payload, "NO-META", Some(step)).unwrap();
         let component = &library.components[0];
 

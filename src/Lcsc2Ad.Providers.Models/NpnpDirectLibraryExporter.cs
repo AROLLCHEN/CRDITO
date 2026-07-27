@@ -70,6 +70,7 @@ public static class NpnpDirectLibraryExporter
                         "--component-name", resolvedComponentName,
                         "--footprint-model-name", resolvedFootprintName,
                         "--footprint-library-file", linkedPcbLibraryFile,
+                        "--description", component.Description ?? component.Name,
                         "--output", staging, "--force"
                     ],
                     cancellationToken).ConfigureAwait(false);

@@ -13,8 +13,11 @@ namespace Lcsc2Ad.App;
 /// </summary>
 internal static class ParallelStepMeshReader
 {
-    private const double RelativeLinearDeflection = 0.08;
-    private const double AngularDeflectionDegrees = 8;
+    // Preview tessellation must preserve continuous solids. Coarser OCCT
+    // tessellation is preferable to dropping individual faces after meshing,
+    // which can tear BGA substrates and curved package bodies.
+    private const double RelativeLinearDeflection = 0.60;
+    private const double AngularDeflectionDegrees = 15;
 
     static ParallelStepMeshReader()
     {

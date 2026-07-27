@@ -142,6 +142,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         string? symbolPath = null;
         string? footprintPath = null;
         string? stepPath = null;
+        string? previewModelFileUuid = null;
+        string? previewModelPath = null;
         var contentHashes = new List<string>();
 
         if (!string.IsNullOrWhiteSpace(symbolUuid))
@@ -197,6 +199,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             var resource = await TryGetComponentResourceAsync(modelUuid, cancellationToken).ConfigureAwait(false);
             if (resource is not null)
             {
+                previewModelFileUuid = resource.ModelFileUuid;
+                previewModelPath = resource.ModelPath;
                 using var modelData = JsonDocument.Parse(resource.DataStr);
                 var modelFile = GetString(modelData.RootElement, "model");
                 if (!string.IsNullOrWhiteSpace(modelFile))
@@ -222,6 +226,16 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
 
         var parameters = new Dictionary<string, string>(baseComponent.Parameters, StringComparer.Ordinal);
+        parameters["JLC EDA 3D Model UUID"] = modelUuid ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(previewModelFileUuid))
+        {
+            parameters["JLC EDA 3D Preview UUID"] = previewModelFileUuid;
+        }
+
+        if (!string.IsNullOrWhiteSpace(previewModelPath))
+        {
+            parameters["JLC EDA 3D Preview Path"] = previewModelPath;
+        }
         foreach (var property in attributes.EnumerateObject())
         {
             var value = PrimitiveToString(property.Value);
@@ -347,7 +361,11 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             throw new InvalidDataException($"EDA 资源 {uuid} 没有返回 dataStr。");
         }
 
-        return new ComponentResource(GetString(resource, "title") ?? uuid, dataStr);
+        return new ComponentResource(
+            GetString(resource, "title") ?? uuid,
+            dataStr,
+            GetString(resource, "3d_model_uuid"),
+            GetString(resource, "path"));
     }
 
     private static SymbolModel? TryReadCachedSymbol(string path)
@@ -732,7 +750,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
     }
 
-    private sealed record ComponentResource(string Title, string DataStr);
+    private sealed record ComponentResource(string Title, string DataStr, string? ModelFileUuid, string? ModelPath);
 }
 
 public static class EasyEdaProParser

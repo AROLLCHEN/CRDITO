@@ -155,9 +155,10 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("ReplacementImplementation := PlacedComponent.AddSchImplementation;", script, StringComparison.Ordinal);
         Assert.Contains("ReplacementImplementation.AddDataFileLink(FootprintName, PcbPath, 'PCBLIB');", script, StringComparison.Ordinal);
         Assert.Contains("AttachPlacedComponentFootprint(PlacedComponent, PcbPath);", script, StringComparison.Ordinal);
-        Assert.Contains("Procedure AnnotateGeneratedSchematicComponents", script, StringComparison.Ordinal);
-        Assert.Contains("AnnotateGeneratedSchematicComponents(SchematicDocument);", script, StringComparison.Ordinal);
-        Assert.Contains("Component.Designator.Text := Candidate;", script, StringComparison.Ordinal);
+        Assert.Contains("Procedure AnnotateGeneratedSchematicComponent", script, StringComparison.Ordinal);
+        Assert.Contains("AnnotateGeneratedSchematicComponent(SchematicDocument, PlacedComponent);", script, StringComparison.Ordinal);
+        Assert.Contains("TargetComponent.Designator.Text := Candidate;", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Pos('Generated from EasyEDA symbol', Component.ComponentDescription)", script, StringComparison.Ordinal);
         Assert.Contains("Procedure RefreshPlacementProject", script, StringComparison.Ordinal);
         Assert.Contains("PlacementProject.DM_Compile", script, StringComparison.Ordinal);
         Assert.Contains("RefreshPlacementProject;", script, StringComparison.Ordinal);
