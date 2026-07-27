@@ -2,15 +2,19 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using LeyLine.IO;
 using Lcsc2Ad.App.ViewModels;
 using Lcsc2Ad.Core.Models;
+using Lcsc2Ad.Persistence;
 using Lcsc2Ad.Providers.Models;
 
 namespace Lcsc2Ad.App;
@@ -18,12 +22,17 @@ namespace Lcsc2Ad.App;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel = new();
+    private readonly AppDataPaths _paths = new();
+    private readonly HttpClient _productPhotoClient = new() { Timeout = TimeSpan.FromSeconds(20) };
     private CancellationTokenSource? _threeDPreviewCancellation;
+    private CancellationTokenSource? _productPhotoCancellation;
+    private CancellationTokenSource? _selectionPreviewCancellation;
     private PerspectiveCamera? _threeDCamera;
     private Model3DGroup? _threeDModelGroup;
     private Rect3D _threeDBounds;
     private Point3D _threeDTarget;
     private Point? _threeDDragStart;
+    private Viewport3D? _activeThreeDViewport;
     private double _threeDYaw = 38;
     private double _threeDTargetYaw = 38;
     private double _threeDPitch = 27;
@@ -40,11 +49,14 @@ public partial class MainWindow : Window
     private readonly PreviewViewState _footprintPreview = new();
     private SymbolModel? _cachedSymbol;
     private FootprintModel? _cachedFootprint;
+    private GpuPreviewSurface? _cachedSymbolCanvas;
+    private GpuPreviewSurface? _cachedFootprintCanvas;
     private int _cachedSymbolUnit;
     private double _cachedSymbolLabelZoom;
     private Size _cachedSymbolSize;
     private Size _cachedFootprintSize;
     private bool _cachedFootprintLabelsVisible;
+    private bool _normalizingResultSelection;
 
     public MainWindow()
     {
@@ -60,6 +72,7 @@ public partial class MainWindow : Window
         CompositionTarget.Rendering += ThreeDCompositionTarget_OnRendering;
         Loaded += async (_, _) =>
         {
+            QuadViewToggle.IsChecked = true;
             await _viewModel.InitializeAsync();
             await _viewModel.SearchAsync();
         };
@@ -68,6 +81,11 @@ public partial class MainWindow : Window
             CompositionTarget.Rendering -= ThreeDCompositionTarget_OnRendering;
             _threeDPreviewCancellation?.Cancel();
             _threeDPreviewCancellation?.Dispose();
+            _productPhotoCancellation?.Cancel();
+            _productPhotoCancellation?.Dispose();
+            _selectionPreviewCancellation?.Cancel();
+            _selectionPreviewCancellation?.Dispose();
+            _productPhotoClient.Dispose();
             await _viewModel.DisposeAsync();
         };
     }
@@ -118,11 +136,47 @@ public partial class MainWindow : Window
 
     private async void Results_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        var selected = sender is DataGrid { SelectedItem: ComponentRecord selectedItem }
+        if (_normalizingResultSelection)
+        {
+            return;
+        }
+
+        if (sender is not DataGrid grid)
+        {
+            return;
+        }
+
+        var selectedItem = grid.SelectedItem as ComponentRecord;
+        if (selectedItem is not null && grid.SelectedItems.Count != 1)
+        {
+            _normalizingResultSelection = true;
+            try
+            {
+                grid.SelectedItems.Clear();
+                grid.SelectedItem = selectedItem;
+            }
+            finally
+            {
+                _normalizingResultSelection = false;
+            }
+        }
+
+        var selected = selectedItem is not null
             ? _viewModel.Results.FirstOrDefault(item =>
                 string.Equals(item.Source, selectedItem.Source, StringComparison.Ordinal) &&
                 string.Equals(item.SourcePartId, selectedItem.SourcePartId, StringComparison.Ordinal)) ?? selectedItem
             : null;
+
+        var cancellation = new CancellationTokenSource();
+        var previousCancellation = Interlocked.Exchange(ref _selectionPreviewCancellation, cancellation);
+        previousCancellation?.Cancel();
+        if (selected is null)
+        {
+            Interlocked.CompareExchange(ref _selectionPreviewCancellation, null, cancellation);
+            cancellation.Dispose();
+            return;
+        }
+
         if (selected is not null &&
             !ReferenceEquals(_viewModel.SelectedComponent, selected) &&
             !IsStaleMetadataSelection(selected))
@@ -130,15 +184,40 @@ public partial class MainWindow : Window
             _viewModel.SelectedComponent = selected;
         }
 
-        _selectedSymbolUnit = 1;
-        _symbolPreview.Reset();
-        _footprintPreview.Reset();
-        DrawPreviews();
-        await _viewModel.LoadSelectedModelsAsync();
-        _viewModel.ReconcileSelectedComponentWithResults();
-        DrawPreviews();
-        await DrawThreeDPreviewAsync();
+        try
+        {
+            _selectedSymbolUnit = 1;
+            _symbolPreview.Reset();
+            _footprintPreview.Reset();
+            DrawPreviews();
+            SetThreeDLoading(true);
+            var photoTask = LoadProductPhotoAsync(_viewModel.SelectedComponent);
+            await _viewModel.LoadSelectedModelsAsync();
+            if (!IsCurrentSelection(cancellation, selected))
+            {
+                return;
+            }
+
+            _viewModel.ReconcileSelectedComponentWithResults();
+            DrawPreviews();
+            await DrawThreeDPreviewAsync();
+            if (IsCurrentSelection(cancellation, selected))
+            {
+                await photoTask;
+            }
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _selectionPreviewCancellation, null, cancellation);
+            cancellation.Dispose();
+        }
     }
+
+    private bool IsCurrentSelection(CancellationTokenSource cancellation, ComponentRecord? component) =>
+        _selectionPreviewCancellation == cancellation &&
+        !cancellation.IsCancellationRequested &&
+        component is not null &&
+        IsCurrentComponent(component);
 
     private bool IsStaleMetadataSelection(ComponentRecord selected)
     {
@@ -148,6 +227,147 @@ public partial class MainWindow : Window
                string.Equals(current.SourcePartId, selected.SourcePartId, StringComparison.Ordinal) &&
                (selected.Symbol is null || selected.Footprint is null);
     }
+
+    private async void ResultsGrid_OnScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.ExtentHeightChange != 0 || e.ViewportHeight <= 0 || e.VerticalOffset + e.ViewportHeight < e.ExtentHeight - 24)
+        {
+            return;
+        }
+
+        await _viewModel.LoadMoreResultsAsync();
+    }
+
+    private void ResultColumnVisibility_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string columnKey, IsChecked: var isVisible })
+        {
+            return;
+        }
+
+        var column = columnKey switch
+        {
+            "SourcePartId" => SourcePartIdColumn,
+            "ManufacturerPartNumber" => ManufacturerPartNumberColumn,
+            "PackageName" => PackageNameColumn,
+            "Stock" => StockColumn,
+            _ => null
+        };
+        if (column is not null)
+        {
+            column.Visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private bool IsQuadView => QuadViewToggle.IsChecked == true;
+
+    private GpuPreviewSurface ActiveSymbolCanvas => IsQuadView ? QuadSymbolCanvas : SymbolCanvas;
+
+    private GpuPreviewSurface ActiveFootprintCanvas => IsQuadView ? QuadFootprintCanvas : FootprintCanvas;
+
+    private Viewport3D ActiveThreeDViewport => IsQuadView ? QuadThreeDViewport : ThreeDViewport;
+
+    private async void QuadViewToggle_OnChanged(object sender, RoutedEventArgs e)
+    {
+        PreviewTabs.Visibility = IsQuadView ? Visibility.Collapsed : Visibility.Visible;
+        QuadViewPanel.Visibility = IsQuadView ? Visibility.Visible : Visibility.Collapsed;
+        _cachedSymbolCanvas = null;
+        _cachedFootprintCanvas = null;
+        DrawPreviews();
+        await DrawThreeDPreviewAsync();
+    }
+
+    private async Task LoadProductPhotoAsync(ComponentRecord? component)
+    {
+        _productPhotoCancellation?.Cancel();
+        _productPhotoCancellation?.Dispose();
+        var cancellation = new CancellationTokenSource();
+        _productPhotoCancellation = cancellation;
+        ProductPhoto.Source = null;
+
+        if (!TryGetProductPhotoUri(component, out var uri))
+        {
+            SetProductPhotoPlaceholder(component is null ? "请选择器件" : "当前器件没有嘉立创实物图");
+            return;
+        }
+
+        SetProductPhotoPlaceholder("正在加载嘉立创实物图");
+        try
+        {
+            var bytes = await ReadProductPhotoAsync(component!, uri, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (_productPhotoCancellation != cancellation || !IsCurrentComponent(component!))
+            {
+                return;
+            }
+
+            using var stream = new MemoryStream(bytes, writable: false);
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.DecodePixelWidth = 960;
+            bitmap.StreamSource = stream;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            ProductPhoto.Source = bitmap;
+            ProductPhotoPlaceholder.Visibility = Visibility.Collapsed;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            // A newer selected component superseded this request.
+        }
+        catch
+        {
+            if (_productPhotoCancellation == cancellation && IsCurrentComponent(component!))
+            {
+                SetProductPhotoPlaceholder("嘉立创实物图加载失败");
+            }
+        }
+    }
+
+    private static bool TryGetProductPhotoUri(ComponentRecord? component, out Uri uri) =>
+        Uri.TryCreate(component?.ProductImageUrl, UriKind.Absolute, out uri!) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    private bool IsCurrentComponent(ComponentRecord component) =>
+        string.Equals(_viewModel.SelectedComponent?.Source, component.Source, StringComparison.Ordinal) &&
+        string.Equals(_viewModel.SelectedComponent?.SourcePartId, component.SourcePartId, StringComparison.Ordinal);
+
+    private async Task<byte[]> ReadProductPhotoAsync(ComponentRecord component, Uri uri, CancellationToken cancellationToken)
+    {
+        var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{component.Source}|{component.SourcePartId}|{uri}")))[..16];
+        var cachePath = System.IO.Path.Combine(_paths.CachePreviews, $"product-{identity}.img");
+        if (File.Exists(cachePath) && new FileInfo(cachePath).Length is > 0 and <= 12 * 1024 * 1024)
+        {
+            return await File.ReadAllBytesAsync(cachePath, cancellationToken);
+        }
+
+        using var response = await _productPhotoClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength is > 12 * 1024 * 1024)
+        {
+            throw new InvalidDataException("嘉立创实物图超过 12 MB 限制。");
+        }
+
+        await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
+        await using var output = new MemoryStream();
+        await input.CopyToAsync(output, cancellationToken);
+        if (output.Length == 0 || output.Length > 12 * 1024 * 1024)
+        {
+            throw new InvalidDataException("嘉立创实物图内容无效。");
+        }
+
+        var bytes = output.ToArray();
+        await File.WriteAllBytesAsync(cachePath, bytes, cancellationToken);
+        return bytes;
+    }
+
+    private void SetProductPhotoPlaceholder(string text)
+    {
+        ProductPhotoPlaceholder.Text = text;
+        ProductPhotoPlaceholder.Visibility = Visibility.Visible;
+    }
+
     private void PreviewCanvas_OnSizeChanged(object sender, SizeChangedEventArgs e) => DrawPreviews();
 
     private void PreviewCanvas_OnMouseWheel(object sender, MouseWheelEventArgs e)
@@ -285,19 +505,23 @@ public partial class MainWindow : Window
 
     private void DrawPreviews()
     {
+        var symbolCanvas = ActiveSymbolCanvas;
+        var footprintCanvas = ActiveFootprintCanvas;
         if (_viewModel.SelectedComponent is { Symbol: { } symbol } component)
         {
             _selectedSymbolUnit = Math.Clamp(_selectedSymbolUnit, 1, symbol.UnitCount);
             SymbolUnitText.Text = symbol.UnitCount == 1 ? "单元 1 / 1" : $"单元 {_selectedSymbolUnit} / {symbol.UnitCount}";
             PreviousSymbolUnitButton.IsEnabled = _selectedSymbolUnit > 1;
             NextSymbolUnitButton.IsEnabled = _selectedSymbolUnit < symbol.UnitCount;
-            var size = new Size(SymbolCanvas.ActualWidth, SymbolCanvas.ActualHeight);
+            var size = new Size(symbolCanvas.ActualWidth, symbolCanvas.ActualHeight);
             var labelZoom = Math.Round(_symbolPreview.TargetZoom, 2);
-            if (!ReferenceEquals(symbol, _cachedSymbol) || _cachedSymbolUnit != _selectedSymbolUnit || size != _cachedSymbolSize || _cachedSymbolLabelZoom != labelZoom)
+            if (!ReferenceEquals(symbol, _cachedSymbol) || !ReferenceEquals(symbolCanvas, _cachedSymbolCanvas) ||
+                _cachedSymbolUnit != _selectedSymbolUnit || size != _cachedSymbolSize || _cachedSymbolLabelZoom != labelZoom)
             {
                 var page = SymbolUnitProjection.ForUnit(symbol, _selectedSymbolUnit);
-                SymbolCanvas.SetScene(schematic: true, drawing => DrawSymbol(drawing, SymbolCanvas, component, page, _selectedSymbolUnit, labelZoom));
+                symbolCanvas.SetScene(schematic: true, drawing => DrawSymbol(drawing, symbolCanvas, component, page, _selectedSymbolUnit, labelZoom));
                 _cachedSymbol = symbol;
+                _cachedSymbolCanvas = symbolCanvas;
                 _cachedSymbolUnit = _selectedSymbolUnit;
                 _cachedSymbolSize = size;
                 _cachedSymbolLabelZoom = labelZoom;
@@ -310,36 +534,40 @@ public partial class MainWindow : Window
             NextSymbolUnitButton.IsEnabled = false;
             if (_cachedSymbol is not null)
             {
-                SymbolCanvas.ClearScene(schematic: true);
+                symbolCanvas.ClearScene(schematic: true);
                 _cachedSymbol = null;
+                _cachedSymbolCanvas = null;
             }
         }
 
         if (_viewModel.SelectedComponent?.Footprint is { } footprint)
         {
-            var size = new Size(FootprintCanvas.ActualWidth, FootprintCanvas.ActualHeight);
-            var showPadLabels = ShouldShowFootprintPadLabels(footprint, FootprintCanvas, _footprintPreview.Zoom);
+            var size = new Size(footprintCanvas.ActualWidth, footprintCanvas.ActualHeight);
+            var showPadLabels = ShouldShowFootprintPadLabels(footprint, footprintCanvas, _footprintPreview.Zoom);
             if (!ReferenceEquals(footprint, _cachedFootprint) ||
+                !ReferenceEquals(footprintCanvas, _cachedFootprintCanvas) ||
                 size != _cachedFootprintSize ||
                 showPadLabels != _cachedFootprintLabelsVisible)
             {
-                FootprintCanvas.SetScene(
+                footprintCanvas.SetScene(
                     schematic: false,
-                    drawing => DrawFootprint(drawing, FootprintCanvas, footprint, new PreviewViewState(), showPadLabels));
+                    drawing => DrawFootprint(drawing, footprintCanvas, footprint, new PreviewViewState(), showPadLabels));
                 _cachedFootprint = footprint;
+                _cachedFootprintCanvas = footprintCanvas;
                 _cachedFootprintSize = size;
                 _cachedFootprintLabelsVisible = showPadLabels;
             }
         }
         else if (_cachedFootprint is not null)
         {
-            FootprintCanvas.ClearScene(schematic: false);
+            footprintCanvas.ClearScene(schematic: false);
             _cachedFootprint = null;
+            _cachedFootprintCanvas = null;
             _cachedFootprintLabelsVisible = false;
         }
 
-        SymbolCanvas.SetView(_symbolPreview.Zoom, _symbolPreview.Pan);
-        FootprintCanvas.SetView(_footprintPreview.Zoom, _footprintPreview.Pan);
+        symbolCanvas.SetView(_symbolPreview.Zoom, _symbolPreview.Pan);
+        footprintCanvas.SetView(_footprintPreview.Zoom, _footprintPreview.Pan);
     }
 
     private async Task DrawThreeDPreviewAsync()
@@ -350,18 +578,23 @@ public partial class MainWindow : Window
         var cancellation = new CancellationTokenSource();
         var cancellationToken = cancellation.Token;
         _threeDPreviewCancellation = cancellation;
+        var viewport = ActiveThreeDViewport;
+        _activeThreeDViewport = viewport;
         ThreeDViewport.Children.Clear();
+        QuadThreeDViewport.Children.Clear();
         _threeDModelGroup = null;
 
         var selected = _viewModel.SelectedComponent;
         var stepPath = selected?.ThreeDModel?.LocalPath;
         if (string.IsNullOrWhiteSpace(stepPath) || !File.Exists(stepPath))
         {
+            SetThreeDLoading(false);
             ThreeDStatusText.Text = selected is null ? "请选择器件" : "当前器件没有可预览的 STEP 模型";
             return;
         }
 
-        ThreeDStatusText.Text = "正在解析并三角化 STEP 模型…";
+        SetThreeDLoading(true);
+        ThreeDStatusText.Text = "3D 模型加载中：正在解析并三角化 STEP 模型…";
         try
         {
             var model = await Task.Run(() =>
@@ -396,7 +629,7 @@ public partial class MainWindow : Window
             group.Children.Add(new DirectionalLight(Colors.White, new Vector3D(-1, -1, -2.2)));
             group.Children.Add(new DirectionalLight(Color.FromRgb(195, 205, 218), new Vector3D(1, 0.5, -0.7)));
             group.Children.Add(_threeDModelGroup);
-            ThreeDViewport.Children.Add(new ModelVisual3D { Content = group });
+            viewport.Children.Add(new ModelVisual3D { Content = group });
 
             _threeDModelRadius = Math.Max(1, Math.Max(_threeDBounds.SizeX, Math.Max(_threeDBounds.SizeY, _threeDBounds.SizeZ)));
             _threeDYaw = _threeDTargetYaw = 38;
@@ -412,8 +645,9 @@ public partial class MainWindow : Window
                 FarPlaneDistance = _threeDModelRadius * 100
             };
             ApplyThreeDCamera();
-            ThreeDViewport.Camera = _threeDCamera;
+            viewport.Camera = _threeDCamera;
             var loadElapsed = Stopwatch.GetElapsedTime(loadStarted);
+            SetThreeDLoading(false);
             ThreeDStatusText.Text = $"{selected!.SourcePartId} · {model.VertexCount:N0} 顶点 · {model.TriangleCount:N0} 三角面 · {model.Parts.Count} 个材质组 · {model.MeshSourceLabel} · {App.RenderBackendLabel} · 加载 {loadElapsed.TotalSeconds:F1}s";
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -422,8 +656,20 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            if (_threeDPreviewCancellation == cancellation)
+            {
+                SetThreeDLoading(false);
+            }
+
             ThreeDStatusText.Text = $"3D 预览失败：{exception.GetBaseException().Message}";
         }
+    }
+
+    private void SetThreeDLoading(bool isLoading)
+    {
+        var visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
+        ThreeDLoadingOverlay.Visibility = visibility;
+        QuadThreeDLoadingOverlay.Visibility = visibility;
     }
 
     private static Transform3D CreateJlcModelPlacementTransform(ThreeDModelPlacement? sourcePlacement)
@@ -458,28 +704,40 @@ public partial class MainWindow : Window
 
     private void ThreeDViewport_OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        _threeDDragStart = e.GetPosition(ThreeDViewport);
+        if (sender is not Viewport3D viewport)
+        {
+            return;
+        }
+
+        _activeThreeDViewport = viewport;
+        _threeDDragStart = e.GetPosition(viewport);
         _threeDYawVelocity = 0;
         _threeDPitchVelocity = 0;
-        ThreeDViewport.CaptureMouse();
+        viewport.CaptureMouse();
     }
 
     private void ThreeDViewport_OnMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        if (sender is not Viewport3D viewport)
+        {
+            return;
+        }
+
         _threeDDragStart = null;
-        ThreeDViewport.ReleaseMouseCapture();
+        viewport.ReleaseMouseCapture();
     }
 
     private void ThreeDViewport_OnLostMouseCapture(object sender, MouseEventArgs e) => _threeDDragStart = null;
 
     private void ThreeDViewport_OnMouseMove(object sender, MouseEventArgs e)
     {
-        if (_threeDDragStart is not { } previous || !ThreeDViewport.IsMouseCaptured || _threeDModelGroup is null)
+        if (sender is not Viewport3D viewport || _threeDDragStart is not { } previous || !viewport.IsMouseCaptured || _threeDModelGroup is null)
         {
             return;
         }
 
-        var current = e.GetPosition(ThreeDViewport);
+        _activeThreeDViewport = viewport;
+        var current = e.GetPosition(viewport);
         var deltaX = current.X - previous.X;
         var deltaY = current.Y - previous.Y;
         _threeDYaw -= deltaX * 0.42;
@@ -494,11 +752,12 @@ public partial class MainWindow : Window
 
     private void ThreeDViewport_OnMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (_threeDCamera is null)
+        if (sender is not Viewport3D viewport || _threeDCamera is null)
         {
             return;
         }
 
+        _activeThreeDViewport = viewport;
         var factor = e.Delta > 0 ? 0.82 : 1.2;
         _threeDTargetCameraDistance = Math.Clamp(
             _threeDTargetCameraDistance * factor,
@@ -642,6 +901,10 @@ public partial class MainWindow : Window
         _threeDCamera.UpDirection = Math.Abs(cosPitch) < 0.02
             ? new Vector3D(0, 1, 0)
             : new Vector3D(0, 0, 1);
+        if (_activeThreeDViewport is not null)
+        {
+            _activeThreeDViewport.Camera = _threeDCamera;
+        }
     }
 
     private static Material CreateThreeDMaterial(StepMaterialMesh part)
@@ -668,7 +931,9 @@ public partial class MainWindow : Window
     }
 
     private PreviewViewState PreviewStateFor(GpuPreviewSurface canvas) =>
-        ReferenceEquals(canvas, SymbolCanvas) ? _symbolPreview : _footprintPreview;
+        ReferenceEquals(canvas, SymbolCanvas) || ReferenceEquals(canvas, QuadSymbolCanvas)
+            ? _symbolPreview
+            : _footprintPreview;
 
     private static double SnapToGrid(double value, double step) =>
         Math.Round(value / Math.Max(1, step), MidpointRounding.AwayFromZero) * Math.Max(1, step);

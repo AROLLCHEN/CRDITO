@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Lcsc2Ad.App"
-        Title="LCSC2AD" Height="860" Width="1360" MinHeight="700" MinWidth="1080"
+        Title="LCSC2AD" Height="760" Width="1180" MinHeight="700" MinWidth="1080"
         Background="{StaticResource WindowBrush}" FontFamily="Segoe UI" FontSize="12">
     <Grid>
         <Grid.RowDefinitions>
@@ -48,28 +48,65 @@
                     <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
                         <TextBlock Text="搜索结果" FontWeight="SemiBold" VerticalAlignment="Center" />
                     </Border>
-                    <DataGrid Grid.Row="1" ItemsSource="{Binding Results}" SelectedItem="{Binding SelectedComponent, Mode=OneWay}"
-                              SelectionChanged="Results_OnSelectionChanged" AutoGenerateColumns="False" IsReadOnly="True"
-                              HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0"
-                              Background="White" Foreground="{StaticResource TextBrush}" RowHeaderWidth="0"
-                              HorizontalGridLinesBrush="#E5E5E5" AlternatingRowBackground="#F8F8F8">
-                        <DataGrid.Resources>
-                            <Style TargetType="DataGridColumnHeader">
-                                <Setter Property="Background" Value="#F3F3F3" />
-                                <Setter Property="Foreground" Value="#444444" />
-                                <Setter Property="Padding" Value="7,6" />
-                                <Setter Property="BorderBrush" Value="#D5D5D5" />
-                                <Setter Property="BorderThickness" Value="0,0,1,1" />
-                                <Setter Property="FontWeight" Value="SemiBold" />
-                            </Style>
-                        </DataGrid.Resources>
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="编号" Binding="{Binding SourcePartId}" Width="92" />
-                            <DataGridTextColumn Header="MPN" Binding="{Binding ManufacturerPartNumber}" Width="*" />
-                            <DataGridTextColumn Header="封装" Binding="{Binding PackageName}" Width="95" />
-                            <DataGridTextColumn Header="库存" Binding="{Binding Stock, StringFormat=N0}" Width="70" />
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Grid Grid.Row="1">
+                        <DataGrid x:Name="ResultsGrid" ItemsSource="{Binding Results}" SelectedItem="{Binding SelectedComponent, Mode=OneWay}"
+                                  SelectionChanged="Results_OnSelectionChanged" AutoGenerateColumns="False" IsReadOnly="True"
+                                  HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0"
+                                  SelectionMode="Single" SelectionUnit="FullRow" IsSynchronizedWithCurrentItem="True"
+                                  Background="White" Foreground="{StaticResource TextBrush}" RowHeaderWidth="0"
+                                  HorizontalGridLinesBrush="#E5E5E5" AlternatingRowBackground="#F8F8F8"
+                                  ScrollViewer.ScrollChanged="ResultsGrid_OnScrollChanged">
+                            <DataGrid.Resources>
+                                <ContextMenu x:Key="ResultColumnMenu">
+                                    <MenuItem Header="编号" Tag="SourcePartId" IsCheckable="True" IsChecked="True" Click="ResultColumnVisibility_OnClick" />
+                                    <MenuItem Header="制造商型号" Tag="ManufacturerPartNumber" IsCheckable="True" IsChecked="True" Click="ResultColumnVisibility_OnClick" />
+                                    <MenuItem Header="封装" Tag="PackageName" IsCheckable="True" IsChecked="True" Click="ResultColumnVisibility_OnClick" />
+                                    <MenuItem Header="库存" Tag="Stock" IsCheckable="True" IsChecked="True" Click="ResultColumnVisibility_OnClick" />
+                                </ContextMenu>
+                                <Style TargetType="DataGridColumnHeader">
+                                    <Setter Property="Background" Value="#F3F3F3" />
+                                    <Setter Property="Foreground" Value="#444444" />
+                                    <Setter Property="Padding" Value="7,6" />
+                                    <Setter Property="BorderBrush" Value="#D5D5D5" />
+                                    <Setter Property="BorderThickness" Value="0,0,1,1" />
+                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                    <Setter Property="ToolTip" Value="右键选择显示列" />
+                                    <Setter Property="ContextMenu" Value="{StaticResource ResultColumnMenu}" />
+                                </Style>
+                            </DataGrid.Resources>
+                            <DataGrid.Columns>
+                                <DataGridTextColumn x:Name="SourcePartIdColumn" Header="编号" Binding="{Binding SourcePartId}" Width="92" />
+                                <DataGridTextColumn x:Name="ManufacturerPartNumberColumn" Header="制造商型号" Binding="{Binding ManufacturerPartNumber}" Width="*" />
+                                <DataGridTextColumn x:Name="PackageNameColumn" Header="封装" Binding="{Binding PackageName}" Width="95" />
+                                <DataGridTextColumn x:Name="StockColumn" Header="库存" Binding="{Binding Stock, StringFormat=N0}" Width="70" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12"
+                                Background="#F7F7F7" BorderBrush="#BFC7CF" BorderThickness="1" CornerRadius="3" Padding="10,5"
+                                IsHitTestVisible="False" Opacity="0">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Setter Property="RenderTransform"><Setter.Value><TranslateTransform Y="7" /></Setter.Value></Setter>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsLoadingMore}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                            <DataTrigger.EnterActions>
+                                                <BeginStoryboard Name="LoadMoreBounce">
+                                                    <Storyboard>
+                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.7" To="1" Duration="0:0:0.3" AutoReverse="True" RepeatBehavior="Forever" />
+                                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)" From="7" To="0" Duration="0:0:0.32" AutoReverse="True" RepeatBehavior="Forever" />
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </DataTrigger.EnterActions>
+                                            <DataTrigger.ExitActions><StopStoryboard BeginStoryboardName="LoadMoreBounce" /></DataTrigger.ExitActions>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock Text="正在加载更多结果" Foreground="{StaticResource MutedBrush}" />
+                        </Border>
+                    </Grid>
                 </Grid>
             </Border>
 
@@ -96,11 +133,16 @@
                                            ToolTip="{Binding ValidationDetails}" />
                             </StackPanel>
                         </StackPanel>
-                        <TextBlock Grid.Column="1" Text="单位：μm" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Top" />
+                        <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top">
+                            <ToggleButton x:Name="QuadViewToggle" Content="四视图" Checked="QuadViewToggle_OnChanged" Unchecked="QuadViewToggle_OnChanged"
+                                          ToolTip="同时查看嘉立创实物图、原理图、封装和 3D 模型" Padding="9,3" MinHeight="26" />
+                            <TextBlock Text="单位：mm" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Right" Margin="0,4,0,0" />
+                        </StackPanel>
                     </Grid>
                 </Border>
 
-                <TabControl Grid.Row="1" Background="White" BorderThickness="0" Foreground="{StaticResource TextBrush}">
+                <Grid Grid.Row="1">
+                <TabControl x:Name="PreviewTabs" Background="White" BorderThickness="0" Foreground="{StaticResource TextBrush}">
                     <TabItem Header="原理图">
                         <Border Background="#FFFDF7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
                             <Grid>
@@ -139,6 +181,9 @@
                                         LostMouseCapture="ThreeDViewport_OnLostMouseCapture"
                                         MouseMove="ThreeDViewport_OnMouseMove"
                                         MouseWheel="ThreeDViewport_OnMouseWheel" />
+                            <Border x:Name="ThreeDLoadingOverlay" Visibility="Collapsed" Background="#99FFFFFF" IsHitTestVisible="False">
+                                <TextBlock Text="3D 模型加载中" Foreground="#444444" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
                             <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8"
                                     Background="#F2FFFFFF" BorderBrush="#B8B8B8" BorderThickness="1" Padding="6,4">
                                 <StackPanel x:Name="ThreeDControls" Orientation="Horizontal">
@@ -192,6 +237,75 @@
                         </ScrollViewer>
                     </TabItem>
                 </TabControl>
+                <Grid x:Name="QuadViewPanel" Visibility="Collapsed" Background="#F4F4F4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Row="0" Grid.Column="0" Margin="8,8,4,4" Background="White" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="30" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+                                <TextBlock Text="嘉立创实物图" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </Border>
+                            <Grid Grid.Row="1" Background="White">
+                                <Image x:Name="ProductPhoto" Stretch="Uniform" Margin="12" RenderOptions.BitmapScalingMode="HighQuality" />
+                                <TextBlock x:Name="ProductPhotoPlaceholder" Text="选择嘉立创器件后加载实物图" Foreground="{StaticResource MutedBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" />
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="0" Grid.Column="1" Margin="4,8,8,4" Background="#FFFDF7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="30" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+                                <TextBlock Text="原理图" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </Border>
+                            <local:GpuPreviewSurface x:Name="QuadSymbolCanvas" Grid.Row="1" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                                    Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
+                                                    MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
+                                                    LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="1" Grid.Column="0" Margin="8,4,4,8" Background="#171717" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="30" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+                                <TextBlock Text="PCB 封装" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </Border>
+                            <local:GpuPreviewSurface x:Name="QuadFootprintCanvas" Grid.Row="1" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                                    Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
+                                                    MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
+                                                    LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="1" Grid.Column="1" Margin="4,4,8,8" Background="#E8E8E8" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="30" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+                                <TextBlock Text="3D 模型" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </Border>
+                            <Viewport3D x:Name="QuadThreeDViewport" Grid.Row="1" Cursor="SizeAll"
+                                        MouseLeftButtonDown="ThreeDViewport_OnMouseLeftButtonDown"
+                                        MouseLeftButtonUp="ThreeDViewport_OnMouseLeftButtonUp"
+                                        LostMouseCapture="ThreeDViewport_OnLostMouseCapture"
+                                        MouseMove="ThreeDViewport_OnMouseMove"
+                                        MouseWheel="ThreeDViewport_OnMouseWheel" />
+                            <Border x:Name="QuadThreeDLoadingOverlay" Grid.Row="1" Visibility="Collapsed" Background="#99FFFFFF" IsHitTestVisible="False">
+                                <TextBlock Text="3D 模型加载中" Foreground="#444444" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
+                    </Border>
+                </Grid>
+                </Grid>
             </Grid>
         </Grid>
 

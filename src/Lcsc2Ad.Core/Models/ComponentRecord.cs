@@ -14,6 +14,7 @@ public sealed record ComponentRecord
     public string? PackageName { get; init; }
     public string? DatasheetUrl { get; init; }
     public string? ProductUrl { get; init; }
+    public string? ProductImageUrl { get; init; }
     public long? Stock { get; init; }
     public DateTimeOffset MetadataUpdatedAt { get; init; }
     public DateTimeOffset? SupplyDataUpdatedAt { get; init; }

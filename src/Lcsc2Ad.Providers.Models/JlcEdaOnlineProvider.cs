@@ -15,6 +15,12 @@ public sealed record JlcEdaResourceBundle(
     string? FootprintSourcePath,
     string? StepPath);
 
+public sealed record JlcEdaSearchPage(
+    IReadOnlyList<ComponentRecord> Items,
+    int Page,
+    int Total,
+    bool HasMore);
+
 /// <summary>
 /// 用户主动选择后使用的实验性嘉立创 EDA 在线模型源。
 /// 该源只执行按需查询，默认不启用，不读取 Cookie，也不绕过登录或验证码。
@@ -27,6 +33,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
     private const string ModelRoot = "https://modules.lceda.cn/qAxj6KHrDKw4blvCG8QJPs7Y/";
     private const int MaximumJsonBytes = 16 * 1024 * 1024;
     private const long MaximumStepBytes = 64L * 1024 * 1024;
+    private const int SearchPageSize = 10;
     private static readonly JsonSerializerOptions ExportJsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     private readonly HttpClient _httpClient;
@@ -54,21 +61,34 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
 
     public async Task<SearchResult> SearchAsync(SearchQuery query, CancellationToken cancellationToken)
     {
+        var page = await SearchPageAsync(query, 1, cancellationToken).ConfigureAwait(false);
+        return new SearchResult(page.Items);
+    }
+
+    public async Task<JlcEdaSearchPage> SearchPageAsync(SearchQuery query, int page, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(query);
+        ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
         if (string.IsNullOrWhiteSpace(query.Text))
         {
-            return new SearchResult([]);
+            return new JlcEdaSearchPage([], page, 0, false);
         }
 
-        using var document = await SearchProductsAsync(query.Text.Trim(), cancellationToken).ConfigureAwait(false);
-        var products = GetRequiredResult(document.RootElement).GetProperty("productList");
+        var keyword = query.Text.Trim();
+        using var document = await SearchProductsWithRetryAsync(keyword, cancellationToken, page).ConfigureAwait(false);
+        if (!TryGetSearchProducts(document.RootElement, out var products))
+        {
+            return new JlcEdaSearchPage([], page, 0, false);
+        }
+
+        var total = GetSearchResultTotal(document.RootElement);
         var items = products.EnumerateArray()
             .Select(MapSearchProduct)
             .Where(component => !query.InStockOnly || component.Stock > 0)
             .Where(component => !query.HasEdaModelOnly || HasModelReference(component))
-            .OrderByDescending(component => string.Equals(component.SourcePartId, query.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(component => string.Equals(component.SourcePartId, keyword, StringComparison.OrdinalIgnoreCase))
             .ToArray();
-        return new SearchResult(items);
+        return new JlcEdaSearchPage(items, page, total, page * SearchPageSize < total);
     }
 
     public async Task<ComponentRecord> GetDetailsAsync(string sourcePartId, CancellationToken cancellationToken) =>
@@ -86,7 +106,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             }
         }
 
-        using var search = await SearchProductsAsync(normalized, cancellationToken).ConfigureAwait(false);
+        using var search = await SearchProductsWithRetryAsync(normalized, cancellationToken).ConfigureAwait(false);
         var product = GetRequiredResult(search.RootElement).GetProperty("productList").EnumerateArray()
             .FirstOrDefault(item => string.Equals(GetString(item, "code"), normalized, StringComparison.OrdinalIgnoreCase));
         if (product.ValueKind == JsonValueKind.Undefined)
@@ -279,17 +299,30 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         return written;
     }
 
-    private async Task<JsonDocument> SearchProductsAsync(string keyword, CancellationToken cancellationToken) =>
+    private async Task<JsonDocument> SearchProductsAsync(string keyword, CancellationToken cancellationToken, int page = 1) =>
         await PostFormAsync(
             "eda/product/search",
             new Dictionary<string, string>
             {
                 ["keyword"] = keyword,
                 ["needAggs"] = "true",
-                ["currPage"] = "1",
-                ["pageSize"] = "10"
+                ["currPage"] = page.ToString(CultureInfo.InvariantCulture),
+                ["pageSize"] = SearchPageSize.ToString(CultureInfo.InvariantCulture)
             },
             cancellationToken).ConfigureAwait(false);
+
+    private async Task<JsonDocument> SearchProductsWithRetryAsync(string keyword, CancellationToken cancellationToken, int page = 1)
+    {
+        var document = await SearchProductsAsync(keyword, cancellationToken, page).ConfigureAwait(false);
+        if (!HasNullSearchResult(document.RootElement))
+        {
+            return document;
+        }
+
+        document.Dispose();
+        await Task.Delay(TimeSpan.FromMilliseconds(350), cancellationToken).ConfigureAwait(false);
+        return await SearchProductsAsync(keyword, cancellationToken, page).ConfigureAwait(false);
+    }
 
     private async Task<ComponentResource?> TryGetComponentResourceAsync(string uuid, CancellationToken cancellationToken)
     {
@@ -514,6 +547,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             PackageName = GetString(product, "standard"),
             DatasheetUrl = datasheet,
             ProductUrl = string.IsNullOrWhiteSpace(id) ? null : $"https://item.szlcsc.com/{Uri.EscapeDataString(id)}.html",
+            ProductImageUrl = ResolveProductImageUrl(product),
             Stock = stock,
             MetadataUpdatedAt = DateTimeOffset.UtcNow,
             SupplyDataUpdatedAt = DateTimeOffset.UtcNow,
@@ -524,8 +558,62 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         };
     }
 
+    private static string? ResolveProductImageUrl(JsonElement product)
+    {
+        var candidates = new List<string?>
+        {
+            GetString(product, "image")?.Split("<$>", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault()
+        };
+        if (product.TryGetProperty("device_info", out var device) &&
+            device.ValueKind == JsonValueKind.Object &&
+            device.TryGetProperty("images", out var images) &&
+            images.ValueKind == JsonValueKind.Array)
+        {
+            candidates.AddRange(images.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String ? item.GetString() : null));
+        }
+
+        foreach (var candidate in candidates)
+        {
+            var normalized = candidate?.StartsWith("//", StringComparison.Ordinal) == true
+                ? "https:" + candidate
+                : candidate;
+            if (Uri.TryCreate(normalized, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            {
+                return uri.AbsoluteUri;
+            }
+        }
+
+        return null;
+    }
+
     private static bool HasModelReference(ComponentRecord component) =>
         component.Parameters.TryGetValue("JLC EDA Device UUID", out var uuid) && !string.IsNullOrWhiteSpace(uuid);
+
+    private static bool TryGetSearchProducts(JsonElement root, out JsonElement products)
+    {
+        products = default;
+        return root.TryGetProperty("result", out var result) &&
+               result.ValueKind == JsonValueKind.Object &&
+               result.TryGetProperty("productList", out products) &&
+               products.ValueKind == JsonValueKind.Array;
+    }
+
+    private static bool HasNullSearchResult(JsonElement root) =>
+        root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Null;
+
+    private static int GetSearchResultTotal(JsonElement root)
+    {
+        if (root.TryGetProperty("result", out var result) &&
+            result.ValueKind == JsonValueKind.Object &&
+            result.TryGetProperty("total", out var total) &&
+            total.TryGetInt32(out var value))
+        {
+            return Math.Max(0, value);
+        }
+
+        return 0;
+    }
 
     private static JsonElement GetRequiredResult(JsonElement root) =>
         root.TryGetProperty("result", out var result)

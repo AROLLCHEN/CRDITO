@@ -15,6 +15,7 @@ namespace Lcsc2Ad.App.ViewModels;
 
 public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 {
+    private const int InitialOnlineSearchPages = 5;
     private readonly AppDataPaths _paths = new();
     private readonly IComponentMetadataProvider _mockProvider;
     private readonly AtomicJobWriter _jobWriter;
@@ -28,11 +29,17 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private AppSettings _settings = new();
     private IComponentMetadataProvider? _officialProvider;
     private CancellationTokenSource? _searchCancellation;
+    private CancellationTokenSource? _moreResultsCancellation;
     private CancellationTokenSource? _modelCancellation;
+    private int _onlineSearchPage;
+    private bool _onlineSearchHasMore;
+    private bool _isLoadingMore;
+    private string? _onlineSearchKey;
     private string _query = "0603";
     private string _selectedDataSource = "Mock 离线数据";
     private bool _inStockOnly;
     private bool _hasEdaModelOnly = true;
+    private bool _isLoadingSelectedModel;
     private ComponentRecord? _selectedComponent;
     private string _statusMessage = "尚未创建任务；点击按钮后将原子写入 %LOCALAPPDATA%\\LCSC2AD\\jobs\\pending。";
     private string _validationSummary = "尚未选择模型";
@@ -179,6 +186,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     public string StatusMessage { get => _statusMessage; private set => SetProperty(ref _statusMessage, value); }
+    public bool IsLoadingMore { get => _isLoadingMore; private set => SetProperty(ref _isLoadingMore, value); }
+    public bool IsLoadingSelectedModel { get => _isLoadingSelectedModel; private set => SetProperty(ref _isLoadingSelectedModel, value); }
     public string ValidationSummary { get => _validationSummary; private set => SetProperty(ref _validationSummary, value); }
     public string ValidationDetails { get => _validationDetails; private set => SetProperty(ref _validationDetails, value); }
     public string DifferenceSummary { get => _differenceSummary; private set => SetProperty(ref _differenceSummary, value); }
@@ -201,6 +210,65 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     public Task InitializeAsync() => _initialization.Value;
 
     public async Task SearchAsync() => await SearchAsync(forceRefresh: false);
+
+    public async Task LoadMoreResultsAsync()
+    {
+        if (SelectedDataSource != JlcEdaOnlineProvider.SourceName || !_onlineSearchHasMore || string.IsNullOrEmpty(_onlineSearchKey))
+        {
+            return;
+        }
+
+        var cancellation = new CancellationTokenSource();
+        if (Interlocked.CompareExchange(ref _moreResultsCancellation, cancellation, null) is not null)
+        {
+            cancellation.Dispose();
+            return;
+        }
+
+        var key = _onlineSearchKey;
+        try
+        {
+            IsLoadingMore = true;
+            StatusMessage = $"正在加载更多器件…（当前 {Results.Count} 条）";
+            var page = await _jlcEdaProvider.SearchPageAsync(
+                new SearchQuery(Query, InStockOnly, HasEdaModelOnly),
+                _onlineSearchPage + 1,
+                cancellation.Token);
+            if (cancellation.IsCancellationRequested || !string.Equals(key, _onlineSearchKey, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            foreach (var component in page.Items)
+            {
+                if (!Results.Any(existing => string.Equals(existing.SourcePartId, component.SourcePartId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Results.Add(component);
+                }
+            }
+
+            _onlineSearchPage = page.Page;
+            _onlineSearchHasMore = page.HasMore;
+            StatusMessage = _onlineSearchHasMore
+                ? $"已加载 {Results.Count} 个器件，继续向下滚动以加载更多。"
+                : $"已加载全部 {Results.Count} 个可获取器件。";
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            // 新搜索已替代当前分页请求。
+        }
+        catch (Exception exception)
+        {
+            StatusMessage = $"加载更多结果失败：{exception.Message}";
+            await WriteFailureLogSafelyAsync("component.search.more", "E_SEARCH_MORE", exception, 0);
+        }
+        finally
+        {
+            IsLoadingMore = false;
+            Interlocked.CompareExchange(ref _moreResultsCancellation, null, cancellation);
+            cancellation.Dispose();
+        }
+    }
 
     public async Task ImportLocalEasyEdaAsync(LocalEdaImportRequest request)
     {
@@ -261,6 +329,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         previousCancellation?.Cancel();
         var sourcePartId = selected.SourcePartId;
         var stopwatch = Stopwatch.StartNew();
+        IsLoadingSelectedModel = true;
+        RefreshSelectedComponentState(selected);
         StatusMessage = $"正在按需加载 {sourcePartId} 的原理图、封装和 3D 模型…";
         try
         {
@@ -280,6 +350,16 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
             SelectedComponent = bundle.Component;
             ReconcileSelectedComponentWithResults();
+            IsLoadingSelectedModel = false;
+            ValidationSummary = "校验中";
+            ValidationDetails = "正在校验原理图引脚、PCB 焊盘和封装关联。";
+            await Task.Yield();
+            if (_modelCancellation != cancellation || !IsSameSelectedComponent(sourcePartId))
+            {
+                return;
+            }
+
+            RefreshSelectedComponentState(bundle.Component);
             await _cache.UpsertAsync(bundle.Component, DateTimeOffset.UtcNow.AddHours(24), cancellation.Token);
             var modelText = bundle.Component.ThreeDModel is null ? "无 3D 模型" : "3D 模型已缓存";
             StatusMessage = $"{sourcePartId} 在线模型加载完成：" +
@@ -315,6 +395,12 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         }
         finally
         {
+            if (_modelCancellation == cancellation)
+            {
+                IsLoadingSelectedModel = false;
+                RefreshSelectedComponentState(SelectedComponent);
+            }
+
             Interlocked.CompareExchange(ref _modelCancellation, null, cancellation);
             cancellation.Dispose();
         }
@@ -361,15 +447,50 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         var cancellation = new CancellationTokenSource();
         var previousCancellation = Interlocked.Exchange(ref _searchCancellation, cancellation);
         previousCancellation?.Cancel();
+        Interlocked.Exchange(ref _moreResultsCancellation, null)?.Cancel();
+        IsLoadingMore = false;
+        _onlineSearchPage = 0;
+        _onlineSearchHasMore = false;
+        _onlineSearchKey = null;
         var stopwatch = Stopwatch.StartNew();
         try
         {
             await InitializeAsync();
             StatusMessage = $"正在从 {SelectedDataSource} 搜索…";
-            var provider = ResolveProvider();
-            var result = await provider.SearchAsync(
-                new SearchQuery(Query, InStockOnly, HasEdaModelOnly, forceRefresh),
-                cancellation.Token);
+            var searchQuery = new SearchQuery(Query, InStockOnly, HasEdaModelOnly, forceRefresh);
+            SearchResult result;
+            if (SelectedDataSource == JlcEdaOnlineProvider.SourceName)
+            {
+                var page = await _jlcEdaProvider.SearchPageAsync(searchQuery, 1, cancellation.Token);
+                var items = page.Items.ToList();
+                while (page.HasMore && page.Page < InitialOnlineSearchPages)
+                {
+                    page = await _jlcEdaProvider.SearchPageAsync(searchQuery, page.Page + 1, cancellation.Token);
+                    foreach (var component in page.Items)
+                    {
+                        if (!items.Any(existing => string.Equals(existing.SourcePartId, component.SourcePartId, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            items.Add(component);
+                        }
+                    }
+                }
+
+                result = new SearchResult(items);
+                if (_searchCancellation == cancellation)
+                {
+                    _onlineSearchPage = page.Page;
+                    _onlineSearchHasMore = page.HasMore;
+                    _onlineSearchKey = BuildOnlineSearchKey();
+                }
+            }
+            else
+            {
+                _onlineSearchPage = 0;
+                _onlineSearchHasMore = false;
+                _onlineSearchKey = null;
+                var provider = ResolveProvider();
+                result = await provider.SearchAsync(searchQuery, cancellation.Token);
+            }
             if (_searchCancellation != cancellation)
             {
                 return;
@@ -383,7 +504,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
             SelectedComponent = Results.FirstOrDefault();
             StatusMessage = $"{SelectedDataSource} 返回 {Results.Count} 个器件" +
-                            (result.IsFromCache ? "（60 秒供应数据缓存）" : "（最新请求）") + "。";
+                            (result.IsFromCache ? "（60 秒供应数据缓存）" : "（最新请求）") +
+                            (_onlineSearchHasMore ? "；向下滚动可加载更多。" : "。");
             // SelectionChanged 可能在 ItemsSource 重建期间被 WPF 合并掉，
             // 搜索流程自己再确保首个在线器件完成模型加载。
             await LoadSelectedModelsAsync();
@@ -431,15 +553,24 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void RefreshSelectedComponentState(ComponentRecord? component)
     {
-        var validation = component is null ? null : ModelValidator.Validate(component);
-        ValidationSummary = validation is null
-            ? "尚未选择模型"
-            : validation.CanImport
-                ? $"校验通过 · {component!.Symbol?.Pins.Count ?? 0} 引脚 / {component.Footprint?.Pads.Count ?? 0} 焊盘"
+        if (component is null)
+        {
+            ValidationSummary = "尚未选择模型";
+            ValidationDetails = "尚未选择模型";
+        }
+        else if (IsLoadingSelectedModel)
+        {
+            ValidationSummary = "加载中";
+            ValidationDetails = "正在获取原理图、PCB 封装和 3D 模型。";
+        }
+        else
+        {
+            var validation = ModelValidator.Validate(component);
+            ValidationSummary = validation.CanImport
+                ? $"校验通过 · {component.Symbol?.Pins.Count ?? 0} 引脚 / {component.Footprint?.Pads.Count ?? 0} 焊盘"
                 : $"校验失败 · {validation.ErrorCount} 个错误";
-        ValidationDetails = validation is null
-            ? "尚未选择模型"
-            : string.Join(Environment.NewLine, validation.Issues.Select(issue => $"{issue.Code}：{issue.Message}"));
+            ValidationDetails = string.Join(Environment.NewLine, validation.Issues.Select(issue => $"{issue.Code}：{issue.Message}"));
+        }
         CreateJobCommand.NotifyCanExecuteChanged();
         PlaceInAltiumCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanDownloadSelected));
@@ -587,6 +718,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             "LCSC",
             TimeSpan.FromSeconds(60));
     }
+
+    private bool IsSameSelectedComponent(string sourcePartId) =>
+        string.Equals(SelectedComponent?.SourcePartId, sourcePartId, StringComparison.OrdinalIgnoreCase);
+
+    private string BuildOnlineSearchKey() => string.Join("|", Query, InStockOnly, HasEdaModelOnly);
 
     private async Task DebounceSearchAsync()
     {
