@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::collections::HashMap;
 
 use crate::error::{AppError, Result};
 use crate::pcblib::{
@@ -614,11 +615,27 @@ pub fn build_pcblib_from_payload(
                 )
             })
             .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+        let altium_rotation_x = normalize_angle(rotation_x);
+        let altium_rotation_y = normalize_angle(rotation_y);
         let altium_rotation_z = normalize_angle(rotation_z);
+        // JLC positions the centre of the STEP bounds, while Altium's MODEL.2D
+        // fields position the STEP file's own origin. Most IC models are already
+        // centred, but asymmetric power packages commonly start at one edge.
+        // Compensate the rotated bounds centre or those models land one half-span
+        // away from their pads.
+        let (center_x_mil, center_y_mil) = model_3d
+            .as_ref()
+            .and_then(|model| validated_step_planar_center_mil(step_data, model))
+            .unwrap_or((0.0, 0.0));
+        let rotation_z_radians = altium_rotation_z.to_radians();
+        let rotated_center_x =
+            center_x_mil * rotation_z_radians.cos() - center_y_mil * rotation_z_radians.sin();
+        let rotated_center_y =
+            center_x_mil * rotation_z_radians.sin() + center_y_mil * rotation_z_radians.cos();
+        let altium_offset_x = offset_x - rotated_center_x;
+        let altium_offset_y = offset_y - rotated_center_y;
         // EasyEDA Pro's Z translation uses the opposite board-normal direction
-        // from Altium's MODEL.3D.DZ. Convert the sign so through-hole leads
-        // intersect the PCB plane instead of leaving the whole STEP body on one
-        // side of it.
+        // from Altium's MODEL.3D.DZ.
         let altium_offset_z = -offset_z;
         let model_id = stable_guid(&format!("{}|{}", component_name, model_key));
         let model_name = choose_step_model_name(component_name, model_title);
@@ -638,10 +655,13 @@ pub fn build_pcblib_from_payload(
             body_projection: 0,
             model_id: model_id.clone(),
             model_embed: true,
-            model_2d_location: CoordPoint::new(raw_from_mils(offset_x), raw_from_mils(offset_y)),
+            model_2d_location: CoordPoint::new(
+                raw_from_mils(altium_offset_x),
+                raw_from_mils(altium_offset_y),
+            ),
             model_2d_rotation: 0.0,
-            model_3d_rot_x: rotation_x,
-            model_3d_rot_y: rotation_y,
+            model_3d_rot_x: altium_rotation_x,
+            model_3d_rot_y: altium_rotation_y,
             model_3d_rot_z: altium_rotation_z,
             model_3d_dz_raw: raw_from_mils(altium_offset_z),
             model_checksum: 0,
@@ -661,8 +681,8 @@ pub fn build_pcblib_from_payload(
             name: model_name,
             is_embedded: true,
             model_source: "Undefined".to_string(),
-            rotation_x,
-            rotation_y,
+            rotation_x: altium_rotation_x,
+            rotation_y: altium_rotation_y,
             rotation_z: altium_rotation_z,
             dz_raw: raw_from_mils(altium_offset_z),
             checksum: 0,
@@ -777,6 +797,8 @@ fn parse_footprint_3d_model(payload: &Value) -> Option<Model3dRaw> {
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         ),
+        span_x_mil: 0.0,
+        span_y_mil: 0.0,
         rotation_x: 0.0,
         rotation_y: 0.0,
         rotation_z: 0.0,
@@ -794,6 +816,8 @@ fn parse_footprint_3d_model(payload: &Value) -> Option<Model3dRaw> {
         // placement offset XYZ in mil. Rotation index 3 is the board-plane
         // angle; interpreting it as X is what turns TSSOP models 90 degrees
         // away from their copper pads in Altium.
+        result.span_x_mil = parts[0].parse().unwrap_or(0.0);
+        result.span_y_mil = parts[1].parse().unwrap_or(0.0);
         result.rotation_z = parts[3].parse().unwrap_or(0.0);
         result.rotation_x = parts[4].parse().unwrap_or(0.0);
         result.rotation_y = parts[5].parse().unwrap_or(0.0);
@@ -804,6 +828,87 @@ fn parse_footprint_3d_model(payload: &Value) -> Option<Model3dRaw> {
         result.offset_z_mil = parts[8].parse().unwrap_or(0.0);
     }
     Some(result)
+}
+
+fn validated_step_planar_center_mil(step_data: &[u8], model: &Model3dRaw) -> Option<(f64, f64)> {
+    let bounds = parse_step_cartesian_bounds_mm(step_data)?;
+    let expected_width_mm = model.span_x_mil.abs() * FOOTPRINT_UNIT_TO_MM;
+    let expected_height_mm = model.span_y_mil.abs() * FOOTPRINT_UNIT_TO_MM;
+    if expected_width_mm <= 0.0 || expected_height_mm <= 0.0 {
+        return None;
+    }
+
+    let width_tolerance = (expected_width_mm * 0.02).max(0.05);
+    let height_tolerance = (expected_height_mm * 0.02).max(0.05);
+    if (bounds.width_mm() - expected_width_mm).abs() > width_tolerance
+        || (bounds.height_mm() - expected_height_mm).abs() > height_tolerance
+    {
+        return None;
+    }
+
+    Some((
+        bounds.center_x_mm() / FOOTPRINT_UNIT_TO_MM,
+        bounds.center_y_mm() / FOOTPRINT_UNIT_TO_MM,
+    ))
+}
+
+fn parse_step_cartesian_bounds_mm(step_data: &[u8]) -> Option<StepPlanarBounds> {
+    let text = String::from_utf8_lossy(step_data);
+    let mut points = HashMap::new();
+    for entity in text.split(';') {
+        if !entity.contains("CARTESIAN_POINT") {
+            continue;
+        }
+        let Some(entity_id) = parse_step_entity_id(entity) else {
+            continue;
+        };
+        let Some(tuple_start) = entity.rfind('(') else {
+            continue;
+        };
+        let Some(tuple_end) = entity[tuple_start + 1..].find(')') else {
+            continue;
+        };
+        let values = entity[tuple_start + 1..tuple_start + 1 + tuple_end]
+            .split(',')
+            .map(str::trim)
+            .filter_map(|value| value.parse::<f64>().ok())
+            .collect::<Vec<_>>();
+        if values.len() >= 2 && values[0].is_finite() && values[1].is_finite() {
+            points.insert(entity_id, (values[0], values[1]));
+        }
+    }
+
+    let mut bounds = StepPlanarBounds::default();
+    for entity in text.split(';') {
+        if !entity.contains("VERTEX_POINT") {
+            continue;
+        }
+        let Some(reference_start) = entity.rfind('#') else {
+            continue;
+        };
+        let reference = entity[reference_start + 1..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>();
+        if let Ok(point_id) = reference.parse::<usize>()
+            && let Some(&(x, y)) = points.get(&point_id)
+        {
+            bounds.include(x, y);
+        }
+    }
+
+    bounds.is_valid().then_some(bounds)
+}
+
+fn parse_step_entity_id(entity: &str) -> Option<usize> {
+    entity
+        .split_once('=')?
+        .0
+        .trim()
+        .strip_prefix('#')?
+        .trim()
+        .parse()
+        .ok()
 }
 
 fn resolve_component_height_mm(
@@ -1505,12 +1610,53 @@ struct Model3dRaw {
     title: String,
     uri: String,
     height_mm: Option<f64>,
+    span_x_mil: f64,
+    span_y_mil: f64,
     rotation_x: f64,
     rotation_y: f64,
     rotation_z: f64,
     offset_x_mil: f64,
     offset_y_mil: f64,
     offset_z_mil: f64,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct StepPlanarBounds {
+    min_x: Option<f64>,
+    max_x: Option<f64>,
+    min_y: Option<f64>,
+    max_y: Option<f64>,
+}
+
+impl StepPlanarBounds {
+    fn include(&mut self, x: f64, y: f64) {
+        self.min_x = Some(self.min_x.map_or(x, |value| value.min(x)));
+        self.max_x = Some(self.max_x.map_or(x, |value| value.max(x)));
+        self.min_y = Some(self.min_y.map_or(y, |value| value.min(y)));
+        self.max_y = Some(self.max_y.map_or(y, |value| value.max(y)));
+    }
+
+    fn is_valid(self) -> bool {
+        matches!((self.min_x, self.max_x, self.min_y, self.max_y),
+            (Some(min_x), Some(max_x), Some(min_y), Some(max_y))
+                if max_x > min_x && max_y > min_y)
+    }
+
+    fn width_mm(self) -> f64 {
+        self.max_x.unwrap_or_default() - self.min_x.unwrap_or_default()
+    }
+
+    fn height_mm(self) -> f64 {
+        self.max_y.unwrap_or_default() - self.min_y.unwrap_or_default()
+    }
+
+    fn center_x_mm(self) -> f64 {
+        (self.min_x.unwrap_or_default() + self.max_x.unwrap_or_default()) / 2.0
+    }
+
+    fn center_y_mm(self) -> f64 {
+        (self.min_y.unwrap_or_default() + self.max_y.unwrap_or_default()) / 2.0
+    }
 }
 #[derive(Debug, Clone, Copy)]
 struct Extents {
@@ -1774,8 +1920,8 @@ fn mask_region_layers(layer_code: i32, hole_mm: f64) -> Vec<(u8, &'static str)> 
 #[cfg(test)]
 mod tests {
     use super::{
-        RawPoint, build_pcblib_from_payload, normalize_footprint_description,
-        parse_path_raw_points, rectangular_pad_outline,
+        FOOTPRINT_UNIT_TO_MM, RawPoint, build_pcblib_from_payload, normalize_footprint_description,
+        parse_path_raw_points, raw_from_mils, rectangular_pad_outline,
     };
     use crate::pcblib::{
         LAYER_MECHANICAL_2, LAYER_MECHANICAL_9, LAYER_MULTI, LAYER_TOP_OVERLAY, PAD_HOLE_ROUND,
@@ -1816,6 +1962,46 @@ mod tests {
         assert_eq!(library.models[0].rotation_y, 20.0);
         assert_eq!(library.models[0].rotation_z, 90.0);
         assert_eq!(library.models[0].dz_raw, -30_000);
+    }
+
+    #[test]
+    fn centers_asymmetric_to263_step_before_applying_jlc_placement() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","gate",0,"",1,"1",-200,100,0,null,["RECT",157.48,51.18],[],0,0,0,1]
+["PAD","drain",0,"",1,"4",200,0,90,null,["RECT",416,330],[],0,0,0,1]"#, "model_3d": {"title":"TO-263", "uri":"modeluuid", "transform":"401.574,591.64307,0,270,0,0,47.244,0,0"}}});
+        let step = br#"ISO-10303-21;
+#1=CARTESIAN_POINT('',(-5.1,-0.010467,0.0));
+#2=CARTESIAN_POINT('',(5.1,15.017297,4.5));
+#3=VERTEX_POINT('',#1);
+#4=VERTEX_POINT('',#2);
+END-ISO-10303-21;"#;
+
+        let library = build_pcblib_from_payload(&payload, "TO-263", Some(step)).unwrap();
+        let body = &library.components[0].bodies[0];
+        let expected_x_mil = 47.244 - ((-0.010467 + 15.017297) / 2.0 / FOOTPRINT_UNIT_TO_MM);
+
+        assert_eq!(body.model_3d_rot_z, 270.0);
+        assert_eq!(body.model_2d_location.x, raw_from_mils(expected_x_mil));
+        assert_eq!(body.model_2d_location.y, 0);
+    }
+
+    #[test]
+    fn keeps_centered_tssop_step_at_jlc_offset() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e1",0,"",1,"1",0,0,0,null,["RECT",10,20],[],0,0,0,1]"#, "model_3d": {"title":"TSSOP-20", "uri":"modeluuid", "transform":"251.969,255.906,0,90,0,0,0.0005,0,0"}}});
+        let step = br#"ISO-10303-21;
+#1=CARTESIAN_POINT('',(-3.202815,-3.25,-0.02));
+#2=CARTESIAN_POINT('',(3.202815,3.25,1.03));
+#3=VERTEX_POINT('',#1);
+#4=VERTEX_POINT('',#2);
+END-ISO-10303-21;"#;
+
+        let library = build_pcblib_from_payload(&payload, "TSSOP-20", Some(step)).unwrap();
+        let body = &library.components[0].bodies[0];
+
+        assert_eq!(body.model_3d_rot_z, 90.0);
+        assert_eq!(body.model_2d_location.x, 5);
+        assert_eq!(body.model_2d_location.y, 0);
     }
 
     #[test]

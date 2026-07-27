@@ -43,7 +43,7 @@ dotnet run --project src/Lcsc2Ad.App/Lcsc2Ad.App.csproj
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
 ```
 
-脚本会发布桌面程序、BridgeHost、NPNP、OCC 原生库和 AD 常驻扩展，并下载、验证和内置微软 VC++ 2015-2022 x64 运行库，最后使用 Inno Setup 6 生成 `artifacts\installer\LCSC2AD-Setup-1.0.0-win-x64.exe` 及同名 `.sha256` 校验文件。桌面程序与 BridgeHost 均为 self-contained，不要求目标电脑另装 .NET。安装时需要管理员权限以注册 AD 扩展，安装目录页面始终显示，用户可以自由选择程序目录；公共桥接源安装到 `%ProgramData%\LCSC2AD\bridge`，实际运行副本位于 `%LOCALAPPDATA%\LCSC2AD\bridge`，常驻扩展会在 AD 启动用户变化时自动同步。卸载会移除程序、桥接和 LCSC2AD 的 AD 扩展，但保留任务、缓存、数据库、设置、导出和日志。
+脚本会发布桌面程序、BridgeHost、NPNP、OCC 原生库和 AD 常驻扩展，并下载、验证和内置微软 VC++ 2015-2022 x64 运行库，最后使用 Inno Setup 6 生成 `artifacts\installer\LCSC2AD-Setup-1.0.1-win-x64.exe` 及同名 `.sha256` 校验文件。桌面程序与 BridgeHost 均为 self-contained，不要求目标电脑另装 .NET。安装时需要管理员权限以注册 AD 扩展，安装目录页面始终显示，用户可以自由选择程序目录；公共桥接源安装到 `%ProgramData%\LCSC2AD\bridge`，实际运行副本位于 `%LOCALAPPDATA%\LCSC2AD\bridge`，常驻扩展会在 AD 启动用户变化时自动同步。卸载会移除程序、桥接和 LCSC2AD 的 AD 扩展，但保留任务、缓存、数据库、设置、导出和日志。
 
 安装包支持 Windows 10/11 x64。Altium Designer 属于商业授权软件，不包含在安装包中；目标电脑未安装 AD 时，预览、在线搜索和独立导出 `.SchLib`/`.PcbLib` 仍可使用，只有“直接放置到 AD”不可用。安装 AD 后重新运行一次安装包即可自动注册常驻扩展。
 

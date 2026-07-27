@@ -1,8 +1,9 @@
 namespace Lcsc2Ad.Core.Models;
 
 /// <summary>
-/// Exact projection of an EasyEDA Pro/JLC model transform into Altium's
-/// component-body placement fields.
+/// Projection of an EasyEDA Pro/JLC model transform into Altium's
+/// component-body placement fields. Model-origin compensation is performed by
+/// the exporter because it requires the actual STEP bounds.
 /// </summary>
 public sealed record AltiumModelPlacementProjection(
     double RotationXDegrees,

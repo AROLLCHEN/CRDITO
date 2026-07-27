@@ -9,7 +9,7 @@
 [Setup]
 AppId={{A9DA8DF5-26E1-4BB0-91E8-2F3F452A78AC}
 AppName=LCSC2AD
-AppVersion=1.0.0
+AppVersion=1.0.1
 AppPublisher=LCSC2AD
 DefaultDirName={autopf}\LCSC2AD
 ; Always show the directory page so the user can select any writable install path.
@@ -17,7 +17,7 @@ DisableDirPage=no
 DefaultGroupName=LCSC2AD
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=LCSC2AD-Setup-1.0.0-win-x64
+OutputBaseFilename=LCSC2AD-Setup-1.0.1-win-x64
 Compression=lzma2/max
 SolidCompression=yes
 PrivilegesRequired=admin
