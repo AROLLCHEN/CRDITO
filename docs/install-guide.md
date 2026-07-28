@@ -2,7 +2,7 @@
 
 ## 安装
 
-运行 `artifacts\installer\LCSC2AD-Setup-1.0.1-win-x64.exe`。支持 Windows 10/11 x64，安装程序会请求管理员权限并始终显示安装目录选择页：
+运行 `artifacts\installer\LCSC2AD-Setup-1.0.2-win-x64.exe`。支持 Windows 10/11 x64，安装程序会请求管理员权限并始终显示安装目录选择页：
 
 - 桌面程序：默认位于 `%ProgramFiles%\LCSC2AD`，可以选择其他目录
 - AD 公共桥接源：`%ProgramData%\LCSC2AD\bridge`

@@ -78,6 +78,7 @@ public partial class MainWindow : Window
     private string _placeInAltiumShortcut = "P";
     private string _importEasyEdaShortcut = "无";
     private string _exportAdLibraryShortcut = "无";
+    private string _alwaysOnTopShortcut = "无";
     private string? _shortcutCaptureAction;
     private FootprintMeasurement? _footprintMeasurement;
     private GpuPreviewSurface? _measurementCanvas;
@@ -95,6 +96,7 @@ public partial class MainWindow : Window
     private bool _restoringUserInterfacePreferences;
     private bool _normalizingResultSelection;
     private bool _shortcutSettingsOpen;
+    private bool _syncingAlwaysOnTop;
     private bool _threeDLoading;
     private string _threeDReleaseStatus = "选择在线器件后加载 STEP 预览";
     private string? _threeDDebugStatus;
@@ -204,6 +206,7 @@ public partial class MainWindow : Window
             WindowLeft = double.IsFinite(bounds.Left) ? bounds.Left : null,
             WindowTop = double.IsFinite(bounds.Top) ? bounds.Top : null,
             IsWindowMaximized = WindowState == WindowState.Maximized,
+            AlwaysOnTop = Topmost,
             ResultsPaneWidth = IsFiniteAndPositive(ResultsPaneColumn.ActualWidth) ? ResultsPaneColumn.ActualWidth : null,
             IsQuadView = IsQuadView,
             SelectedPreviewTabIndex = PreviewTabs.SelectedIndex,
@@ -221,7 +224,8 @@ public partial class MainWindow : Window
             FootprintDimensionsShortcut = _footprintDimensionsShortcut,
             PlaceInAltiumShortcut = _placeInAltiumShortcut,
             ImportEasyEdaShortcut = _importEasyEdaShortcut,
-            ExportAdLibraryShortcut = _exportAdLibraryShortcut
+            ExportAdLibraryShortcut = _exportAdLibraryShortcut,
+            AlwaysOnTopShortcut = _alwaysOnTopShortcut
         };
     }
 
@@ -265,12 +269,14 @@ public partial class MainWindow : Window
             _placeInAltiumShortcut = NormalizeShortcut(preferences.PlaceInAltiumShortcut, "P");
             _importEasyEdaShortcut = NormalizeShortcut(preferences.ImportEasyEdaShortcut, "无");
             _exportAdLibraryShortcut = NormalizeShortcut(preferences.ExportAdLibraryShortcut, "无");
+            _alwaysOnTopShortcut = NormalizeShortcut(preferences.AlwaysOnTopShortcut, "无");
             RefreshShortcutLabels();
             PreviewTabs.SelectedIndex = Math.Clamp(preferences.SelectedPreviewTabIndex, 0, Math.Max(0, PreviewTabs.Items.Count - 1));
             _showFootprintDimensions = preferences.ShowFootprintDimensions;
             FootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             QuadFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             QuadViewToggle.IsChecked = preferences.IsQuadView;
+            SetAlwaysOnTop(preferences.AlwaysOnTop);
             if (preferences.IsWindowMaximized)
             {
                 WindowState = WindowState.Maximized;
@@ -414,7 +420,37 @@ public partial class MainWindow : Window
 
     private void SettingsMenu_OnSubmenuOpened(object sender, RoutedEventArgs e)
     {
+        TopAlwaysOnTopMenuItem.IsChecked = Topmost;
         TopDebugInformationMenuItem.IsChecked = _viewModel.ShowDebugInformation;
+        RefreshShortcutLabels();
+    }
+
+    private void TopAlwaysOnTopMenuItem_OnClick(object sender, RoutedEventArgs e) =>
+        SetAlwaysOnTop(TopAlwaysOnTopMenuItem.IsChecked);
+
+    private void AlwaysOnTopToggle_OnChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_syncingAlwaysOnTop)
+        {
+            SetAlwaysOnTop(AlwaysOnTopToggle.IsChecked == true);
+        }
+    }
+
+    private void SetAlwaysOnTop(bool isEnabled)
+    {
+        _syncingAlwaysOnTop = true;
+        try
+        {
+            Topmost = isEnabled;
+            AlwaysOnTopToggle.IsChecked = isEnabled;
+            TopAlwaysOnTopMenuItem.IsChecked = isEnabled;
+        }
+        finally
+        {
+            _syncingAlwaysOnTop = false;
+        }
+
+        ScheduleUserInterfacePreferenceSave();
     }
 
     private void TopDebugInformationMenuItem_OnClick(object sender, RoutedEventArgs e)
@@ -530,6 +566,7 @@ public partial class MainWindow : Window
         TopPlaceInAltiumMenuItem.InputGestureText = ShortcutDisplayText(_placeInAltiumShortcut);
         TopImportEasyEdaMenuItem.InputGestureText = ShortcutDisplayText(_importEasyEdaShortcut);
         TopExportAdLibraryMenuItem.InputGestureText = ShortcutDisplayText(_exportAdLibraryShortcut);
+        TopAlwaysOnTopMenuItem.InputGestureText = ShortcutDisplayText(_alwaysOnTopShortcut);
     }
 
     private static string ShortcutDisplayText(string shortcut) => shortcut == "无" ? string.Empty : shortcut;
@@ -620,7 +657,8 @@ public partial class MainWindow : Window
         new("封装尺寸", _footprintDimensionsShortcut),
         new("放置到 AD", _placeInAltiumShortcut),
         new("导入 EasyEDA", _importEasyEdaShortcut),
-        new("导出 AD 库", _exportAdLibraryShortcut)
+        new("导出 AD 库", _exportAdLibraryShortcut),
+        new("窗口置顶", _alwaysOnTopShortcut)
     ];
 
     private string ShortcutForAction(string action) => action switch
@@ -635,6 +673,7 @@ public partial class MainWindow : Window
         "Place" => _placeInAltiumShortcut,
         "ImportEasyEda" => _importEasyEdaShortcut,
         "ExportAdLibrary" => _exportAdLibraryShortcut,
+        "AlwaysOnTop" => _alwaysOnTopShortcut,
         _ => "无"
     };
 
@@ -652,6 +691,7 @@ public partial class MainWindow : Window
             case "Place": _placeInAltiumShortcut = shortcut; break;
             case "ImportEasyEda": _importEasyEdaShortcut = shortcut; break;
             case "ExportAdLibrary": _exportAdLibraryShortcut = shortcut; break;
+            case "AlwaysOnTop": _alwaysOnTopShortcut = shortcut; break;
         }
     }
 
@@ -667,6 +707,7 @@ public partial class MainWindow : Window
         "Place" => "放置到 AD",
         "ImportEasyEda" => "导入 EasyEDA",
         "ExportAdLibrary" => "导出 AD 库",
+        "AlwaysOnTop" => "窗口置顶",
         _ => "快捷键"
     };
 
@@ -808,6 +849,11 @@ public partial class MainWindow : Window
         else if (MatchesShortcut(e, _exportAdLibraryShortcut) && _viewModel.CanDownloadSelected)
         {
             DownloadResources_OnClick(this, new RoutedEventArgs());
+            e.Handled = true;
+        }
+        else if (MatchesShortcut(e, _alwaysOnTopShortcut))
+        {
+            SetAlwaysOnTop(!Topmost);
             e.Handled = true;
         }
     }

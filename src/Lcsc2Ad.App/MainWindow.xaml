@@ -18,6 +18,28 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Padding" Value="12,4" />
         </Style>
+        <Style x:Key="AlwaysOnTopToggleStyle" TargetType="ToggleButton">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Margin" Value="0,2,4,2" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#555555" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="ToolTip" Value="窗口置顶" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#E5E5E5" />
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Background" Value="#DCEBFA" />
+                    <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                    <Setter Property="BorderBrush" Value="#9CC5EB" />
+                    <Setter Property="ToolTip" Value="取消窗口置顶" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
     </Window.Resources>
     <Grid>
         <Grid.RowDefinitions>
@@ -27,42 +49,54 @@
             <RowDefinition Height="58" />
         </Grid.RowDefinitions>
 
-        <Menu Grid.Row="0" Background="#F3F3F3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
-            <MenuItem Header="设置" Style="{StaticResource TopMenuItem}" SubmenuOpened="SettingsMenu_OnSubmenuOpened">
-                <MenuItem x:Name="TopDebugInformationMenuItem" Header="显示调试信息" IsCheckable="True"
-                          Click="TopDebugInformationMenuItem_OnClick" />
-            </MenuItem>
-            <MenuItem Header="视图" Style="{StaticResource TopMenuItem}" SubmenuOpened="ViewMenu_OnSubmenuOpened">
-                <MenuItem x:Name="TopQuadViewMenuItem" Header="四视图" Uid="Quad" IsCheckable="True" Click="TopQuadViewMenuItem_OnClick"
-                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-                <Separator />
-                <MenuItem x:Name="TopSymbolViewMenuItem" Header="原理图" Uid="Symbol" Tag="0" Click="PreviewTabMenuItem_OnClick"
-                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-                <MenuItem x:Name="TopFootprintViewMenuItem" Header="PCB 封装" Uid="Footprint" Tag="1" Click="PreviewTabMenuItem_OnClick"
-                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-                <MenuItem x:Name="TopThreeDViewMenuItem" Header="3D 模型" Uid="ThreeD" Tag="2" Click="PreviewTabMenuItem_OnClick"
-                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-                <MenuItem x:Name="TopParametersViewMenuItem" Header="参数" Uid="Parameters" Tag="3" Click="PreviewTabMenuItem_OnClick"
-                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-                <Separator />
-                <MenuItem x:Name="TopFootprintDimensionsMenuItem" Header="显示封装尺寸" Uid="Dimensions" IsCheckable="True"
-                          Click="TopFootprintDimensionsMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-            </MenuItem>
-            <MenuItem Header="工具" Style="{StaticResource TopMenuItem}" SubmenuOpened="ToolsMenu_OnSubmenuOpened">
-                <MenuItem x:Name="TopFootprintMeasureMenuItem" Header="测量长度" Uid="Measurement" IsCheckable="True"
-                          Click="TopFootprintMeasureMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-            </MenuItem>
-            <MenuItem Header="操作" Style="{StaticResource TopMenuItem}">
-                <MenuItem x:Name="TopImportEasyEdaMenuItem" Header="导入 EasyEDA" Uid="ImportEasyEda" Click="ImportLocalEasyEda_OnClick"
-                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-                <MenuItem x:Name="TopExportAdLibraryMenuItem" Header="导出 AD 库" Uid="ExportAdLibrary" Click="DownloadResources_OnClick"
-                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-                <Separator />
-                <MenuItem x:Name="TopPlaceInAltiumMenuItem" Header="放置到 AD" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
-                          ToolTip="生成并严格校验 SchLib、PcbLib 后，由 AD 常驻扩展将符号放入当前原理图。"
-                          PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-            </MenuItem>
-        </Menu>
+        <Border Grid.Row="0" Background="#F3F3F3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+            <DockPanel LastChildFill="True">
+                <ToggleButton x:Name="AlwaysOnTopToggle" DockPanel.Dock="Right" Uid="AlwaysOnTop"
+                              Style="{StaticResource AlwaysOnTopToggleStyle}" Content="&#xE718;"
+                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"
+                              Checked="AlwaysOnTopToggle_OnChanged" Unchecked="AlwaysOnTopToggle_OnChanged"
+                              PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                <Menu Background="Transparent">
+                    <MenuItem Header="设置" Style="{StaticResource TopMenuItem}" SubmenuOpened="SettingsMenu_OnSubmenuOpened">
+                        <MenuItem x:Name="TopAlwaysOnTopMenuItem" Header="窗口置顶" Uid="AlwaysOnTop" IsCheckable="True"
+                                  Click="TopAlwaysOnTopMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                        <Separator />
+                        <MenuItem x:Name="TopDebugInformationMenuItem" Header="显示调试信息" IsCheckable="True"
+                                  Click="TopDebugInformationMenuItem_OnClick" />
+                    </MenuItem>
+                    <MenuItem Header="视图" Style="{StaticResource TopMenuItem}" SubmenuOpened="ViewMenu_OnSubmenuOpened">
+                        <MenuItem x:Name="TopQuadViewMenuItem" Header="四视图" Uid="Quad" IsCheckable="True" Click="TopQuadViewMenuItem_OnClick"
+                                  PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                        <Separator />
+                        <MenuItem x:Name="TopSymbolViewMenuItem" Header="原理图" Uid="Symbol" Tag="0" Click="PreviewTabMenuItem_OnClick"
+                                  PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                        <MenuItem x:Name="TopFootprintViewMenuItem" Header="PCB 封装" Uid="Footprint" Tag="1" Click="PreviewTabMenuItem_OnClick"
+                                  PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                        <MenuItem x:Name="TopThreeDViewMenuItem" Header="3D 模型" Uid="ThreeD" Tag="2" Click="PreviewTabMenuItem_OnClick"
+                                  PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                        <MenuItem x:Name="TopParametersViewMenuItem" Header="参数" Uid="Parameters" Tag="3" Click="PreviewTabMenuItem_OnClick"
+                                  PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                        <Separator />
+                        <MenuItem x:Name="TopFootprintDimensionsMenuItem" Header="显示封装尺寸" Uid="Dimensions" IsCheckable="True"
+                                  Click="TopFootprintDimensionsMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                    </MenuItem>
+                    <MenuItem Header="工具" Style="{StaticResource TopMenuItem}" SubmenuOpened="ToolsMenu_OnSubmenuOpened">
+                        <MenuItem x:Name="TopFootprintMeasureMenuItem" Header="测量长度" Uid="Measurement" IsCheckable="True"
+                                  Click="TopFootprintMeasureMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                    </MenuItem>
+                    <MenuItem Header="操作" Style="{StaticResource TopMenuItem}">
+                        <MenuItem x:Name="TopImportEasyEdaMenuItem" Header="导入 EasyEDA" Uid="ImportEasyEda" Click="ImportLocalEasyEda_OnClick"
+                                  PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                        <MenuItem x:Name="TopExportAdLibraryMenuItem" Header="导出 AD 库" Uid="ExportAdLibrary" Click="DownloadResources_OnClick"
+                                  PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                        <Separator />
+                        <MenuItem x:Name="TopPlaceInAltiumMenuItem" Header="放置到 AD" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
+                                  ToolTip="生成并严格校验 SchLib、PcbLib 后，由 AD 常驻扩展将符号放入当前原理图。"
+                                  PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                    </MenuItem>
+                </Menu>
+            </DockPanel>
+        </Border>
 
         <Border Grid.Row="1" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
             <Grid Margin="10,8">

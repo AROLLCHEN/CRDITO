@@ -187,7 +187,7 @@ if (-not $iscc) {
 & $iscc "/DSourceRoot=$workspaceRoot" "/DOutputDir=$installerOutput" (Join-Path $workspaceRoot 'installer\LCSC2AD.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 
-$installerPath = Join-Path $installerOutput 'LCSC2AD-Setup-1.0.1-win-x64.exe'
+$installerPath = Join-Path $installerOutput 'LCSC2AD-Setup-1.0.2-win-x64.exe'
 Assert-FileExists -Path $installerPath
 $installerHash = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $installerHashPath = $installerPath + '.sha256'

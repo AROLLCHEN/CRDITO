@@ -23,6 +23,7 @@ public sealed record UserInterfacePreferences
     public double? WindowLeft { get; init; }
     public double? WindowTop { get; init; }
     public bool IsWindowMaximized { get; init; }
+    public bool AlwaysOnTop { get; init; }
     public double? ResultsPaneWidth { get; init; }
     public bool IsQuadView { get; init; } = true;
     public int SelectedPreviewTabIndex { get; init; }
@@ -41,4 +42,5 @@ public sealed record UserInterfacePreferences
     public string PlaceInAltiumShortcut { get; init; } = "P";
     public string ImportEasyEdaShortcut { get; init; } = "无";
     public string ExportAdLibraryShortcut { get; init; } = "无";
+    public string AlwaysOnTopShortcut { get; init; } = "无";
 }

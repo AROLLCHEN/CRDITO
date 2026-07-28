@@ -2,8 +2,8 @@
 
 ## 2026-07-21 完整离线安装包
 
-- 安装包：`artifacts\installer\LCSC2AD-Setup-1.0.1-win-x64.exe`
-- 大小与 SHA-256：以同目录 `LCSC2AD-Setup-1.0.1-win-x64.exe.sha256` 和最终文件属性为准
+- 安装包：`artifacts\installer\LCSC2AD-Setup-1.0.2-win-x64.exe`
+- 大小与 SHA-256：以同目录 `LCSC2AD-Setup-1.0.2-win-x64.exe.sha256` 和最终文件属性为准
 - 目标平台：Windows 10/11 x64
 - 默认程序目录：`%ProgramFiles%\LCSC2AD`，安装目录页始终显示并可修改
 - 公共桥接目录：`%ProgramData%\LCSC2AD\bridge`
@@ -24,7 +24,7 @@
 
 ## 交付物
 
-- 安装包：`artifacts\installer\LCSC2AD-Setup-1.0.1-win-x64.exe`
+- 安装包：`artifacts\installer\LCSC2AD-Setup-1.0.2-win-x64.exe`
 - 大小与 SHA-256：见同目录交付文件 `artifacts\installer\SHA256SUMS.txt`
 - 目标平台：Windows x64
 - 运行时：.NET 10 self-contained，目标机器无需预装 .NET Runtime
@@ -61,7 +61,7 @@
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
 
-Start-Process .\artifacts\installer\LCSC2AD-Setup-1.0.1-win-x64.exe `
+Start-Process .\artifacts\installer\LCSC2AD-Setup-1.0.2-win-x64.exe `
   -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' `
   -Wait
 ```

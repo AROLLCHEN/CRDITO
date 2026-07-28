@@ -18,6 +18,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
         Assert.Equal(24, settings.MetadataCacheHours);
         Assert.Equal(paths.Libraries, settings.LibraryRoot, ignoreCase: true);
         Assert.False(settings.ShowDebugInformation);
+        Assert.False(settings.UserInterface.AlwaysOnTop);
     }
 
     [Fact]
@@ -33,7 +34,12 @@ public sealed class JsonSettingsStoreTests : IDisposable
             LibraryRoot = Path.Combine(_root, "libraries"),
             InStockOnly = true,
             EdaModelOnly = true,
-            ShowDebugInformation = true
+            ShowDebugInformation = true,
+            UserInterface = new UserInterfacePreferences
+            {
+                AlwaysOnTop = true,
+                AlwaysOnTopShortcut = "Ctrl+T"
+            }
         };
 
         await store.SaveAsync(expected);
