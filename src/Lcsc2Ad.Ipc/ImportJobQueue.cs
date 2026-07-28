@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text;
@@ -113,7 +114,7 @@ public sealed class ImportJobQueue
 
         try
         {
-            return File.ReadLines(bridgePath, Encoding.Unicode)
+            return File.ReadLines(bridgePath, Encoding.UTF8)
                 .Any(line => string.Equals(line, "ACTION\tPLACE_SCHEMATIC", StringComparison.Ordinal));
         }
         catch (IOException)
@@ -168,9 +169,10 @@ public sealed class ImportJobQueue
     public Task<string> CompleteAsync(
         string processingJobDirectory,
         string stagedOutputDirectory,
+        string? libraryRoot = null,
         CancellationToken cancellationToken = default)
     {
-        return PublishAndCompleteAsync(processingJobDirectory, stagedOutputDirectory, cancellationToken);
+        return PublishAndCompleteAsync(processingJobDirectory, stagedOutputDirectory, libraryRoot, cancellationToken);
     }
 
     /// <summary>
@@ -215,10 +217,12 @@ public sealed class ImportJobQueue
         string processingJobDirectory,
         string schematicLibraryPath,
         string pcbLibraryPath,
+        string? libraryRoot = null,
         CancellationToken cancellationToken = default)
     {
         var processing = ResolveProcessingJob(processingJobDirectory);
-        var target = await ReadBridgeTargetAsync(processing, cancellationToken).ConfigureAwait(false);
+        var sourceTarget = await ReadBridgeTargetAsync(processing, cancellationToken).ConfigureAwait(false);
+        var target = OverrideLibraryRoot(sourceTarget, libraryRoot);
         if (target.ConflictPolicy != ImportConflictPolicy.CreateNewVersion)
         {
             throw new InvalidOperationException(
@@ -230,10 +234,22 @@ public sealed class ImportJobQueue
         }
 
         var schematic = ResolveExistingPublishedLibraryPath(
-            target,
+            sourceTarget,
             schematicLibraryPath,
             ".SchLib");
-        var pcb = ResolveExistingPublishedLibraryPath(target, pcbLibraryPath, ".PcbLib");
+        var pcb = ResolveExistingPublishedLibraryPath(sourceTarget, pcbLibraryPath, ".PcbLib");
+
+        var published = string.Equals(
+            Path.TrimEndingDirectorySeparator(sourceTarget.LibraryRoot),
+            Path.TrimEndingDirectorySeparator(target.LibraryRoot),
+            StringComparison.OrdinalIgnoreCase)
+            ? new UnifiedAltiumLibraryPaths(schematic, pcb)
+            : await libraryMerger.MergeAsync(
+                target.LibraryRoot,
+                schematic,
+                pcb,
+                replaceExisting: false,
+                cancellationToken).ConfigureAwait(false);
 
         return await MoveToTerminalAsync(
                 processing,
@@ -241,8 +257,8 @@ public sealed class ImportJobQueue
                 JobState.Completed,
                 "IMPORT_IDENTICAL",
                 "Reused an existing content-identical Altium library for placement.",
-                schematic,
-                pcb,
+                published.SchematicLibraryPath,
+                published.PcbLibraryPath,
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -333,6 +349,7 @@ public sealed class ImportJobQueue
     private async Task<string> PublishAndCompleteAsync(
         string processingJobDirectory,
         string stagedOutputDirectory,
+        string? libraryRoot,
         CancellationToken cancellationToken)
     {
         var processing = ResolveProcessingJob(processingJobDirectory);
@@ -347,7 +364,9 @@ public sealed class ImportJobQueue
             throw new InvalidOperationException("库暂存目录必须是 processing 任务下的 library-output 直接子目录。");
         }
 
-        var target = await ReadBridgeTargetAsync(processing, cancellationToken).ConfigureAwait(false);
+        var target = OverrideLibraryRoot(
+            await ReadBridgeTargetAsync(processing, cancellationToken).ConfigureAwait(false),
+            libraryRoot);
         var schematicFileName = target.DesignItemId + ".SchLib";
         var pcbFileName = target.DesignItemId + ".PcbLib";
         if (!File.Exists(Path.Combine(staged, schematicFileName)) || !File.Exists(Path.Combine(staged, pcbFileName)))
@@ -424,7 +443,7 @@ public sealed class ImportJobQueue
     {
         var lines = await File.ReadAllLinesAsync(
             Path.Combine(processing, AltiumBridgeSerializer.FileName),
-            Encoding.Unicode,
+            Encoding.UTF8,
             cancellationToken).ConfigureAwait(false);
         var target = lines.Select(line => line.Split('\t'))
             .SingleOrDefault(fields => fields.Length >= 4 && fields[0] == "TARGET")
@@ -450,32 +469,39 @@ public sealed class ImportJobQueue
     private static string Unescape(string value)
     {
         var builder = new System.Text.StringBuilder(value.Length);
-        var escaping = false;
-        foreach (var character in value)
+        for (var index = 0; index < value.Length; index++)
         {
-            if (!escaping && character == '\\')
+            var character = value[index];
+            if (character != '\\' || index == value.Length - 1)
             {
-                escaping = true;
+                builder.Append(character);
                 continue;
             }
 
-            if (escaping)
+            character = value[++index];
+            if (character == 'u' && index + 4 < value.Length &&
+                ushort.TryParse(value.AsSpan(index + 1, 4), NumberStyles.AllowHexSpecifier,
+                    CultureInfo.InvariantCulture, out var codeUnit))
             {
-                builder.Append(character switch { 't' => '\t', 'r' => '\r', 'n' => '\n', _ => character });
-                escaping = false;
+                builder.Append((char)codeUnit);
+                index += 4;
+                continue;
             }
-            else
-            {
-                builder.Append(character);
-            }
-        }
 
-        if (escaping)
-        {
-            builder.Append('\\');
+            builder.Append(character switch { 't' => '\t', 'r' => '\r', 'n' => '\n', _ => character });
         }
 
         return builder.ToString();
+    }
+
+    private static BridgeTarget OverrideLibraryRoot(BridgeTarget target, string? libraryRoot)
+    {
+        if (string.IsNullOrWhiteSpace(libraryRoot))
+        {
+            return target;
+        }
+
+        return target with { LibraryRoot = Path.GetFullPath(libraryRoot) };
     }
 
     private sealed record BridgeTarget(

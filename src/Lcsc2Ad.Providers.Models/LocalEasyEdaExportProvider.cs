@@ -44,7 +44,7 @@ public sealed partial class LocalEasyEdaExportProvider : ILocalEdaExportProvider
 
             var packageName = FirstNonBlank(request.PackageName, GetAttribute(footprintDocument.Head, "package"), GetAttribute(symbolDocument.Head, "package"));
             var name = FirstNonBlank(request.Name, GetAttribute(symbolDocument.Head, "name"), request.ManufacturerPartNumber)!;
-            var component = new ComponentRecord
+            var component = ComponentRecordTextNormalizer.Normalize(new ComponentRecord
             {
                 Source = "UserExport:EasyEDA-Standard",
                 SourcePartId = request.SourcePartId.Trim(),
@@ -62,7 +62,7 @@ public sealed partial class LocalEasyEdaExportProvider : ILocalEdaExportProvider
                 Footprint = footprint,
                 ModelVersion = $"easyeda-std-{symbolDocument.Version}-{footprintDocument.Version}-{contentHash[..12]}",
                 ContentHash = contentHash
-            };
+            });
 
             var validation = ModelValidator.Validate(component);
             if (!validation.CanImport)

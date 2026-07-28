@@ -34,6 +34,10 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("Sleep(10);", script, StringComparison.Ordinal);
         Assert.DoesNotContain("For PollIndex := 1 To 20000000 Do", script, StringComparison.Ordinal);
         Assert.Contains("RunHost('complete --job '", script, StringComparison.Ordinal);
+        Assert.Contains("Procedure UseActiveProjectLibraryRoot;", script, StringComparison.Ordinal);
+        Assert.Contains("If LowerCase(ExtractFileExt(ProjectPath)) <> '.prjpcb' Then Exit;", script, StringComparison.Ordinal);
+        Assert.Contains("UseActiveProjectLibraryRoot;", script, StringComparison.Ordinal);
+        Assert.Contains("' --library-root ' + QuoteArg(TargetRoot)", script, StringComparison.Ordinal);
         Assert.Contains("RunHost('fail --job '", script, StringComparison.Ordinal);
         Assert.Contains("CreateNewDocumentFromDocumentKind('SCHLIB')", script, StringComparison.Ordinal);
         Assert.Contains("CreateNewDocumentFromDocumentKind('PCBLIB')", script, StringComparison.Ordinal);
@@ -54,6 +58,16 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("PrebuiltLibrariesDirectlyValidated := TextEquals(Field(Line, 1), 'PREBUILT_VALIDATED');", script, StringComparison.Ordinal);
         Assert.Contains("If Not PrebuiltLibrariesDirectlyValidated Then", script, StringComparison.Ordinal);
         Assert.Contains("NPNP direct read-back validation accepted; skipping duplicate AD library traversal.", script, StringComparison.Ordinal);
+        var publishRelease = script[
+            script.IndexOf("CurrentPhase := 'release-unified-library-handles';", StringComparison.Ordinal)..script.IndexOf("CurrentPhase := 'publish-libraries';", StringComparison.Ordinal)];
+        Assert.Contains("DetachUnifiedLibrariesBeforePublish(", publishRelease, StringComparison.Ordinal);
+        Assert.True(
+            publishRelease.IndexOf("DetachUnifiedLibrariesBeforePublish(", StringComparison.Ordinal) <
+            publishRelease.IndexOf("CloseDocumentAtPath(TargetRoot + '\\LCSC2AD.SchLib');", StringComparison.Ordinal),
+            "Project references must be detached before unified library documents are closed.");
+        Assert.Contains("UninstallPcbLibraryCache(TargetRoot + '\\LCSC2AD.PcbLib');", publishRelease, StringComparison.Ordinal);
+        Assert.Contains("Sleep(1000);", publishRelease, StringComparison.Ordinal);
+        Assert.Contains("TargetRoot + '\\LCSC2AD.SchLib; pcblib=' + TargetRoot + '\\LCSC2AD.PcbLib');", publishRelease, StringComparison.Ordinal);
         var directlyValidatedPlacement = script.IndexOf(
             "NPNP direct read-back validation accepted; skipping duplicate AD library traversal.",
             StringComparison.Ordinal);
@@ -92,25 +106,21 @@ public sealed class AltiumScriptContractTests
             StringComparison.Ordinal);
         Assert.Contains("Procedure ReloadUnifiedLibrariesForPlacement", script, StringComparison.Ordinal);
         Assert.Contains("ReloadUnifiedLibrariesForPlacement(Project, SchematicPath, PcbPath);", script, StringComparison.Ordinal);
-        Assert.Contains("Project.DM_AddSourceDocument(SchematicPath);", script, StringComparison.Ordinal);
-        Assert.Contains("Project.DM_AddSourceDocument(PcbPath);", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Project.DM_AddSourceDocument(SchematicPath);", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Project.DM_AddSourceDocument(PcbPath);", script, StringComparison.Ordinal);
         Assert.DoesNotContain("AddStringParameter('Action', 'RefreshProjectView');", script, StringComparison.Ordinal);
         Assert.DoesNotContain("RunProcess('WorkspaceManager:Configure');", script, StringComparison.Ordinal);
-        Assert.Contains("Unified SchLib added to project", script, StringComparison.Ordinal);
-        Assert.Contains("Unified PcbLib added to project", script, StringComparison.Ordinal);
-        Assert.Contains("stable project identities", script, StringComparison.Ordinal);
+        Assert.Contains("Procedure RemoveUnifiedLibrariesFromProject", script, StringComparison.Ordinal);
+        Assert.Contains("Detached replaceable unified library from project", script, StringComparison.Ordinal);
+        Assert.Contains("without project sources", script, StringComparison.Ordinal);
         var reloadStart = script.IndexOf("Procedure ReloadUnifiedLibrariesForPlacement", StringComparison.Ordinal);
         var registerStart = script.IndexOf("Procedure RegisterUnifiedLibrariesForPlacement", StringComparison.Ordinal);
         var cacheReload = script[reloadStart..registerStart];
         Assert.Contains("CloseDocumentAtPath(SchematicPath);", cacheReload, StringComparison.Ordinal);
         Assert.Contains("CloseDocumentAtPath(PcbPath);", cacheReload, StringComparison.Ordinal);
         Assert.Contains("UninstallPcbLibraryCache(PcbPath);", cacheReload, StringComparison.Ordinal);
-        Assert.Contains("If Not SchematicRegistered Then", cacheReload, StringComparison.Ordinal);
-        Assert.Contains("If Not PcbRegistered Then", cacheReload, StringComparison.Ordinal);
-        Assert.Contains("Project.DM_AddSourceDocument(SchematicPath);", cacheReload, StringComparison.Ordinal);
-        Assert.Contains("Project.DM_AddSourceDocument(PcbPath);", cacheReload, StringComparison.Ordinal);
-        Assert.DoesNotContain("Project.DM_RemoveSourceDocument(SchematicPath);", cacheReload, StringComparison.Ordinal);
-        Assert.DoesNotContain("Project.DM_RemoveSourceDocument(PcbPath);", cacheReload, StringComparison.Ordinal);
+        Assert.Contains("RemoveUnifiedLibrariesFromProject(Project, SchematicPath, PcbPath);", cacheReload, StringComparison.Ordinal);
+        Assert.DoesNotContain("Project.DM_AddSourceDocument", cacheReload, StringComparison.Ordinal);
         Assert.Contains("Procedure EnsurePcbLibraryAvailableForPlacement", script, StringComparison.Ordinal);
         Assert.Contains("Procedure EnsurePcbLibraryLoadedForPlacement", script, StringComparison.Ordinal);
         Assert.Contains("Function IsPcbLibraryReadyForReuse", script, StringComparison.Ordinal);
@@ -134,6 +144,7 @@ public sealed class AltiumScriptContractTests
         var reuseRegistrationStart = script.IndexOf("Procedure ReuseUnifiedLibrariesForPlacement", StringComparison.Ordinal);
         var normalRegistrationStart = script.IndexOf("Procedure RegisterUnifiedLibrariesForPlacement", StringComparison.Ordinal);
         var reuseRegistration = script[reuseRegistrationStart..normalRegistrationStart];
+        Assert.Contains("RemoveUnifiedLibrariesFromProject(Project, SchematicPath, PcbPath);", reuseRegistration, StringComparison.Ordinal);
         Assert.Contains("If IsPcbLibraryReadyForReuse(PcbPath) Then", reuseRegistration, StringComparison.Ordinal);
         Assert.Contains("skipped available-library reinstall and index refresh", reuseRegistration, StringComparison.Ordinal);
         Assert.Contains("EnsurePcbLibraryAvailableForPlacement(PcbPath);", reuseRegistration, StringComparison.Ordinal);
@@ -174,16 +185,24 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("Procedure AttachPlacedComponentFootprint", script, StringComparison.Ordinal);
         Assert.Contains("PlacedComponent.RemoveSchImplementation(ImplementationObject);", script, StringComparison.Ordinal);
         Assert.Contains("ReplacementImplementation := PlacedComponent.AddSchImplementation;", script, StringComparison.Ordinal);
-        Assert.Contains("ReplacementImplementation.AddDataFileLink(FootprintName, PcbPath, 'PCBLIB');", script, StringComparison.Ordinal);
+        Assert.Contains("ReplacementImplementation.AddDataFileLink(ExtractFileName(PcbPath), PcbPath, 'PCBLIB');", script, StringComparison.Ordinal);
+        Assert.Contains("ReplacementImplementation.DatafileLinkCount < 1", script, StringComparison.Ordinal);
+        Assert.Contains("Procedure RepairGeneratedFootprintLinks(SchematicDocument; PcbPath);", script, StringComparison.Ordinal);
+        Assert.Contains("TextEquals(ImplementationObject.Description, 'LCSC2AD generated footprint')", script, StringComparison.Ordinal);
+        Assert.Contains("RepairGeneratedFootprintLinks(SchematicDocument, PcbPath);", script, StringComparison.Ordinal);
         Assert.Contains("AttachPlacedComponentFootprint(PlacedComponent, PcbPath);", script, StringComparison.Ordinal);
         Assert.Contains("Procedure AnnotateGeneratedSchematicComponent", script, StringComparison.Ordinal);
         Assert.Contains("AnnotateGeneratedSchematicComponent(SchematicDocument, PlacedComponent);", script, StringComparison.Ordinal);
         Assert.Contains("TargetComponent.Designator.Text := Candidate;", script, StringComparison.Ordinal);
         Assert.DoesNotContain("Pos('Generated from EasyEDA symbol', Component.ComponentDescription)", script, StringComparison.Ordinal);
         Assert.Contains("Procedure RefreshPlacementProject", script, StringComparison.Ordinal);
-        Assert.Contains("PlacementProject.DM_Compile", script, StringComparison.Ordinal);
-        Assert.Contains("PlacementProject.DM_RefreshInWorkspaceForm", script, StringComparison.Ordinal);
+        Assert.Contains("Placement project cache refresh deferred to Update PCB", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("PlacementProject.DM_Compile", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("PlacementProject.DM_RefreshInWorkspaceForm", script, StringComparison.Ordinal);
         Assert.Contains("RefreshPlacementProject;", script, StringComparison.Ordinal);
+        Assert.Contains("If AnchoredPlacement Then", interactivePlacement, StringComparison.Ordinal);
+        Assert.Contains("anchored-placement-complete", interactivePlacement, StringComparison.Ordinal);
+        Assert.Contains("PlacementCursorX + MilsToCoord(1000 * (UnitIndex - 1))", interactivePlacement, StringComparison.Ordinal);
         Assert.Contains("PlacedComponent.Selection := True;", script, StringComparison.Ordinal);
         Assert.Contains("RunProcess('Sch:MoveSelectedObjects');", script, StringComparison.Ordinal);
         Assert.DoesNotContain("PlacedComponent.MoveToXY(MilsToCoord(4000), MilsToCoord(3000));", script, StringComparison.Ordinal);
@@ -209,7 +228,8 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("interactive-placement-begin; unit=", script, StringComparison.Ordinal);
         Assert.Contains("Placed verified component in current SchDoc", script, StringComparison.Ordinal);
         Assert.Contains("PlaceSchematicAfterImport", script, StringComparison.Ordinal);
-        Assert.Contains("ModelLink.AddDataFileLink(FootprintName, PcbPath, 'PCBLIB');", script, StringComparison.Ordinal);
+        Assert.Contains("ModelLink.AddDataFileLink(ExtractFileName(PcbPath), PcbPath, 'PCBLIB');", script, StringComparison.Ordinal);
+        Assert.Contains("ModelLink.DatafileLinkCount < 1", script, StringComparison.Ordinal);
         Assert.DoesNotContain("RelinkSchematicFootprint(CachedSchematicPath, CachedPcbPath);", script, StringComparison.Ordinal);
         Assert.DoesNotContain("RelinkSchematicFootprint(FinalSchematicPath, FinalPcbPath);", script, StringComparison.Ordinal);
         Assert.Contains("CloseDocumentAtPath(TargetRoot + '\\LCSC2AD.SchLib');", script, StringComparison.Ordinal);

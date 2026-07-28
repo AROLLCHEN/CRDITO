@@ -1455,7 +1455,7 @@ public partial class MainWindow : Window
                 {
                     symbolCanvas.SetScene(
                         schematic: true,
-                        drawing => DrawAltiumSymbol(drawing, symbolCanvas, component, altiumSymbol, _selectedSymbolUnit, labelZoom));
+                        drawing => DrawAltiumSymbol(drawing, symbolCanvas, altiumSymbol, _selectedSymbolUnit, labelZoom));
                 }
                 else
                 {
@@ -2228,31 +2228,43 @@ public partial class MainWindow : Window
     private static void DrawAltiumSymbol(
         DrawingContext drawing,
         GpuPreviewSurface canvas,
-        ComponentRecord component,
         AltiumSchematicPreviewScene scene,
         int unitIndex,
         double effectiveZoom)
     {
         var bounds = CalculateAltiumSymbolBounds(scene, unitIndex);
         var map = CreateAltiumTransform(canvas, bounds, 72, new PreviewViewState());
-        var symbolBrush = new SolidColorBrush(Color.FromRgb(0, 128, 128));
-        var pinBrush = new SolidColorBrush(Color.FromRgb(128, 0, 0));
         var pins = scene.Pins.Where(pin => BelongsToPart(pin.Part, unitIndex)).ToArray();
         var labelFontSize = DetermineAltiumSymbolLabelFontSize(pins, map, effectiveZoom);
         var showPinLabels = labelFontSize * effectiveZoom >= 5.5;
-        var titleAnchor = map(new AltiumPreviewPoint(bounds.MinimumX, bounds.MaximumY));
-        var titleBrush = new SolidColorBrush(Color.FromRgb(0, 64, 128));
-        DrawText(drawing, scene.PartCount == 1 ? "U?" : $"U?{UnitSuffix(unitIndex)}", titleBrush, 11, titleAnchor.X, Math.Max(4, titleAnchor.Y - 35));
-        DrawText(drawing, component.ManufacturerPartNumber, titleBrush, 11, titleAnchor.X, Math.Max(20, titleAnchor.Y - 20));
+
+        if (scene.Designator is { Text.Length: > 0 } designator)
+        {
+            // The reference is an overlay in the preview. It must not expand
+            // the geometry viewport or make small symbols appear tiny.
+            var referenceBounds = CalculateAltiumReferenceBounds(scene, unitIndex, bounds);
+            var anchor = map(new AltiumPreviewPoint(referenceBounds.MinimumX, referenceBounds.MaximumY));
+            var referenceBottom = map(new AltiumPreviewPoint(referenceBounds.MinimumX, referenceBounds.MinimumY));
+            var bodyHeight = Math.Abs(referenceBottom.Y - anchor.Y);
+            var fontSize = Math.Clamp(bodyHeight * 0.16, 7, 13);
+            var clearance = Math.Clamp(bodyHeight * 0.05, 2.5, 6);
+            DrawText(
+                drawing,
+                designator.Text,
+                BrushFromBgr(designator.ColorBgr),
+                fontSize,
+                anchor.X,
+                Math.Max(4, anchor.Y - fontSize - clearance));
+        }
 
         foreach (var rectangle in scene.Rectangles.Where(item => BelongsToPart(item.Part, unitIndex)))
         {
             var a = map(rectangle.Corner1);
             var b = map(rectangle.Corner2);
             var fill = rectangle.Filled && !rectangle.Transparent
-                ? new SolidColorBrush(Color.FromRgb(255, 255, 224))
+                ? BrushFromBgr(rectangle.FillColorBgr)
                 : Brushes.Transparent;
-            drawing.DrawRectangle(fill, new Pen(symbolBrush, 1.2), new Rect(
+            drawing.DrawRectangle(fill, CreateContinuousPen(BrushFromBgr(rectangle.ColorBgr), SchematicLineWidth(rectangle.LineWidth)), new Rect(
                 Math.Min(a.X, b.X),
                 Math.Min(a.Y, b.Y),
                 Math.Abs(a.X - b.X),
@@ -2263,13 +2275,13 @@ public partial class MainWindow : Window
         {
             foreach (var pair in polyline.Points.Zip(polyline.Points.Skip(1)))
             {
-                AddLine(drawing, map(pair.First), map(pair.Second), symbolBrush, 1.2);
+                AddLine(drawing, map(pair.First), map(pair.Second), BrushFromBgr(polyline.ColorBgr), SchematicLineWidth(polyline.LineWidth));
             }
         }
 
         foreach (var arc in scene.Arcs.Where(item => BelongsToPart(item.Part, unitIndex)))
         {
-            DrawAltiumArc(drawing, map, arc, symbolBrush, 1.2);
+            DrawAltiumArc(drawing, map, arc, BrushFromBgr(arc.ColorBgr), SchematicLineWidth((int)arc.Width));
         }
 
         foreach (var ellipse in scene.Ellipses.Where(item => BelongsToPart(item.Part, unitIndex)))
@@ -2277,21 +2289,21 @@ public partial class MainWindow : Window
             var center = map(ellipse.Center);
             var x = map(ellipse.Center with { X = ellipse.Center.X + ellipse.RadiusX });
             var y = map(ellipse.Center with { Y = ellipse.Center.Y + ellipse.RadiusY });
-            var fill = ellipse.Filled && !ellipse.Transparent ? symbolBrush : Brushes.Transparent;
-            drawing.DrawEllipse(fill, new Pen(symbolBrush, 1.2), center, Math.Abs(x.X - center.X), Math.Abs(y.Y - center.Y));
+            var fill = ellipse.Filled && !ellipse.Transparent ? BrushFromBgr(ellipse.FillColorBgr) : Brushes.Transparent;
+            drawing.DrawEllipse(fill, CreateContinuousPen(BrushFromBgr(ellipse.ColorBgr), SchematicLineWidth(ellipse.LineWidth)), center, Math.Abs(x.X - center.X), Math.Abs(y.Y - center.Y));
         }
 
         foreach (var label in scene.Labels.Where(item => BelongsToPart(item.Part, unitIndex)))
         {
             var location = map(label.Location);
-            DrawText(drawing, label.Text, symbolBrush, 9, location.X, location.Y, rotationDegrees: -90 * label.Orientation);
+            DrawText(drawing, label.Text, BrushFromBgr(label.ColorBgr), 9, location.X, location.Y, rotationDegrees: -90 * label.Orientation);
         }
 
         foreach (var pin in pins)
         {
             var root = map(pin.Location);
             var connection = map(AltiumPinConnection(pin));
-            AddLine(drawing, root, connection, pinBrush, 1.2);
+            AddLine(drawing, root, connection, BrushFromBgr(pin.ColorBgr), 1.2);
             if (showPinLabels)
             {
                 DrawAltiumPinLabels(drawing, pin, root, connection, labelFontSize);
@@ -2479,13 +2491,125 @@ public partial class MainWindow : Window
                 new Size(radiusX, radiusY),
                 0,
                 sweep > 180,
-                SweepDirection.Clockwise,
+                // Altium preview coordinates are Y-up, while WPF drawing is
+                // Y-down. Preserve the exported ARC sweep by reversing only
+                // the canvas sweep direction.
+                SweepDirection.Counterclockwise,
                 true,
                 false);
         }
         geometry.Freeze();
         drawing.DrawGeometry(null, CreateContinuousPen(brush, width), geometry);
     }
+
+    private static bool TryDrawSmoothJoinedArcPair(
+        DrawingContext drawing,
+        Func<AltiumPreviewPoint, Point> map,
+        IReadOnlyList<AltiumPreviewArc> arcs,
+        Brush brush,
+        double width)
+    {
+        if (arcs.Count != 2 || !TryGetJoinedArcPoints(arcs[0], arcs[1], out var first, out var join, out var last))
+        {
+            return false;
+        }
+
+        var spanX = Math.Abs(last.X - first.X);
+        var spanY = Math.Abs(last.Y - first.Y);
+        var horizontal = spanX >= spanY;
+        var span = Math.Max(spanX, spanY);
+        if (span <= 0)
+        {
+            return false;
+        }
+
+        var outerCrossDifference = horizontal ? spanY : spanX;
+        var joinAxisOffset = horizontal
+            ? Math.Abs(join.X - (first.X + last.X) / 2d)
+            : Math.Abs(join.Y - (first.Y + last.Y) / 2d);
+        var joinCrossOffset = horizontal
+            ? Math.Abs(join.Y - (first.Y + last.Y) / 2d)
+            : Math.Abs(join.X - (first.X + last.X) / 2d);
+        if (outerCrossDifference > span * 0.05 ||
+            joinAxisOffset > span * 0.05 ||
+            joinCrossOffset < span * 0.05 ||
+            joinCrossOffset > span * 0.5)
+        {
+            return false;
+        }
+
+        var control = new AltiumPreviewPoint(
+            (long)Math.Round(2 * join.X - (first.X + last.X) / 2d),
+            (long)Math.Round(2 * join.Y - (first.Y + last.Y) / 2d));
+        var geometry = new StreamGeometry();
+        using (var context = geometry.Open())
+        {
+            context.BeginFigure(map(first), false, false);
+            context.QuadraticBezierTo(map(control), map(last), true, false);
+        }
+        geometry.Freeze();
+        drawing.DrawGeometry(null, CreateContinuousPen(brush, width), geometry);
+        return true;
+    }
+
+    private static bool TryGetJoinedArcPoints(
+        AltiumPreviewArc firstArc,
+        AltiumPreviewArc secondArc,
+        out AltiumPreviewPoint first,
+        out AltiumPreviewPoint join,
+        out AltiumPreviewPoint last)
+    {
+        var firstStart = PointOnArc(firstArc.Center, firstArc.Radius, firstArc.StartAngle);
+        var firstEnd = PointOnArc(firstArc.Center, firstArc.Radius, firstArc.EndAngle);
+        var secondStart = PointOnArc(secondArc.Center, secondArc.Radius, secondArc.StartAngle);
+        var secondEnd = PointOnArc(secondArc.Center, secondArc.Radius, secondArc.EndAngle);
+        var tolerance = Math.Max(1000d, Math.Min(firstArc.Radius, secondArc.Radius) * 0.001);
+
+        if (AreClose(firstStart, secondStart, tolerance))
+        {
+            first = firstEnd;
+            join = Midpoint(firstStart, secondStart);
+            last = secondEnd;
+            return true;
+        }
+        if (AreClose(firstStart, secondEnd, tolerance))
+        {
+            first = firstEnd;
+            join = Midpoint(firstStart, secondEnd);
+            last = secondStart;
+            return true;
+        }
+        if (AreClose(firstEnd, secondStart, tolerance))
+        {
+            first = firstStart;
+            join = Midpoint(firstEnd, secondStart);
+            last = secondEnd;
+            return true;
+        }
+        if (AreClose(firstEnd, secondEnd, tolerance))
+        {
+            first = firstStart;
+            join = Midpoint(firstEnd, secondEnd);
+            last = secondStart;
+            return true;
+        }
+
+        first = default;
+        join = default;
+        last = default;
+        return false;
+    }
+
+    private static bool AreClose(AltiumPreviewPoint first, AltiumPreviewPoint second, double tolerance)
+    {
+        var x = first.X - second.X;
+        var y = first.Y - second.Y;
+        return x * x + y * y <= tolerance * tolerance;
+    }
+
+    private static AltiumPreviewPoint Midpoint(AltiumPreviewPoint first, AltiumPreviewPoint second) => new(
+        (long)Math.Round((first.X + second.X) / 2d),
+        (long)Math.Round((first.Y + second.Y) / 2d));
 
     private static void DrawAltiumPinLabels(
         DrawingContext drawing,
@@ -2494,8 +2618,8 @@ public partial class MainWindow : Window
         Point connection,
         double fontSize)
     {
-        var numberBrush = new SolidColorBrush(Color.FromRgb(128, 0, 0));
-        var nameBrush = new SolidColorBrush(Color.FromRgb(32, 32, 32));
+        var numberBrush = BrushFromBgr(pin.ColorBgr);
+        var nameBrush = BrushFromBgr(pin.ColorBgr);
         var midpoint = new Point((root.X + connection.X) / 2, (root.Y + connection.Y) / 2);
         if (pin.ShowDesignator)
         {
@@ -2592,7 +2716,7 @@ public partial class MainWindow : Window
         }
         foreach (var arc in scene.Arcs.Where(item => BelongsToPart(item.Part, part)))
         {
-            bounds.IncludeCircle(arc.Center, arc.Radius);
+            IncludeAltiumArcBounds(bounds, arc);
         }
         foreach (var ellipse in scene.Ellipses.Where(item => BelongsToPart(item.Part, part)))
         {
@@ -2603,6 +2727,49 @@ public partial class MainWindow : Window
             bounds.Include(label.Location);
         }
         return bounds.Finish();
+    }
+
+    private static BoundingBoxUm CalculateAltiumReferenceBounds(
+        AltiumSchematicPreviewScene scene,
+        int part,
+        BoundingBoxUm fallback)
+    {
+        var rectangles = scene.Rectangles.Where(item => BelongsToPart(item.Part, part)).ToArray();
+        if (rectangles.Length > 0)
+        {
+            var rectangleBounds = new PreviewBounds();
+            foreach (var rectangle in rectangles)
+            {
+                rectangleBounds.Include(rectangle.Corner1);
+                rectangleBounds.Include(rectangle.Corner2);
+            }
+            return rectangleBounds.Finish();
+        }
+
+        var graphicBounds = new PreviewBounds();
+        var hasGraphics = false;
+        foreach (var polyline in scene.Polylines.Where(item => BelongsToPart(item.Part, part)))
+        {
+            graphicBounds.Include(polyline.Points);
+            hasGraphics = true;
+        }
+        foreach (var arc in scene.Arcs.Where(item => BelongsToPart(item.Part, part)))
+        {
+            IncludeAltiumArcBounds(graphicBounds, arc);
+            hasGraphics = true;
+        }
+        foreach (var ellipse in scene.Ellipses.Where(item => BelongsToPart(item.Part, part)))
+        {
+            graphicBounds.IncludeEllipse(ellipse.Center, ellipse.RadiusX, ellipse.RadiusY);
+            hasGraphics = true;
+        }
+        foreach (var label in scene.Labels.Where(item => BelongsToPart(item.Part, part)))
+        {
+            graphicBounds.Include(label.Location);
+            hasGraphics = true;
+        }
+
+        return hasGraphics ? graphicBounds.Finish() : fallback;
     }
 
     private static BoundingBoxUm CalculateAltiumFootprintBounds(AltiumFootprintPreviewScene scene, bool includeOrigin)
@@ -3292,6 +3459,18 @@ public partial class MainWindow : Window
 
     private static void AddLine(DrawingContext drawing, Point start, Point end, Brush brush, double width) =>
         drawing.DrawLine(CreateContinuousPen(brush, width), start, end);
+
+    private static Brush BrushFromBgr(int bgr) => new SolidColorBrush(Color.FromRgb(
+        (byte)(bgr & 0xFF),
+        (byte)((bgr >> 8) & 0xFF),
+        (byte)((bgr >> 16) & 0xFF)));
+
+    private static double SchematicLineWidth(int lineWidth) => lineWidth switch
+    {
+        >= 3 => 2.0,
+        2 => 1.6,
+        _ => 1.2
+    };
 
     private static Pen CreateContinuousPen(Brush brush, double width) => new(brush, width)
     {

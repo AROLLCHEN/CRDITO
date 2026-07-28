@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -687,7 +688,7 @@ namespace CSharpPlugin
                 throw new FileNotFoundException("Placement bridge metadata is missing.", bridgePath);
             }
 
-            foreach (var line in File.ReadLines(bridgePath, Encoding.Unicode))
+            foreach (var line in File.ReadLines(bridgePath, Encoding.UTF8))
             {
                 var fields = line.Split('\t');
                 if (fields.Length >= 3 && string.Equals(fields[0], "TARGET", StringComparison.Ordinal))
@@ -706,29 +707,26 @@ namespace CSharpPlugin
         private static string UnescapeBridgeField(string value)
         {
             var builder = new StringBuilder(value.Length);
-            var escaping = false;
-            foreach (var character in value)
+            for (var index = 0; index < value.Length; index++)
             {
-                if (!escaping && character == '\\')
+                var character = value[index];
+                if (character != '\\' || index == value.Length - 1)
                 {
-                    escaping = true;
+                    builder.Append(character);
                     continue;
                 }
 
-                if (escaping)
+                character = value[++index];
+                if (character == 'u' && index + 4 < value.Length &&
+                    ushort.TryParse(value.Substring(index + 1, 4), NumberStyles.AllowHexSpecifier,
+                        CultureInfo.InvariantCulture, out var codeUnit))
                 {
-                    builder.Append(character == 't' ? '\t' : character == 'r' ? '\r' : character == 'n' ? '\n' : character);
-                    escaping = false;
+                    builder.Append((char)codeUnit);
+                    index += 4;
+                    continue;
                 }
-                else
-                {
-                    builder.Append(character);
-                }
-            }
 
-            if (escaping)
-            {
-                builder.Append('\\');
+                builder.Append(character == 't' ? '\t' : character == 'r' ? '\r' : character == 'n' ? '\n' : character);
             }
 
             return builder.ToString();

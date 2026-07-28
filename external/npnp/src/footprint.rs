@@ -634,9 +634,22 @@ pub fn build_pcblib_from_payload(
             center_x_mil * rotation_z_radians.sin() + center_y_mil * rotation_z_radians.cos();
         let altium_offset_x = offset_x - rotated_center_x;
         let altium_offset_y = offset_y - rotated_center_y;
-        // EasyEDA Pro's Z translation uses the opposite board-normal direction
-        // from Altium's MODEL.3D.DZ.
-        let altium_offset_z = -offset_z;
+        // JLC applies offset Z after normalizing the STEP model's rotated lower
+        // plane to zero. Altium applies MODEL.3D.DZ to the STEP file's own
+        // origin, so restore that lower-plane term. Without it, radial THT
+        // bodies whose leads extend below Z=0 float one lead-length above the
+        // board. Keep the legacy sign conversion only for malformed STEP data
+        // whose vertex bounds cannot be recovered.
+        let altium_offset_z = rotated_step_min_z_mil(step_data, rotation_x, rotation_y, rotation_z)
+            .map(|minimum_z_mil| {
+                let translated = offset_z - minimum_z_mil;
+                if translated.abs() <= 0.001 {
+                    0.0
+                } else {
+                    translated
+                }
+            })
+            .unwrap_or(-offset_z);
         let model_id = stable_guid(&format!("{}|{}", component_name, model_key));
         let model_name = choose_step_model_name(component_name, model_title);
         component.bodies.push(PcbComponentBody {
@@ -852,7 +865,42 @@ fn validated_step_planar_center_mil(step_data: &[u8], model: &Model3dRaw) -> Opt
     ))
 }
 
+fn rotated_step_min_z_mil(
+    step_data: &[u8],
+    rotation_x_degrees: f64,
+    rotation_y_degrees: f64,
+    rotation_z_degrees: f64,
+) -> Option<f64> {
+    let points = parse_step_vertex_points_mm(step_data)?;
+    let (sin_z, cos_z) = normalize_angle(rotation_z_degrees).to_radians().sin_cos();
+    let (sin_x, cos_x) = normalize_angle(rotation_x_degrees).to_radians().sin_cos();
+    let (sin_y, cos_y) = normalize_angle(rotation_y_degrees).to_radians().sin_cos();
+    let mut minimum_z = f64::INFINITY;
+
+    for (x, y, z) in points {
+        let rotated_z_x = x * cos_z - y * sin_z;
+        let rotated_z_y = x * sin_z + y * cos_z;
+        let rotated_x_z = rotated_z_y * sin_x + z * cos_x;
+        let rotated_y_z = -rotated_z_x * sin_y + rotated_x_z * cos_y;
+        minimum_z = minimum_z.min(rotated_y_z);
+    }
+
+    minimum_z
+        .is_finite()
+        .then_some(minimum_z / FOOTPRINT_UNIT_TO_MM)
+}
+
 fn parse_step_cartesian_bounds_mm(step_data: &[u8]) -> Option<StepPlanarBounds> {
+    let points = parse_step_vertex_points_mm(step_data)?;
+    let mut bounds = StepPlanarBounds::default();
+    for (x, y, _) in points {
+        bounds.include(x, y);
+    }
+
+    bounds.is_valid().then_some(bounds)
+}
+
+fn parse_step_vertex_points_mm(step_data: &[u8]) -> Option<Vec<(f64, f64, f64)>> {
     let text = String::from_utf8_lossy(step_data);
     let mut points = HashMap::new();
     for entity in text.split(';') {
@@ -873,12 +921,16 @@ fn parse_step_cartesian_bounds_mm(step_data: &[u8]) -> Option<StepPlanarBounds> 
             .map(str::trim)
             .filter_map(|value| value.parse::<f64>().ok())
             .collect::<Vec<_>>();
-        if values.len() >= 2 && values[0].is_finite() && values[1].is_finite() {
-            points.insert(entity_id, (values[0], values[1]));
+        if values.len() >= 3
+            && values[0].is_finite()
+            && values[1].is_finite()
+            && values[2].is_finite()
+        {
+            points.insert(entity_id, (values[0], values[1], values[2]));
         }
     }
 
-    let mut bounds = StepPlanarBounds::default();
+    let mut vertices = Vec::new();
     for entity in text.split(';') {
         if !entity.contains("VERTEX_POINT") {
             continue;
@@ -891,13 +943,13 @@ fn parse_step_cartesian_bounds_mm(step_data: &[u8]) -> Option<StepPlanarBounds> 
             .take_while(char::is_ascii_digit)
             .collect::<String>();
         if let Ok(point_id) = reference.parse::<usize>()
-            && let Some(&(x, y)) = points.get(&point_id)
+            && let Some(&point) = points.get(&point_id)
         {
-            bounds.include(x, y);
+            vertices.push(point);
         }
     }
 
-    bounds.is_valid().then_some(bounds)
+    (!vertices.is_empty()).then_some(vertices)
 }
 
 fn parse_step_entity_id(entity: &str) -> Option<usize> {
@@ -1430,7 +1482,7 @@ fn append_path_arc_points(points: &mut Vec<RawPoint>, sweep_degrees: f64, end_x:
         return;
     }
 
-    let half_sweep = sweep_abs.to_radians() / 2.0;
+    let half_sweep = sweep_degrees.to_radians() / 2.0;
     let sin_half = half_sweep.sin();
     let tan_half = half_sweep.tan();
     if sin_half.abs() <= 1e-9 || tan_half.abs() <= 1e-9 {
@@ -1439,16 +1491,18 @@ fn append_path_arc_points(points: &mut Vec<RawPoint>, sweep_degrees: f64, end_x:
     }
 
     let radius = chord / (2.0 * sin_half.abs());
-    let center_distance = chord / (2.0 * tan_half.abs());
+    // The sign of tan(sweep / 2) selects the correct side of the chord for
+    // major arcs. Dropping it mirrors the centre of arcs over 180 degrees;
+    // near-full circular silkscreen paths then move by roughly one diameter.
+    let center_distance = chord / (2.0 * tan_half);
     let mid_x = (start.x + end_x) / 2.0;
     let mid_y = (start.y + end_y) / 2.0;
     let unit_x = dx / chord;
     let unit_y = dy / chord;
     let left_x = -unit_y;
     let left_y = unit_x;
-    let direction = if sweep_degrees >= 0.0 { 1.0 } else { -1.0 };
-    let center_x = mid_x + left_x * center_distance * direction;
-    let center_y = mid_y + left_y * center_distance * direction;
+    let center_x = mid_x + left_x * center_distance;
+    let center_y = mid_y + left_y * center_distance;
     let start_angle = (start.y - center_y).atan2(start.x - center_x);
     let segments = ((sweep_abs / PATH_ARC_SEGMENT_DEGREES).ceil() as usize).max(1);
 
@@ -2055,6 +2109,26 @@ END-ISO-10303-21;"#;
     }
 
     #[test]
+    fn aligns_radial_through_hole_step_lower_plane_to_jlc_offset() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","p1",0,"",1,"1",-68.8976,0,0,null,["ELLIPSE",62.9921,62.9921],[],39.3701,0,0,1]
+["PAD","p2",0,"",1,"2",68.8976,0,0,null,["ELLIPSE",62.9921,62.9921],[],39.3701,0,0,1]"#, "model_3d": {"title":"D8xL9mm", "uri":"radial-model", "transform":"314.96,314.862,0,180,0,0,0,0,-137.795"}}});
+        let step = br#"ISO-10303-21;
+#1=CARTESIAN_POINT('',(-1.75,0.0,-3.5));
+#2=CARTESIAN_POINT('',(1.75,0.0,8.001));
+#3=VERTEX_POINT('',#1);
+#4=VERTEX_POINT('',#2);
+END-ISO-10303-21;"#;
+
+        let library = build_pcblib_from_payload(&payload, "RADIAL-CAP", Some(step)).unwrap();
+        let body = &library.components[0].bodies[0];
+
+        assert_eq!(body.model_3d_rot_z, 180.0);
+        assert_eq!(body.model_3d_dz_raw, 0);
+        assert_eq!(library.models[0].dz_raw, 0);
+    }
+
+    #[test]
     fn embeds_supplied_step_without_model_metadata() {
         let step = b"ISO-10303-21;END-ISO-10303-21;";
         let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
@@ -2428,5 +2502,34 @@ END-ISO-10303-21;"#;
                 .take(points.len().saturating_sub(2))
                 .any(|point| point.x > 2.486 && point.x < 285.274 && point.y > 177.846)
         );
+    }
+
+    #[test]
+    fn keeps_c171434_near_full_circle_centered_on_footprint_origin() {
+        let shape = json!([0.1, 157.5, "ARC", 358.98127, 2.9, 157.5]);
+        let points = parse_path_raw_points(&shape);
+
+        assert!(points.len() > 32);
+        let minimum_x = points
+            .iter()
+            .map(|point| point.x)
+            .fold(f64::INFINITY, f64::min);
+        let maximum_x = points
+            .iter()
+            .map(|point| point.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let minimum_y = points
+            .iter()
+            .map(|point| point.y)
+            .fold(f64::INFINITY, f64::min);
+        let maximum_y = points
+            .iter()
+            .map(|point| point.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+
+        assert!((minimum_x + 156.0).abs() < 1.0, "minimum_x={minimum_x}");
+        assert!((maximum_x - 159.0).abs() < 1.0, "maximum_x={maximum_x}");
+        assert!((minimum_y + 157.5).abs() < 1.0, "minimum_y={minimum_y}");
+        assert!((maximum_y - 157.5).abs() < 1.0, "maximum_y={maximum_y}");
     }
 }

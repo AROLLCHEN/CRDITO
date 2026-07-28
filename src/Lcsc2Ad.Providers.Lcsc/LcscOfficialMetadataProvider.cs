@@ -222,7 +222,7 @@ public sealed class LcscOfficialMetadataProvider : IComponentMetadataProvider
             .Select(price => new PriceTier(price.MinimumQuantity!.Value, price.Price!.Value, price.Currency ?? _options.Currency))
             .ToArray();
         var hashPayload = JsonSerializer.Serialize(product, JsonOptions);
-        return new ComponentRecord
+        return ComponentRecordTextNormalizer.Normalize(new ComponentRecord
         {
             Source = "LCSC Official API",
             SourcePartId = number,
@@ -240,7 +240,7 @@ public sealed class LcscOfficialMetadataProvider : IComponentMetadataProvider
             PriceTiers = prices,
             ModelVersion = "lcsc-openapi-v1",
             ContentHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(hashPayload))).ToLowerInvariant()
-        };
+        });
     }
 
     private async Task ThrottleAsync(CancellationToken cancellationToken)

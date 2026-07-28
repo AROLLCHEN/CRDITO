@@ -30,6 +30,7 @@ public static class AltiumLibraryExporter
     {
         ArgumentNullException.ThrowIfNull(component);
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
+        component = ComponentRecordTextNormalizer.Normalize(component);
         ValidateSource(component);
 
         var destination = Path.GetFullPath(destinationDirectory);

@@ -69,6 +69,7 @@ public sealed class SqliteComponentCache
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(component);
+        component = ComponentRecordTextNormalizer.Normalize(component);
         var searchable = string.Join(' ', new[]
         {
             component.SourcePartId,
@@ -199,7 +200,7 @@ public sealed class SqliteComponentCache
     {
         var component = JsonSerializer.Deserialize<ComponentRecord>(reader.GetString(0), JsonOptions)
             ?? throw new InvalidDataException("缓存中的组件 JSON 无法反序列化。");
-        return new CachedComponent(component, DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(1)));
+        return new CachedComponent(ComponentRecordTextNormalizer.Normalize(component), DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(1)));
     }
 
     private static bool InitializeNativeLibrary()

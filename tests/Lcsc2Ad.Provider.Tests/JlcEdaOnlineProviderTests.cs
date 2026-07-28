@@ -102,6 +102,36 @@ public sealed class JlcEdaOnlineProviderTests
         }
     }
 
+    [Fact]
+    public async Task SearchAsync_DecodesHtmlEntitiesBeforeCreatingAssociationIdentifiers()
+    {
+        var handler = new StaticResponseHandler(
+            """{"success":true,"code":200,"result":{"productList":[{"code":"C442989","model":"&#25554;&#20214;,D5x11mm_C442989","standard":"&#25554;&#20214;,D5x11mm_C442989","name":"&#25554;&#20214;"}]}}""");
+        using var client = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://pro.lceda.cn/api/")
+        };
+        var cacheDirectory = Path.Combine(Path.GetTempPath(), "lcsc2ad-jlc-provider-tests", Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(cacheDirectory, client);
+
+            var component = Assert.Single((await provider.SearchAsync(new SearchQuery("C442989"), CancellationToken.None)).Items);
+
+            Assert.Equal("插件,D5x11mm_C442989", component.ManufacturerPartNumber);
+            Assert.Equal("插件,D5x11mm_C442989", component.PackageName);
+            Assert.Equal("插件", component.Description);
+        }
+        finally
+        {
+            if (Directory.Exists(cacheDirectory))
+            {
+                Directory.Delete(cacheDirectory, recursive: true);
+            }
+        }
+    }
+
     private sealed class StaticResponseHandler(params string[] responses) : HttpMessageHandler
     {
         private int _requestCount;

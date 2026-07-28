@@ -20,6 +20,11 @@ public sealed class AltiumPreviewSceneTests
           "coordinate_system": "altium-raw-y-up",
           "schematic": {
             "part_count": 2,
+            "designator": {
+              "text": "U?",
+              "location": { "x": -2000000, "y": 1500000 },
+              "color_bgr": 8388608
+            },
             "pins": [{
               "designator": "1",
               "name": "IN",
@@ -63,6 +68,9 @@ public sealed class AltiumPreviewSceneTests
         Assert.NotNull(scene);
         Assert.Equal(1, scene.SchemaVersion);
         Assert.Equal(2, scene.Schematic!.PartCount);
+        Assert.Equal("U?", scene.Schematic.Designator!.Text);
+        Assert.Equal(-2_000_000, scene.Schematic.Designator.Location.X);
+        Assert.Equal(8_388_608, scene.Schematic.Designator.ColorBgr);
         Assert.Equal("IN", Assert.Single(scene.Schematic.Pins).Name);
         Assert.Equal(90, Assert.Single(scene.Footprint!.Pads).Rotation);
         Assert.Equal("TOP", Assert.Single(scene.Footprint.Regions).AdditionalParameters[0][1]);

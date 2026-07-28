@@ -7,6 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="OriginalCircuit.Altium" Version="2.0.0-alpha.1" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Lcsc2Ad.Core\Lcsc2Ad.Core.csproj" />
     <ProjectReference Include="..\Lcsc2Ad.Persistence\Lcsc2Ad.Persistence.csproj" />
     <ProjectReference Include="..\Lcsc2Ad.Preview\Lcsc2Ad.Preview.csproj" />

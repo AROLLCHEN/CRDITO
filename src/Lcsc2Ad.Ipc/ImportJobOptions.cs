@@ -26,6 +26,12 @@ public sealed record ImportJobOptions
     /// component content and library generator version are known to match.
     /// </summary>
     public bool ReusePublishedLibraries { get; init; }
+    /// <summary>
+    /// The verified unified-library pair that contains the reusable component.
+    /// It is used as the source when the AD bridge publishes to another project.
+    /// </summary>
+    public string? PublishedSchematicLibraryPath { get; init; }
+    public string? PublishedPcbLibraryPath { get; init; }
 }
 
 public sealed class ImportJobPolicyException(string code, string message) : InvalidOperationException(message)

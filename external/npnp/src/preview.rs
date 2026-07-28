@@ -109,6 +109,7 @@ mod tests {
             &symbol,
             r#"["DOCTYPE","SYMBOL","1.1"]
 ["PART","U.1",{"BBOX":[-10,-10,10,10]}]
+["ATTR","root-designator","","Designator","U?",false,true,0,0,0,"st3",0]
 ["RECT","body",-10,-10,10,10,0,0,0,"st1",0]
 ["PIN","p1",1,null,-20,0,10,0,null,0,0,1]
 ["ATTR","p1n","p1","NAME","IN",false,true,-5,0,0,"st3",0]
@@ -128,6 +129,13 @@ mod tests {
         let scene: Value = serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
 
         assert_eq!(scene["schema_version"], 1);
+        assert_eq!(scene["schematic"]["designator"]["text"], "U?");
+        assert_eq!(
+            scene["schematic"]["designator"]["location"]["x"],
+            -2_000_000
+        );
+        assert_eq!(scene["schematic"]["designator"]["location"]["y"], 1_500_000);
+        assert_eq!(scene["schematic"]["designator"]["color_bgr"], 8_388_608);
         assert_eq!(scene["schematic"]["pins"].as_array().unwrap().len(), 1);
         assert_eq!(scene["footprint"]["pads"].as_array().unwrap().len(), 1);
         assert_eq!(scene["footprint"]["arcs"].as_array().unwrap().len(), 1);

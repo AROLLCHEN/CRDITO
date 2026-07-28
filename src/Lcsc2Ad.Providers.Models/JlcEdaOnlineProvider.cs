@@ -29,6 +29,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
 {
     public const string SourceName = "嘉立创EDA在线模型（实验）";
 
+    public const string FullModelVersion = "easyeda-pro-symbol-1.1-footprint-1.8-preview-1.2-model-transform-1.0";
+
     private const string ApiRoot = "https://pro.lceda.cn/api/";
     private const string ModelRoot = "https://modules.lceda.cn/qAxj6KHrDKw4blvCG8QJPs7Y/";
     private const int MaximumJsonBytes = 16 * 1024 * 1024;
@@ -279,17 +281,17 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
 
         var compositeHash = Sha256(string.Join("|", contentHashes.Prepend(baseComponent.ContentHash)));
-        var component = baseComponent with
+        var component = ComponentRecordTextNormalizer.Normalize(baseComponent with
         {
             Parameters = parameters,
             Symbol = symbol,
             Footprint = footprint,
             PreviewScene = previewScene,
             ThreeDModel = threeDModel,
-            ModelVersion = "easyeda-pro-symbol-1.1-footprint-1.8-model-transform-1.0",
+            ModelVersion = FullModelVersion,
             ContentHash = compositeHash,
             MetadataUpdatedAt = DateTimeOffset.UtcNow
-        };
+        });
         var bundle = new JlcEdaResourceBundle(component, symbolPath, footprintPath, stepPath);
         lock (_bundles)
         {
@@ -581,7 +583,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
                 ? pdf
                 : "https://atta.szlcsc.com" + (pdf.StartsWith('/') ? pdf : "/" + pdf);
         var snapshot = string.Join("|", code, model, GetString(product, "brandName"), stock, GetString(product, "updateTime"));
-        return new ComponentRecord
+        return ComponentRecordTextNormalizer.Normalize(new ComponentRecord
         {
             Source = SourceName,
             SourcePartId = code,
@@ -601,7 +603,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             PriceTiers = prices,
             ModelVersion = "online-model-not-loaded",
             ContentHash = Sha256(snapshot)
-        };
+        });
     }
 
     private static string? ResolveProductImageUrl(JsonElement product)
@@ -839,7 +841,7 @@ public static class EasyEdaProParser
                             }
                             else if (string.Equals(name, "NUMBER", StringComparison.OrdinalIgnoreCase))
                             {
-                                pin.Number = value;
+                                pin.Number = ComponentRecordTextNormalizer.Decode(value);
                             }
                             else if (string.Equals(name, "Pin Type", StringComparison.OrdinalIgnoreCase))
                             {
@@ -917,7 +919,7 @@ public static class EasyEdaProParser
                 case "PAD" when item.GetArrayLength() > 14:
                     {
                         var layer = item[4].TryGetInt32(out var parsedLayer) ? parsedLayer : 0;
-                        var number = GetArrayString(item, 5) ?? string.Empty;
+                        var number = ComponentRecordTextNormalizer.Decode(GetArrayString(item, 5) ?? string.Empty);
                         var center = Point(item[6].GetDouble(), item[7].GetDouble(), FootprintUnitUm, invertY: false);
                         var shapeData = item[10];
                         var (width, height) = ParsePadDimensions(shapeData, number);
@@ -1520,7 +1522,7 @@ public static class EasyEdaProParser
 
     internal static string NormalizeExternalPinName(string value)
     {
-        var repaired = RepairMisdecodedGbkText(value);
+        var repaired = RepairMisdecodedGbkText(ComponentRecordTextNormalizer.Decode(value));
         return repaired
             .Replace('\u2010', '-')
             .Replace('\u2011', '-')

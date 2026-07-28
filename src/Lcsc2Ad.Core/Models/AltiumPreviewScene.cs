@@ -22,6 +22,9 @@ public sealed record AltiumSchematicPreviewScene
     [JsonPropertyName("part_count")]
     public int PartCount { get; init; } = 1;
 
+    [JsonPropertyName("designator")]
+    public AltiumPreviewText? Designator { get; init; }
+
     [JsonPropertyName("pins")]
     public IReadOnlyList<AltiumPreviewPin> Pins { get; init; } = [];
 
@@ -60,6 +63,18 @@ public readonly record struct AltiumPreviewPoint(
     [property: JsonPropertyName("x")] long X,
     [property: JsonPropertyName("y")] long Y);
 
+public sealed record AltiumPreviewText
+{
+    [JsonPropertyName("text")]
+    public string Text { get; init; } = string.Empty;
+
+    [JsonPropertyName("location")]
+    public AltiumPreviewPoint Location { get; init; }
+
+    [JsonPropertyName("color_bgr")]
+    public int ColorBgr { get; init; }
+}
+
 public sealed record AltiumPreviewPin
 {
     [JsonPropertyName("designator")]
@@ -83,6 +98,9 @@ public sealed record AltiumPreviewPin
     [JsonPropertyName("show_designator")]
     public bool ShowDesignator { get; init; }
 
+    [JsonPropertyName("color_bgr")]
+    public int ColorBgr { get; init; }
+
     [JsonPropertyName("part")]
     public int Part { get; init; } = 1;
 }
@@ -101,6 +119,15 @@ public sealed record AltiumPreviewRectangle
     [JsonPropertyName("transparent")]
     public bool Transparent { get; init; }
 
+    [JsonPropertyName("color_bgr")]
+    public int ColorBgr { get; init; }
+
+    [JsonPropertyName("fill_color_bgr")]
+    public int FillColorBgr { get; init; }
+
+    [JsonPropertyName("line_width")]
+    public int LineWidth { get; init; }
+
     [JsonPropertyName("part")]
     public int Part { get; init; } = 1;
 }
@@ -109,6 +136,12 @@ public sealed record AltiumPreviewPolyline
 {
     [JsonPropertyName("points")]
     public IReadOnlyList<AltiumPreviewPoint> Points { get; init; } = [];
+
+    [JsonPropertyName("color_bgr")]
+    public int ColorBgr { get; init; }
+
+    [JsonPropertyName("line_width")]
+    public int LineWidth { get; init; }
 
     [JsonPropertyName("part")]
     public int Part { get; init; } = 1;
@@ -134,6 +167,9 @@ public sealed record AltiumPreviewArc
     [JsonPropertyName("width")]
     public long Width { get; init; }
 
+    [JsonPropertyName("color_bgr")]
+    public int ColorBgr { get; init; }
+
     [JsonPropertyName("part")]
     public int Part { get; init; } = 1;
 }
@@ -155,6 +191,15 @@ public sealed record AltiumPreviewEllipse
     [JsonPropertyName("transparent")]
     public bool Transparent { get; init; }
 
+    [JsonPropertyName("color_bgr")]
+    public int ColorBgr { get; init; }
+
+    [JsonPropertyName("fill_color_bgr")]
+    public int FillColorBgr { get; init; }
+
+    [JsonPropertyName("line_width")]
+    public int LineWidth { get; init; }
+
     [JsonPropertyName("part")]
     public int Part { get; init; } = 1;
 }
@@ -169,6 +214,9 @@ public sealed record AltiumPreviewLabel
 
     [JsonPropertyName("orientation")]
     public byte Orientation { get; init; }
+
+    [JsonPropertyName("color_bgr")]
+    public int ColorBgr { get; init; }
 
     [JsonPropertyName("part")]
     public int Part { get; init; } = 1;

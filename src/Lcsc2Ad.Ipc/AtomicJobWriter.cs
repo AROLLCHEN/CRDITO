@@ -101,6 +101,33 @@ public sealed class AtomicJobWriter
         {
             throw new InvalidOperationException("Published library reuse requires a content-identical CreateNewVersion placement job.");
         }
+        var hasPublishedSchLib = !string.IsNullOrWhiteSpace(options.PublishedSchematicLibraryPath);
+        var hasPublishedPcbLib = !string.IsNullOrWhiteSpace(options.PublishedPcbLibraryPath);
+        if (hasPublishedSchLib != hasPublishedPcbLib)
+        {
+            throw new InvalidOperationException("Published library reuse requires both SchLib and PcbLib paths.");
+        }
+        if ((hasPublishedSchLib || hasPublishedPcbLib) && !options.ReusePublishedLibraries)
+        {
+            throw new InvalidOperationException("Published library paths require a published-library reuse job.");
+        }
+        var libraryRoot = _libraryRoot;
+        if (hasPublishedSchLib)
+        {
+            var publishedSch = Path.GetFullPath(options.PublishedSchematicLibraryPath!);
+            var publishedPcb = Path.GetFullPath(options.PublishedPcbLibraryPath!);
+            var publishedRoot = Path.GetDirectoryName(publishedSch);
+            if (!File.Exists(publishedSch) || !File.Exists(publishedPcb) ||
+                string.IsNullOrWhiteSpace(publishedRoot) ||
+                !string.Equals(publishedRoot, Path.GetDirectoryName(publishedPcb), StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Path.GetFileName(publishedSch), "LCSC2AD.SchLib", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Path.GetFileName(publishedPcb), "LCSC2AD.PcbLib", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Published library pair is invalid or no longer available.");
+            }
+
+            libraryRoot = publishedRoot;
+        }
 
         var jobId = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}";
         var temporaryDirectory = Path.Combine(_paths.Temp, jobId);
@@ -150,7 +177,7 @@ public sealed class AtomicJobWriter
             await AltiumBridgeSerializer.WriteAsync(
                 Path.Combine(temporaryDirectory, AltiumBridgeSerializer.FileName),
                 component,
-                _libraryRoot,
+                libraryRoot,
                 options.ConflictPolicy,
                 options.PlaceSchematicAfterImport,
                 hasPrebuiltSchLib,

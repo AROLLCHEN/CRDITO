@@ -1,4 +1,10 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using OriginalCircuit.Altium.Models.Pcb;
+using OriginalCircuit.Altium.Models.Sch;
+using OriginalCircuit.Altium.Serialization.Readers;
+using OriginalCircuit.Altium.Serialization.Writers;
 
 namespace Lcsc2Ad.Ipc;
 
@@ -16,7 +22,8 @@ public interface IUnifiedAltiumLibraryMerger
 
 /// <summary>
 /// Uses the bundled npnp compound-library reader/writer so the unified files
-/// retain every primitive stream and embedded 3D model from direct exports.
+/// retain the original primitive streams, component storage mapping, and
+/// embedded 3D model payloads accepted by Altium.
 /// </summary>
 public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
 {
@@ -105,6 +112,291 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
             new FileInfo(schematicPath).Length < 1024 || new FileInfo(pcbPath).Length < 1024)
         {
             throw new InvalidDataException("npnp 未生成有效的统一 SchLib/PcbLib 文件。");
+        }
+    }
+
+    private static SchLibrary MergeSchematic(
+        SchLibrary? existing,
+        SchLibrary incoming,
+        bool replaceExisting)
+    {
+        // A library loaded by SchLibReader retains source-file metadata that
+        // causes SchLibWriter to omit components appended in place for some
+        // real AD26 libraries. Rebuild into a fresh object before writing.
+        var destination = new SchLibrary();
+        if (existing is not null)
+        {
+            foreach (var component in existing.Components.OfType<SchComponent>())
+            {
+                destination.Add(component);
+            }
+        }
+
+        foreach (var component in incoming.Components.OfType<SchComponent>())
+        {
+            if (destination.Contains(component.Name))
+            {
+                if (!replaceExisting) continue;
+                destination.Remove(component.Name);
+            }
+
+            destination.Add(component);
+        }
+
+        return destination;
+    }
+
+    private static PcbLibrary MergePcb(
+        PcbLibrary? existing,
+        PcbLibrary incoming,
+        bool replaceExisting)
+    {
+        var destination = new PcbLibrary();
+        if (existing is not null)
+        {
+            foreach (var component in existing.Components.OfType<PcbComponent>())
+            {
+                destination.Add(component);
+            }
+
+            MergeModels(destination, existing);
+        }
+
+        foreach (var component in incoming.Components.OfType<PcbComponent>())
+        {
+            if (destination.Contains(component.Name))
+            {
+                if (!replaceExisting) continue;
+                destination.Remove(component.Name);
+            }
+
+            destination.Add(component);
+        }
+
+        MergeModels(destination, incoming);
+        return destination;
+    }
+
+    private static void MergeModels(PcbLibrary destination, PcbLibrary source)
+    {
+        foreach (var model in source.Models)
+        {
+            var existing = destination.Models.FirstOrDefault(candidate =>
+                string.Equals(candidate.Id, model.Id, StringComparison.OrdinalIgnoreCase));
+            if (existing is null)
+            {
+                destination.Models.Add(model);
+                continue;
+            }
+
+            if (!string.Equals(existing.StepData, model.StepData, StringComparison.Ordinal))
+            {
+                throw new InvalidDataException(
+                    $"PcbLib 3D model ID conflict: {model.Id}. The same model ID refers to different STEP data.");
+            }
+        }
+    }
+
+    private static void WriteStagedPair(
+        SchLibrary schematic,
+        PcbLibrary pcb,
+        string schematicPath,
+        string pcbPath)
+    {
+        var expected = LibrarySnapshot.Create(schematic, pcb);
+        using (var output = new FileStream(schematicPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            new SchLibWriter().Write(schematic, output);
+        }
+        using (var output = new FileStream(pcbPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            new PcbLibWriter().Write(pcb, output);
+        }
+
+        expected.Validate(ReadSchLib(schematicPath), ReadPcbLib(pcbPath));
+    }
+
+    /// <summary>
+    /// Re-emits npnp output through the Altium serializer. npnp preserves the
+    /// source geometry but does not emit every compound-storage record that
+    /// Altium expects for a component library. Rebuilding those records keeps
+    /// pads, silkscreen, component bodies, and embedded STEP models in one
+    /// coherent footprint.
+    /// </summary>
+    internal static void NormalizeStagedPair(string schematicPath, string pcbPath)
+    {
+        var normalizedSch = schematicPath + ".normalized";
+        var normalizedPcb = pcbPath + ".normalized";
+        try
+        {
+            var schematic = ReadSchLib(schematicPath);
+            var pcb = ReadPcbLib(pcbPath);
+            var expected = LibrarySnapshot.Create(schematic, pcb);
+
+            using (var output = new FileStream(normalizedSch, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                new SchLibWriter().Write(schematic, output);
+            }
+            using (var output = new FileStream(normalizedPcb, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                new PcbLibWriter().Write(pcb, output);
+            }
+
+            var normalizedSchematic = ReadSchLib(normalizedSch);
+            var normalizedPcbLibrary = ReadPcbLib(normalizedPcb);
+            expected.Validate(normalizedSchematic, normalizedPcbLibrary);
+
+            File.Move(normalizedSch, schematicPath, true);
+            File.Move(normalizedPcb, pcbPath, true);
+        }
+        finally
+        {
+            if (File.Exists(normalizedSch)) File.Delete(normalizedSch);
+            if (File.Exists(normalizedPcb)) File.Delete(normalizedPcb);
+        }
+    }
+
+    private static OriginalCircuit.Altium.Models.Sch.SchLibrary ReadSchLib(string path)
+    {
+        using var input = File.OpenRead(path);
+        return new SchLibReader().Read(input);
+    }
+
+    private static PcbLibrary ReadPcbLib(string path)
+    {
+        using var input = File.OpenRead(path);
+        return new PcbLibReader().Read(input);
+    }
+
+    private sealed record SchematicComponentSnapshot(int PinCount, int GraphicCount, string PinGeometryHash);
+
+    private sealed record PcbComponentSnapshot(
+        int PadCount,
+        int PrimitiveCount,
+        int BodyCount,
+        string GeometryHash);
+
+    private sealed record LibrarySnapshot(
+        IReadOnlyDictionary<string, SchematicComponentSnapshot> SchematicComponents,
+        IReadOnlyDictionary<string, PcbComponentSnapshot> PcbComponents,
+        IReadOnlyList<string> ModelHashes)
+    {
+        public static LibrarySnapshot Create(
+            OriginalCircuit.Altium.Models.Sch.SchLibrary schematic,
+            PcbLibrary pcb)
+        {
+            var schematicComponents = schematic.Components
+                .OfType<SchComponent>()
+                .ToDictionary(
+                    component => component.Name,
+                    component => new SchematicComponentSnapshot(
+                        component.Pins.Count,
+                        component.Lines.Count + component.Rectangles.Count + component.Labels.Count +
+                        component.Polylines.Count + component.Arcs.Count + component.Ellipses.Count,
+                        Hash(component.Pins.OfType<SchPin>().Select(pin =>
+                            $"{pin.Designator}|{pin.Name}|{pin.Location}|{pin.Length}|{pin.Orientation}|{pin.OwnerPartId}"))),
+                    StringComparer.Ordinal);
+            var pcbComponents = pcb.Components
+                .OfType<PcbComponent>()
+                .ToDictionary(
+                    component => component.Name,
+                    component => new PcbComponentSnapshot(
+                        component.Pads.Count,
+                        component.Children.Count(),
+                        component.ComponentBodies.Count(),
+                        Hash(component.Children.Select((primitive, index) => primitive switch
+                        {
+                            PcbPad pad =>
+                                $"{index}|Pad|{pad.Designator}|{pad.Location}|{pad.SizeTop}|{pad.SizeMiddle}|{pad.SizeBottom}|" +
+                                $"{pad.Rotation}|{pad.HoleType}|{pad.HoleSize}|{pad.HoleWidth}|{pad.HoleSlotLength}|{pad.HoleRotation}",
+                            PcbComponentBody body =>
+                                $"{index}|Body|{body.Bounds}|{body.ModelId}|{body.ModelName}|{body.Model2DLocation}|" +
+                                $"{body.Model2DRotation}|{body.Model3DRotX}|{body.Model3DRotY}|{body.Model3DRotZ}|{body.Model3DDz}",
+                            _ => $"{index}|{primitive.GetType().Name}|{primitive.Bounds}"
+                        }).Prepend($"Component|{component.X}|{component.Y}|{component.Rotation}"))),
+                    StringComparer.Ordinal);
+            var modelHashes = pcb.Models
+                .Select(model => Hash([
+                    $"{model.Id}|{model.Name}|{model.IsEmbedded}|{model.ModelSource}|" +
+                    $"{model.RotationX}|{model.RotationY}|{model.RotationZ}|{model.Dz}|{model.Checksum}",
+                    model.StepData ?? string.Empty
+                ]))
+                .ToArray();
+            return new LibrarySnapshot(schematicComponents, pcbComponents, modelHashes);
+        }
+
+        public void Validate(OriginalCircuit.Altium.Models.Sch.SchLibrary schematic, PcbLibrary pcb)
+        {
+            var actual = Create(schematic, pcb);
+            ValidateComponents(SchematicComponents, actual.SchematicComponents, "SchLib");
+            ValidateComponents(PcbComponents, actual.PcbComponents, "PcbLib");
+            if (!ModelHashes.SequenceEqual(actual.ModelHashes, StringComparer.Ordinal))
+            {
+                throw new InvalidDataException("PcbLib 3D 模型数据在标准化后发生变化。");
+            }
+
+            foreach (var component in schematic.Components.OfType<SchComponent>())
+            {
+                foreach (var pin in component.Pins.OfType<SchPin>())
+                {
+                    if (string.IsNullOrWhiteSpace(pin.Designator))
+                    {
+                        throw new InvalidDataException($"SchLib 元件 {component.Name} 包含不可见或无编号的引脚。");
+                    }
+                }
+            }
+        }
+
+        private static string Hash(IEnumerable<string> values)
+        {
+            var payload = string.Join('\0', values);
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        }
+
+        private static void ValidateComponents(
+            IReadOnlyDictionary<string, SchematicComponentSnapshot> expected,
+            IReadOnlyDictionary<string, SchematicComponentSnapshot> actual,
+            string libraryKind)
+        {
+            if (!expected.Keys.Order(StringComparer.Ordinal).SequenceEqual(actual.Keys.Order(StringComparer.Ordinal)))
+            {
+                var missing = expected.Keys.Except(actual.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal);
+                var unexpected = actual.Keys.Except(expected.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal);
+                throw new InvalidDataException(
+                    $"{libraryKind} 元件列表在标准化后发生变化。" +
+                    $" 缺失=[{string.Join(", ", missing)}]，新增=[{string.Join(", ", unexpected)}]。");
+            }
+
+            foreach (var (name, snapshot) in expected)
+            {
+                if (actual[name] != snapshot)
+                {
+                    throw new InvalidDataException($"{libraryKind} 元件 {name} 的图元数量在标准化后发生变化。");
+                }
+            }
+        }
+
+        private static void ValidateComponents(
+            IReadOnlyDictionary<string, PcbComponentSnapshot> expected,
+            IReadOnlyDictionary<string, PcbComponentSnapshot> actual,
+            string libraryKind)
+        {
+            if (!expected.Keys.Order(StringComparer.Ordinal).SequenceEqual(actual.Keys.Order(StringComparer.Ordinal)))
+            {
+                var missing = expected.Keys.Except(actual.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal);
+                var unexpected = actual.Keys.Except(expected.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal);
+                throw new InvalidDataException(
+                    $"{libraryKind} 元件列表在标准化后发生变化。" +
+                    $" 缺失=[{string.Join(", ", missing)}]，新增=[{string.Join(", ", unexpected)}]。");
+            }
+
+            foreach (var (name, snapshot) in expected)
+            {
+                if (actual[name] != snapshot)
+                {
+                    throw new InvalidDataException($"{libraryKind} 元件 {name} 的图元数量在标准化后发生变化。");
+                }
+            }
         }
     }
 

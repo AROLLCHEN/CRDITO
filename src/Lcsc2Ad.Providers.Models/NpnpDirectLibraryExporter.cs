@@ -79,6 +79,7 @@ public static class NpnpDirectLibraryExporter
     {
         ArgumentNullException.ThrowIfNull(component);
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
+        component = ComponentRecordTextNormalizer.Normalize(component);
         if (component.Symbol is null || component.Footprint is null)
         {
             throw new InvalidDataException("器件必须同时包含原理图符号和 PCB 封装才能导出 AD 库。");

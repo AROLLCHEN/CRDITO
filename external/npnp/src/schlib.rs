@@ -17,6 +17,7 @@ const BODY_LINE_WIDTH_INDEX: i32 = 1;
 const GRAPHIC_LINE_WIDTH_INDEX: i32 = 1;
 const PIN_LENGTH_UNITS: f64 = 20.0;
 const PIN_ELECTRICAL_PASSIVE: u8 = 4;
+const DESIGNATOR_MARGIN_UNITS: f64 = 5.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct SchlibMetadata {
@@ -77,6 +78,14 @@ pub fn build_preview_scene_from_payload(payload: &Value, component_name: &str) -
     Ok(serde_json::json!({
         "name": component.name,
         "part_count": component.part_count,
+        "designator": {
+            "text": component.designator_text,
+            "location": {
+                "x": component.designator_location.x_raw,
+                "y": component.designator_location.y_raw
+            },
+            "color_bgr": 8388608
+        },
         "pins": component.pins.iter().map(|pin| serde_json::json!({
             "designator": pin.designator,
             "name": pin.name,
@@ -413,11 +422,21 @@ fn build_component(
         .filter(|parameter| !parameter.name.trim().is_empty() && !parameter.value.trim().is_empty())
         .cloned()
         .collect();
+    let symbol_bounds = global_bounds.finish();
+    let designator_location = symbol_bounds
+        .map(|bounds| {
+            common::CoordPoint::from_symbol_units(
+                bounds.min_x_units,
+                bounds.max_y_units + DESIGNATOR_MARGIN_UNITS,
+            )
+        })
+        .unwrap_or_else(|| common::CoordPoint::from_symbol_units(0.0, DESIGNATOR_MARGIN_UNITS));
 
     let mut component = Component {
         name: normalize_component_name(component_name),
         description,
         designator_text,
+        designator_location,
         comment_text,
         parameters,
         implementations: Vec::new(),
@@ -544,8 +563,11 @@ fn build_component(
                 10.0
             };
             let export_length_units = source_length_units;
+            // Preserve EasyEDA's explicit canvas visibility. The values remain
+            // stored on the Altium pin even when their labels are hidden.
             let show_name = common::safe_attr_flag(attrs, "NAME", !name.trim().is_empty());
-            let show_designator = common::safe_attr_flag(attrs, "NUMBER", true);
+            let show_designator =
+                common::safe_attr_flag(attrs, "NUMBER", !designator.trim().is_empty());
             let (root_x_units, root_y_units) = pin_root_from_easyeda(pin);
             let location = common::CoordPoint::from_symbol_units(root_x_units, root_y_units);
             let orientation = pin_orientation_from_easyeda_rotation(pin.rotation_degrees);
@@ -566,8 +588,17 @@ fn build_component(
         }
     }
 
+    if is_two_pin_passive_designator(&component.designator_text) && component.pins.len() == 2 {
+        for pin in &mut component.pins {
+            pin.show_designator = false;
+            if pin.name.trim() == pin.designator.trim() {
+                pin.show_name = false;
+            }
+        }
+    }
+
     if !has_any_body {
-        if let Some(bounds) = global_bounds.finish() {
+        if let Some(bounds) = symbol_bounds {
             component.rectangles.push(Rectangle {
                 corner1: common::CoordPoint::from_symbol_units(
                     bounds.min_x_units,
@@ -589,6 +620,20 @@ fn build_component(
 
     add_metadata_implementation(&mut component, metadata);
     Ok(component)
+}
+
+fn is_two_pin_passive_designator(designator: &str) -> bool {
+    let normalized = designator.trim().to_ascii_uppercase();
+    let Some(prefix) = normalized.chars().next() else {
+        return false;
+    };
+    if !matches!(prefix, 'R' | 'C' | 'L') {
+        return false;
+    }
+
+    normalized[1..]
+        .chars()
+        .all(|character| character == '?' || character.is_ascii_digit())
 }
 
 fn add_metadata_implementation(component: &mut Component, metadata: &SchlibMetadata) {
@@ -1373,8 +1418,8 @@ fn component_data_bytes(component: &Component) -> Vec<u8> {
     let mut d = common::Params::default();
     d.push("RECORD", "34");
     d.push("OWNERPARTID", "-1");
-    d.push("LOCATION.X_FRAC", "-5");
-    d.push("LOCATION.Y_FRAC", "5");
+    d.push_coord("LOCATION.X", component.designator_location.x_raw);
+    d.push_coord("LOCATION.Y", component.designator_location.y_raw);
     d.push("COLOR", "8388608");
     d.push("FONTID", "1");
     d.push("TEXT", &component.designator_text);
@@ -1750,6 +1795,7 @@ pub struct Component {
     name: String,
     description: String,
     designator_text: String,
+    designator_location: common::CoordPoint,
     comment_text: String,
     parameters: Vec<SchlibParameter>,
     implementations: Vec<Implementation>,
@@ -1784,8 +1830,8 @@ struct MapDefiner {
 mod tests {
     use super::{
         SchlibMetadata, SchlibParameter, build_component_from_payload,
-        pin_orientation_from_easyeda_rotation, write_schlib_from_payload_with_metadata,
-        write_schlib_library,
+        build_component_from_payload_with_metadata, pin_orientation_from_easyeda_rotation,
+        write_schlib_from_payload_with_metadata, write_schlib_library,
     };
     use crate::schlib::common;
     use serde_json::json;
@@ -1847,6 +1893,107 @@ mod tests {
         let component = build_component_from_payload(&payload, "PIN_TEXT").unwrap();
 
         assert_eq!(component.pins[0].name, "-IN");
+    }
+
+    #[test]
+    fn keeps_valid_pin_names_and_designators_visible() {
+        let component =
+            build_component_from_payload(&sample_payload(), "VISIBLE_PIN_TEXT").unwrap();
+
+        assert!(component.pins.iter().all(|pin| pin.show_name));
+        assert!(component.pins.iter().all(|pin| pin.show_designator));
+    }
+
+    #[test]
+    fn places_default_designator_at_complete_symbol_top_left() {
+        let component =
+            build_component_from_payload(&sample_payload(), "DESIGNATOR_LOCATION").unwrap();
+
+        assert_eq!(
+            component.designator_location.x_raw,
+            common::raw_from_symbol_units(-20.0)
+        );
+        assert_eq!(
+            component.designator_location.y_raw,
+            common::raw_from_symbol_units(15.0)
+        );
+    }
+
+    #[test]
+    fn hides_two_pin_resistor_capacitor_and_inductor_numbers_without_losing_data() {
+        for designator in ["R?", "C?", "L?"] {
+            let metadata = SchlibMetadata {
+                designator: Some(designator.to_string()),
+                ..SchlibMetadata::default()
+            };
+            let component = build_component_from_payload_with_metadata(
+                &sample_payload(),
+                "TWO_PIN_PASSIVE",
+                &metadata,
+            )
+            .unwrap();
+
+            assert_eq!(
+                component
+                    .pins
+                    .iter()
+                    .map(|pin| pin.designator.as_str())
+                    .collect::<Vec<_>>(),
+                ["1", "2"]
+            );
+            assert!(component.pins.iter().all(|pin| !pin.show_designator));
+            assert!(component.pins.iter().all(|pin| pin.show_name));
+        }
+    }
+
+    #[test]
+    fn hides_duplicate_numeric_pin_names_for_two_pin_passives() {
+        let payload = json!({"dataStr": r#"["DOCTYPE","SYMBOL","1.1"]
+["PART","R.1",{"BBOX":[-10,-5,10,5]}]
+["ATTR","root-designator","","Designator","R?",false,true,0,0,0,"st3",0]
+["PIN","left",1,null,-20,0,10,0,null,0,0,1]
+["ATTR","left-name","left","NAME","1",false,true,0,0,0,"st3",0]
+["ATTR","left-number","left","NUMBER","1",false,true,0,0,0,"st4",0]
+["PIN","right",1,null,20,0,10,180,null,0,0,1]
+["ATTR","right-name","right","NAME","2",false,true,0,0,0,"st3",0]
+["ATTR","right-number","right","NUMBER","2",false,true,0,0,0,"st4",0]"#});
+
+        let component = build_component_from_payload(&payload, "RESISTOR").unwrap();
+
+        assert!(component.pins.iter().all(|pin| !pin.show_designator));
+        assert!(component.pins.iter().all(|pin| !pin.show_name));
+        assert_eq!(component.pins[0].designator, "1");
+        assert_eq!(component.pins[1].designator, "2");
+    }
+
+    #[test]
+    fn keeps_two_pin_non_passive_numbers_visible() {
+        let metadata = SchlibMetadata {
+            designator: Some("D?".to_string()),
+            ..SchlibMetadata::default()
+        };
+        let component =
+            build_component_from_payload_with_metadata(&sample_payload(), "DIODE", &metadata)
+                .unwrap();
+
+        assert!(component.pins.iter().all(|pin| pin.show_designator));
+    }
+
+    #[test]
+    fn preserves_c171434_hidden_pin_text_without_losing_pin_data() {
+        let payload = json!({"dataStr": r#"["DOCTYPE","SYMBOL","1.1"]
+["PART","SPZ1HM101F09O00RAXXX.1",{"BBOX":[-10.5,-4.5,10.5,8]}]
+["PIN","e3",1,null,0,20,17,270,null,0,0,1]
+["ATTR","e4","e3","NAME","1",false,false,3,-1.91498,90,"st4",0]
+["ATTR","e5","e3","NUMBER","1",false,false,-1,7.08502,90,"st3",0]"#});
+
+        let component = build_component_from_payload(&payload, "C171434").unwrap();
+        let pin = &component.pins[0];
+
+        assert_eq!(pin.name, "1");
+        assert_eq!(pin.designator, "1");
+        assert!(!pin.show_name);
+        assert!(!pin.show_designator);
     }
 
     #[test]
@@ -1960,6 +2107,7 @@ mod tests {
         assert!(data_text.contains("|RECORD=34|"));
         assert!(data_text.contains("|NAME=Designator|"));
         assert!(data_text.contains("|TEXT=U?|"));
+        assert!(data_text.contains("|RECORD=34|OWNERPARTID=-1|LOCATION.X=-20|LOCATION.Y=15|"));
         assert!(data_text.contains("|NAME=Comment|"));
         assert!(data_text.contains("|TEXT=={Manufacturer Part}|"));
         assert!(data_text.contains("|NAME=Footprint|"));

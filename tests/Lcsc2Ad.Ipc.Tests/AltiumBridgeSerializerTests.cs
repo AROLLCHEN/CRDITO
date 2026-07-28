@@ -23,7 +23,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         var lines = await File.ReadAllLinesAsync(path);
         Assert.Equal(0xFF, bytes[0]);
         Assert.Equal(0xFE, bytes[1]);
-        Assert.Contains(lines, line => line.Contains("中文\\t说明\\r\\n第二行", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.Contains("\\u4E2D\\u6587\\t\\u8BF4\\u660E\\r\\n\\u7B2C\\u4E8C\\u884C", StringComparison.Ordinal));
         Assert.DoesNotContain(lines, line => line.Contains('\r') || line.Contains('\n'));
     }
 
@@ -87,9 +87,42 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         Assert.Equal(64, firstLibraryHash.Length);
         Assert.NotEqual(component.ContentHash, firstLibraryHash);
         Assert.Equal(firstLibraryHash, secondLibraryHash);
-        Assert.Equal("1.1.11", AltiumBridgeSerializer.LibraryGeneratorVersion);
+        Assert.Equal("1.1.18", AltiumBridgeSerializer.LibraryGeneratorVersion);
         Assert.Contains($"PARAM\tSource Model Hash\t{component.ContentHash}", firstLines);
         Assert.Contains($"PARAM\tLibrary Generator Version\t{AltiumBridgeSerializer.LibraryGeneratorVersion}", firstLines);
+    }
+
+    [Fact]
+    public async Task WriteAsync_RebuildsLibraryHashWhenLibraryIdentifiersChange()
+    {
+        Directory.CreateDirectory(_root);
+        var component = MockComponentFactory.Create0603Resistor();
+        var renamedPackage = component with { PackageName = "Different_Footprint" };
+        var firstPath = Path.Combine(_root, $"first-{AltiumBridgeSerializer.FileName}");
+        var secondPath = Path.Combine(_root, $"second-{AltiumBridgeSerializer.FileName}");
+
+        await AltiumBridgeSerializer.WriteAsync(firstPath, component, _root);
+        await AltiumBridgeSerializer.WriteAsync(secondPath, renamedPackage, _root);
+
+        var firstHash = (await File.ReadAllLinesAsync(firstPath))
+            .Single(line => line.StartsWith("COMPONENT\t", StringComparison.Ordinal)).Split('\t')[7];
+        var secondHash = (await File.ReadAllLinesAsync(secondPath))
+            .Single(line => line.StartsWith("COMPONENT\t", StringComparison.Ordinal)).Split('\t')[7];
+
+        Assert.Equal(component.ContentHash, renamedPackage.ContentHash);
+        Assert.NotEqual(firstHash, secondHash);
+    }
+
+    [Fact]
+    public void GetFootprintName_UsesAsciiIdentifierForUnicodePackageNames()
+    {
+        var component = MockComponentFactory.Create0603Resistor() with
+        {
+            SourcePartId = "C171434",
+            PackageName = "插件,D8xL9mm"
+        };
+
+        Assert.Equal("U63D2U4EF6,D8xL9mm_C171434", AltiumBridgeSerializer.GetFootprintName(component));
     }
 
     [Fact]

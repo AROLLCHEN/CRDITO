@@ -81,7 +81,8 @@ internal static class BridgeHostProgram
                     {
                         var terminal = await queue.CompleteAsync(
                             GetRequiredOption(options, "job"),
-                            GetRequiredOption(options, "output")).ConfigureAwait(false);
+                            GetRequiredOption(options, "output"),
+                            GetOptionalOption(options, "library-root")).ConfigureAwait(false);
                         await WriteCompletionResponseAsync(responsePath, terminal).ConfigureAwait(false);
                         return 0;
                     }
@@ -98,7 +99,8 @@ internal static class BridgeHostProgram
                         var terminal = await queue.CompleteExistingAsync(
                             GetRequiredOption(options, "job"),
                             GetRequiredOption(options, "schlib"),
-                            GetRequiredOption(options, "pcblib")).ConfigureAwait(false);
+                            GetRequiredOption(options, "pcblib"),
+                            GetOptionalOption(options, "library-root")).ConfigureAwait(false);
                         await WriteCompletionResponseAsync(responsePath, terminal).ConfigureAwait(false);
                         return 0;
                     }
@@ -214,7 +216,7 @@ internal static class BridgeHostProgram
 
     private static int Usage()
     {
-        Console.Error.WriteLine("用法：Lcsc2Ad.BridgeHost install-extension --source path [--altium-data-root path] | uninstall-extension [--altium-data-root path] | claim [--root path] | latest [--root path] | complete --job path --output path [--root path] | complete-existing --job path --schlib path --pcblib path [--root path] | fail --job path --code code --message text [--root path]");
+        Console.Error.WriteLine("用法：Lcsc2Ad.BridgeHost install-extension --source path [--altium-data-root path] | uninstall-extension [--altium-data-root path] | claim [--root path] | latest [--root path] | complete --job path --output path [--library-root path] [--root path] | complete-existing --job path --schlib path --pcblib path [--library-root path] [--root path] | fail --job path --code code --message text [--root path]");
         return 2;
     }
 }

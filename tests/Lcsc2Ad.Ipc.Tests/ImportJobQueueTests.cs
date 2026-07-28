@@ -186,6 +186,67 @@ public sealed class ImportJobQueueTests : IDisposable
     }
 
     [Fact]
+    public async Task CompleteExisting_MergesPublishedLibraryIntoProjectRoot()
+    {
+        var paths = new AppDataPaths(_root);
+        var writer = CreateWriter(paths);
+        var queue = CreateQueue(paths);
+        var component = MockComponentFactory.Create0603Resistor();
+
+        await writer.CreatePendingAsync(component);
+        var initialProcessing = Assert.IsType<string>(await queue.ClaimNextAsync());
+        var initialCompleted = await queue.CompleteAsync(
+            initialProcessing,
+            await CreateStagedOutputAsync(initialProcessing, "published"));
+        using var initialReceipt = JsonDocument.Parse(
+            await File.ReadAllTextAsync(Path.Combine(initialCompleted, "result.json")));
+        var schematic = initialReceipt.RootElement.GetProperty("schematicLibraryPath").GetString()!;
+        var pcb = initialReceipt.RootElement.GetProperty("pcbLibraryPath").GetString()!;
+
+        await writer.CreatePendingAsync(
+            component,
+            new ImportJobOptions
+            {
+                ExistingComponent = component,
+                PlaceSchematicAfterImport = true,
+                ReusePublishedLibraries = true,
+                PublishedSchematicLibraryPath = schematic,
+                PublishedPcbLibraryPath = pcb
+            });
+        var reuseProcessing = Assert.IsType<string>(await queue.ClaimNextPlacementAsync());
+        var projectRoot = Path.Combine(_root, "project");
+        var completed = await queue.CompleteExistingAsync(reuseProcessing, schematic, pcb, projectRoot);
+
+        using var receipt = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(completed, "result.json")));
+        Assert.Equal(Path.Combine(projectRoot, "LCSC2AD.SchLib"),
+            receipt.RootElement.GetProperty("schematicLibraryPath").GetString(), ignoreCase: true);
+        Assert.True(File.Exists(Path.Combine(projectRoot, "LCSC2AD.PcbLib")));
+    }
+
+    [Fact]
+    public async Task Complete_UsesExplicitProjectLibraryRoot()
+    {
+        var paths = new AppDataPaths(_root);
+        await CreateWriter(paths).CreatePendingAsync(MockComponentFactory.Create0603Resistor());
+        var queue = CreateQueue(paths);
+        var processing = Assert.IsType<string>(await queue.ClaimNextAsync());
+        var projectDirectory = Path.Combine(_root, "project");
+
+        var completed = await queue.CompleteAsync(
+            processing,
+            await CreateStagedOutputAsync(processing, "project-library"),
+            projectDirectory);
+
+        using var receipt = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(completed, "result.json")));
+        Assert.Equal(
+            Path.Combine(projectDirectory, "LCSC2AD.SchLib"),
+            receipt.RootElement.GetProperty("schematicLibraryPath").GetString(),
+            ignoreCase: true);
+        Assert.True(File.Exists(Path.Combine(projectDirectory, "LCSC2AD.PcbLib")));
+        Assert.False(File.Exists(paths.UnifiedSchematicLibrary));
+    }
+
+    [Fact]
     public async Task Complete_RejectsPublishedReuseJobFromOlderBridgeScript()
     {
         var paths = new AppDataPaths(_root);

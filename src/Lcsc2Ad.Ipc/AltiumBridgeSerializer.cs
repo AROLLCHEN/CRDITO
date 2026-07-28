@@ -12,7 +12,7 @@ public static class AltiumBridgeSerializer
     public const string SchemaVersion = "2.0";
     // Bump whenever the AD-side library construction changes so cached
     // SchLib/PcbLib files cannot outlive their generating implementation.
-    public const string LibraryGeneratorVersion = "1.1.11";
+    public const string LibraryGeneratorVersion = "1.1.18";
 
     public static Task WriteAsync(
         string path,
@@ -69,7 +69,7 @@ public static class AltiumBridgeSerializer
 
         var designItemId = GetDesignItemId(component);
         var footprintName = GetFootprintName(component);
-        var libraryContentHash = ComputeLibraryContentHash(component.ContentHash);
+        var libraryContentHash = ComputeLibraryContentHash(component.ContentHash, designItemId, footprintName);
         var lines = new List<string>
         {
             Join("LCSC2AD_BRIDGE", SchemaVersion),
@@ -111,6 +111,9 @@ public static class AltiumBridgeSerializer
             .Select(parameter => Join("PARAM", parameter.Key, parameter.Value)));
         lines.Add(Join("END", component.Symbol.Pins.Count, component.Footprint.Pads.Count));
 
+        // Keep the UTF-16LE container expected by already-loaded AD extensions,
+        // while escaping non-ASCII text so library identifiers remain stable
+        // across AD22/26 script engines and system code pages.
         await File.WriteAllLinesAsync(
             path,
             lines,
@@ -123,9 +126,26 @@ public static class AltiumBridgeSerializer
         var builder = new StringBuilder(value.Length);
         foreach (var character in value.Trim())
         {
-            builder.Append(character < ' ' || character is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*'
-                ? '_'
-                : character);
+            if (character < ' ' || character is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*')
+            {
+                builder.Append('_');
+            }
+            else if (character <= '\x7f')
+            {
+                builder.Append(character);
+            }
+            else if (character <= '\uffff')
+            {
+                // AD resolves model names through an ANSI code page in some
+                // releases, so generated library identifiers must be ASCII.
+                builder.Append('U');
+                builder.Append(((int)character).ToString("X4", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                builder.Append('U');
+                builder.Append(((int)character).ToString("X6", CultureInfo.InvariantCulture));
+            }
         }
 
         var result = builder.ToString().Trim(' ', '.');
@@ -183,6 +203,19 @@ public static class AltiumBridgeSerializer
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
     }
 
+    public static string ComputeLibraryContentHash(
+        string sourceContentHash,
+        string designItemId,
+        string footprintName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceContentHash);
+        ArgumentException.ThrowIfNullOrWhiteSpace(designItemId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(footprintName);
+
+        var payload = $"LCSC2AD-ALTIUM-LIBRARY\0{LibraryGeneratorVersion}\0{sourceContentHash}\0{designItemId}\0{footprintName}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
+    }
+
     private static string Join(params object?[] values) => string.Join('\t', values.Select(value => Escape(ConvertValue(value))));
 
     private static string ConvertValue(object? value) => value switch
@@ -193,9 +226,22 @@ public static class AltiumBridgeSerializer
         _ => value.ToString() ?? string.Empty
     };
 
-    private static string Escape(string value) => value
-        .Replace("\\", "\\\\", StringComparison.Ordinal)
-        .Replace("\t", "\\t", StringComparison.Ordinal)
-        .Replace("\r", "\\r", StringComparison.Ordinal)
-        .Replace("\n", "\\n", StringComparison.Ordinal);
+    private static string Escape(string value)
+    {
+        var builder = new StringBuilder(value.Length);
+        foreach (var character in value)
+        {
+            builder.Append(character switch
+            {
+                '\\' => "\\\\",
+                '\t' => "\\t",
+                '\r' => "\\r",
+                '\n' => "\\n",
+                <= '\x7f' => character,
+                _ => $"\\u{(int)character:X4}"
+            });
+        }
+
+        return builder.ToString();
+    }
 }

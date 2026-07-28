@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using Lcsc2Ad.Core.Models;
 using Lcsc2Ad.Core.Providers;
 using Lcsc2Ad.Core.Validation;
@@ -172,12 +173,13 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         var canonical = Results.FirstOrDefault(item =>
             string.Equals(item.Source, candidate.Source, StringComparison.Ordinal) &&
             string.Equals(item.SourcePartId, candidate.SourcePartId, StringComparison.Ordinal));
-        if (canonical is { Symbol: not null, Footprint: not null })
+        if (canonical is not null && HasReusableModels(canonical))
         {
             return canonical;
         }
 
-        if (_selectedComponent is { Symbol: not null, Footprint: not null } current &&
+        if (_selectedComponent is { } current &&
+            HasReusableModels(current) &&
             string.Equals(current.Source, candidate.Source, StringComparison.Ordinal) &&
             string.Equals(current.SourcePartId, candidate.SourcePartId, StringComparison.Ordinal) &&
             (candidate.Symbol is null || candidate.Footprint is null))
@@ -186,6 +188,21 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         return candidate;
+    }
+
+    private static bool HasReusableModels(ComponentRecord component)
+    {
+        if (component is not { Symbol: not null, Footprint: not null })
+        {
+            return false;
+        }
+
+        return !string.Equals(component.Source, JlcEdaOnlineProvider.SourceName, StringComparison.Ordinal) ||
+               component.PreviewScene is not null &&
+               string.Equals(
+                   component.ModelVersion,
+                   JlcEdaOnlineProvider.FullModelVersion,
+                   StringComparison.Ordinal);
     }
 
     public string StatusMessage
@@ -358,7 +375,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         var selected = SelectedComponent;
         if (selected is null ||
             !string.Equals(selected.Source, JlcEdaOnlineProvider.SourceName, StringComparison.Ordinal) ||
-            selected is { Symbol: not null, Footprint: not null, PreviewScene: not null })
+            HasReusableModels(selected))
         {
             return;
         }
@@ -653,9 +670,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             // validation run. AD is activated only after the atomic job exists.
             var altiumActivated = false;
             AltiumLibraryExportResult? prebuilt = null;
-            var reusePublishedLibraries = placeSchematicAfterImport &&
-                                          SelectedConflictPolicy.Value == ImportConflictPolicy.CreateNewVersion &&
-                                          await HasPublishedLibraryForComponentAsync(SelectedComponent);
+            var publishedLibraries = placeSchematicAfterImport &&
+                                     SelectedConflictPolicy.Value == ImportConflictPolicy.CreateNewVersion
+                ? await FindPublishedLibrariesForComponentAsync(SelectedComponent)
+                : null;
+            var reusePublishedLibraries = publishedLibraries is not null;
             if (reusePublishedLibraries)
             {
                 StatusMessage = $"{SelectedComponent.SourcePartId} 已命中已验证统一库，跳过 NPNP 生成和重复校验。";
@@ -694,7 +713,9 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     PrebuiltPcbLibraryPath = prebuilt?.PcbLibraryPath,
                     PrebuiltLibrariesDirectlyValidated = prebuilt is not null,
                     PrebuiltValidationReportPath = prebuilt?.ValidationReportPath,
-                    ReusePublishedLibraries = reusePublishedLibraries
+                    ReusePublishedLibraries = reusePublishedLibraries,
+                    PublishedSchematicLibraryPath = publishedLibraries?.SchematicLibraryPath,
+                    PublishedPcbLibraryPath = publishedLibraries?.PcbLibraryPath
                 });
             if (placeSchematicAfterImport)
             {
@@ -747,15 +768,17 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private async Task<bool> HasPublishedLibraryForComponentAsync(ComponentRecord component)
+    private async Task<PublishedLibraryPair?> FindPublishedLibrariesForComponentAsync(ComponentRecord component)
     {
-        if (!File.Exists(_paths.UnifiedSchematicLibrary) || !File.Exists(_paths.UnifiedPcbLibrary) ||
-            !Directory.Exists(_paths.JobsCompleted))
+        if (!Directory.Exists(_paths.JobsCompleted))
         {
-            return false;
+            return null;
         }
 
-        var expectedLibraryHash = AltiumBridgeSerializer.ComputeLibraryContentHash(component.ContentHash);
+        var expectedLibraryHash = AltiumBridgeSerializer.ComputeLibraryContentHash(
+            component.ContentHash,
+            AltiumBridgeSerializer.GetDesignItemId(component),
+            AltiumBridgeSerializer.GetFootprintName(component));
         foreach (var completedJob in Directory.EnumerateDirectories(_paths.JobsCompleted)
                      .OrderDescending(StringComparer.Ordinal))
         {
@@ -778,7 +801,21 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     continue;
                 }
 
-                return string.Equals(fields[7], expectedLibraryHash, StringComparison.OrdinalIgnoreCase);
+                if (!string.Equals(fields[7], expectedLibraryHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                using var receipt = JsonDocument.Parse(
+                    await File.ReadAllTextAsync(Path.Combine(completedJob, "result.json")));
+                var root = receipt.RootElement;
+                var schematic = root.GetProperty("schematicLibraryPath").GetString();
+                var pcb = root.GetProperty("pcbLibraryPath").GetString();
+                if (!string.IsNullOrWhiteSpace(schematic) && !string.IsNullOrWhiteSpace(pcb) &&
+                    File.Exists(schematic) && File.Exists(pcb))
+                {
+                    return new PublishedLibraryPair(schematic, pcb);
+                }
             }
             catch (IOException)
             {
@@ -788,10 +825,16 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             {
                 // Treat an inaccessible receipt as a cache miss and regenerate safely.
             }
+            catch (JsonException)
+            {
+                // Incomplete or malformed historical receipts are not safe reuse candidates.
+            }
         }
 
-        return false;
+        return null;
     }
+
+    private sealed record PublishedLibraryPair(string SchematicLibraryPath, string PcbLibraryPath);
 
     private bool CanCreateJob() => SelectedComponent is { Symbol: not null, Footprint: not null } component &&
                                    ModelValidator.Validate(component).CanImport;

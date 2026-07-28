@@ -10,6 +10,7 @@ use encoding_rs::WINDOWS_1252;
 use crate::error::{AppError, Result};
 use crate::pcblib::{PcbLibrary, write_pcblib};
 use crate::schlib::{Component, write_schlib_library};
+use crate::util::repair_misdecoded_gbk_text;
 
 const PCBLIB_LIBRARY_DATA_TEMPLATE: &str = include_str!("pcblib_library_data_template.txt");
 
@@ -206,27 +207,56 @@ pub(crate) fn read_schlib_records(path: &Path) -> Result<Vec<SchlibRecord>> {
     let mut compound = CompoundFile::open(file)?;
     let header = read_stream_bytes(&mut compound, "/FileHeader")?;
     let header_pairs = first_schlib_param_block_pairs(&header, "SchLib file header")?;
-    let count = parse_usize_param(&header_pairs, "COMPCOUNT").unwrap_or(0);
-    let names: Vec<String> = (0..count)
-        .filter_map(|index| param_value(&header_pairs, &format!("LIBREF{index}")))
-        .map(ToOwned::to_owned)
-        .collect();
+    let names = read_schlib_component_names(&header, &header_pairs)?;
 
     let derived_sections = collect_sections(names.iter().map(String::as_str));
     let explicit_sections = read_schlib_section_keys(&mut compound).unwrap_or_default();
+    let resolved_sections = resolve_section_keys(
+        &mut compound,
+        &names,
+        &explicit_sections,
+        &derived_sections,
+        "Data",
+    )?;
     let mut records = Vec::with_capacity(names.len());
     for (index, name) in names.into_iter().enumerate() {
-        let section_key = resolve_section_key(
-            &mut compound,
-            &name,
-            explicit_sections.get(&name).map(String::as_str),
-            &derived_sections[index],
-            "Data",
-        )?;
+        let section_key = &resolved_sections[index];
         let data = read_stream_bytes(&mut compound, &format!("/{section_key}/Data"))?;
         records.push(parse_schlib_record(name, data)?);
     }
     Ok(records)
+}
+
+fn read_schlib_component_names(
+    header: &[u8],
+    header_pairs: &[(String, String)],
+) -> Result<Vec<String>> {
+    if let Some(count) = parse_usize_param(header_pairs, "COMPCOUNT") {
+        return Ok((0..count)
+            .filter_map(|index| param_value(header_pairs, &format!("LIBREF{index}")))
+            .map(ToOwned::to_owned)
+            .collect());
+    }
+
+    // AD26's object writer stores the component index as a binary tail after
+    // the NUL-terminated parameter block: Int32 count followed by Pascal
+    // short strings. Preserve those names exactly so storage resolution can
+    // use SectionKeys or the LCSC suffix fallback.
+    let mut start = 0usize;
+    let _ = read_block(header, &mut start, "SchLib header parameter")?;
+    if start + 4 > header.len() {
+        return Err(AppError::Other(
+            "SchLib header has a truncated binary component index".to_string(),
+        ));
+    }
+    let count = u32::from_le_bytes(header[start..start + 4].try_into().unwrap()) as usize;
+    let mut offset = start + 4;
+    let mut names = Vec::with_capacity(count);
+    for _ in 0..count {
+        let block = read_block(header, &mut offset, "SchLib binary component name")?;
+        names.push(parse_pascal_short_string(block.payload));
+    }
+    Ok(names)
 }
 
 pub(crate) fn write_schlib_records(records: &[SchlibRecord], output_path: &Path) -> Result<()> {
@@ -269,16 +299,17 @@ pub(crate) fn read_pcblib_records(path: &Path) -> Result<PcblibRecordLibrary> {
     let names = read_pcblib_component_names(&mut compound)?;
     let derived_sections = collect_sections(names.iter().map(String::as_str));
     let explicit_sections = read_pcblib_section_keys(&mut compound).unwrap_or_default();
+    let resolved_sections = resolve_section_keys(
+        &mut compound,
+        &names,
+        &explicit_sections,
+        &derived_sections,
+        "Header",
+    )?;
 
     let mut components = Vec::with_capacity(names.len());
     for (index, name) in names.into_iter().enumerate() {
-        let section_key = resolve_section_key(
-            &mut compound,
-            &name,
-            explicit_sections.get(&name).map(String::as_str),
-            &derived_sections[index],
-            "Header",
-        )?;
+        let section_key = &resolved_sections[index];
         let primitive_count = read_storage_header(
             &mut compound,
             &format!("/{section_key}/Header"),
@@ -288,10 +319,10 @@ pub(crate) fn read_pcblib_records(path: &Path) -> Result<PcblibRecordLibrary> {
         let wide_strings =
             read_stream_bytes(&mut compound, &format!("/{section_key}/WideStrings"))?;
         let data = read_stream_bytes(&mut compound, &format!("/{section_key}/Data"))?;
-        let unique_id_primitive_information = read_stream_bytes(
+        let unique_id_primitive_information = read_unique_id_primitive_information(
             &mut compound,
-            &format!("/{section_key}/UniqueIdPrimitiveInformation/Data"),
-        )?;
+            section_key,
+        );
         let _ = first_param_block_pairs(&parameters, "PcbLib parameters")?;
         components.push(PcblibComponentRecord {
             name,
@@ -602,31 +633,119 @@ fn read_stream_bytes(compound: &mut CompoundFile<File>, path: &str) -> Result<Ve
     Ok(data)
 }
 
-fn resolve_section_key(
+fn read_unique_id_primitive_information(
     compound: &mut CompoundFile<File>,
-    name: &str,
-    explicit: Option<&str>,
-    derived: &str,
-    required_stream: &str,
-) -> Result<String> {
-    let candidates = section_key_candidates(name, explicit, derived);
-    for section_key in &candidates {
-        if compound
-            .open_stream(&format!("/{section_key}/{required_stream}"))
-            .is_ok()
-        {
-            return Ok(section_key.clone());
+    section_key: &str,
+) -> Vec<u8> {
+    for storage_name in ["UniqueIDPrimitiveInformation", "UniqueIdPrimitiveInformation"] {
+        let path = format!("/{section_key}/{storage_name}/Data");
+        if let Ok(data) = read_stream_bytes(compound, &path) {
+            return data;
         }
     }
 
-    let tried = candidates
+    // Libraries emitted by the standard object writer may omit this optional
+    // mapping. The component primitive stream remains authoritative; npnp
+    // will recreate an empty mapping storage in the merged library.
+    Vec::new()
+}
+
+fn resolve_section_keys(
+    compound: &mut CompoundFile<File>,
+    names: &[String],
+    explicit_sections: &HashMap<String, String>,
+    derived_sections: &[String],
+    required_stream: &str,
+) -> Result<Vec<String>> {
+    let root_storages: Vec<String> = compound
+        .read_root_storage()
+        .filter(|entry| entry.is_storage())
+        .map(|entry| entry.name().to_string())
+        .collect();
+    let available: Vec<String> = root_storages
+        .into_iter()
+        .filter(|section_key| {
+            compound
+                .open_stream(&format!("/{section_key}/{required_stream}"))
+                .is_ok()
+        })
+        .collect();
+
+    let mut resolved = vec![None; names.len()];
+    let mut used = HashSet::new();
+
+    // Resolve all unambiguous names first. This matters when two logical names
+    // share an LCSC suffix and only one of their storage names is damaged.
+    for (index, name) in names.iter().enumerate() {
+        let explicit = explicit_sections.get(name).map(String::as_str);
+        let candidates = section_key_candidates(name, explicit, &derived_sections[index]);
+        if let Some(actual) = candidates.iter().find_map(|candidate| {
+            available
+                .iter()
+                .find(|section| {
+                    !used.contains(*section)
+                        && section.eq_ignore_ascii_case(candidate)
+                })
+                .cloned()
+        }) {
+            used.insert(actual.clone());
+            resolved[index] = Some(actual);
+        }
+    }
+
+    // Some third-party writers encode a non-ASCII logical name differently in
+    // Library/Data and in the OLE storage name, then omit SectionKeys. Match
+    // only when the LCSC suffix identifies exactly one remaining storage.
+    for (index, name) in names.iter().enumerate() {
+        if resolved[index].is_some() {
+            continue;
+        }
+        let Some(identity) = component_name_lcsc_suffix(name) else {
+            continue;
+        };
+        let matching: Vec<&String> = available
+            .iter()
+            .filter(|section| {
+                !used.contains(*section)
+                    && component_name_lcsc_suffix(section)
+                        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(identity))
+            })
+            .collect();
+        if matching.len() == 1 {
+            let actual = matching[0].clone();
+            used.insert(actual.clone());
+            resolved[index] = Some(actual);
+        }
+    }
+
+    let unresolved: Vec<&str> = names
         .iter()
-        .map(|section_key| format!("/{section_key}/{required_stream}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(AppError::Other(format!(
-        "component {name:?} has no {required_stream} stream; tried {tried}"
-    )))
+        .zip(resolved.iter())
+        .filter_map(|(name, section)| section.is_none().then_some(name.as_str()))
+        .collect();
+    if !unresolved.is_empty() {
+        return Err(AppError::Other(format!(
+            "components [{}] have no unambiguous {required_stream} storage; available [{}]",
+            unresolved.join(", "),
+            available.join(", ")
+        )));
+    }
+
+    Ok(resolved.into_iter().map(Option::unwrap).collect())
+}
+
+fn component_name_lcsc_suffix(name: &str) -> Option<&str> {
+    let bytes = name.as_bytes();
+    for index in (0..bytes.len().saturating_sub(2)).rev() {
+        if bytes[index] != b'_' || !matches!(bytes[index + 1], b'C' | b'c') {
+            continue;
+        }
+        let digits = &bytes[index + 2..];
+        if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
+            return Some(&name[index + 1..]);
+        }
+    }
+    None
 }
 
 fn first_param_block_pairs(data: &[u8], label: &str) -> Result<Vec<(String, String)>> {
@@ -746,7 +865,8 @@ fn parse_pascal_short_string(data: &[u8]) -> String {
 }
 
 fn decode_single_byte_text(data: &[u8]) -> String {
-    data.iter().map(|byte| char::from(*byte)).collect()
+    let raw: String = data.iter().map(|byte| char::from(*byte)).collect();
+    repair_misdecoded_gbk_text(&raw)
 }
 
 fn temp_path(prefix: &str, extension: &str) -> PathBuf {
@@ -1177,15 +1297,18 @@ fn encode_utf8_parameter_value(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        merge_local_libraries, normalize_lcsc_id, pcblib_records_from_library, read_pcblib_records,
-        read_schlib_records, schlib_file_header_bytes, schlib_record_from_component,
+        collect_sections, decode_single_byte_text, merge_local_libraries, normalize_lcsc_id,
+        pcblib_records_from_library, read_pcblib_records, read_schlib_records,
+        resolve_section_keys, schlib_file_header_bytes, schlib_record_from_component,
         schlib_storage_bytes, temp_path, write_pcblib_records, write_schlib_records, write_stream,
     };
     use crate::footprint::build_pcblib_from_payload;
     use crate::schlib::{
         SchlibMetadata, SchlibParameter, build_component_from_payload_with_metadata,
     };
+    use cfb::CompoundFile;
     use serde_json::Value;
+    use std::collections::HashMap;
     use std::fs::{self, File};
 
     const STEP_FIXTURE: &[u8] =
@@ -1195,6 +1318,52 @@ mod tests {
     fn normalizes_lcsc_ids_case_insensitively() {
         assert_eq!(normalize_lcsc_id(" c2040 ").as_deref(), Some("C2040"));
         assert!(normalize_lcsc_id("RP2040").is_none());
+    }
+
+    #[test]
+    fn decodes_legacy_gbk_component_names_from_pcblib_streams() {
+        assert_eq!(decode_single_byte_text(&[0xB2, 0xE5, 0xBC, 0xFE]), "插件");
+    }
+
+    #[test]
+    fn resolves_missing_section_key_by_unique_lcsc_suffix_after_exact_matches() {
+        let path = temp_path("npnp_missing_pcblib_section_key", "PcbLib");
+        let logical_names = vec![
+            "插件,D8xL9mm_C171434".to_string(),
+            "U63D2U4EF6,D8xL9mm_C171434".to_string(),
+        ];
+        let derived = collect_sections(logical_names.iter().map(String::as_str));
+        let file = File::create(&path).expect("create compound file");
+        let mut compound = CompoundFile::create(file).expect("create compound storage");
+        for section in ["2__t,D8xL9mm_C171434", "U63D2U4EF6,D8xL9mm_C171434"] {
+            compound
+                .create_storage(&format!("/{section}/"))
+                .expect("create component storage");
+            write_stream(&mut compound, &format!("/{section}/Header"), &[1, 0, 0, 0])
+                .expect("write component header");
+        }
+        compound.flush().expect("flush compound");
+        drop(compound);
+
+        let file = File::open(&path).expect("open compound file");
+        let mut compound = CompoundFile::open(file).expect("open compound storage");
+        let resolved = resolve_section_keys(
+            &mut compound,
+            &logical_names,
+            &HashMap::new(),
+            &derived,
+            "Header",
+        )
+        .expect("resolve component storages");
+        assert_eq!(
+            resolved,
+            [
+                "2__t,D8xL9mm_C171434".to_string(),
+                "U63D2U4EF6,D8xL9mm_C171434".to_string(),
+            ]
+        );
+        drop(compound);
+        fs::remove_file(path).ok();
     }
 
     #[test]
