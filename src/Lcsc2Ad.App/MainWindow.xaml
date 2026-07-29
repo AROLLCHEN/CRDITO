@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Lcsc2Ad.App"
-        Title="LCSC2AD" Height="760" Width="1180" MinHeight="700" MinWidth="1080"
+        Title="拓元" Height="760" Width="1180" MinHeight="700" MinWidth="1080"
         Background="{StaticResource WindowBrush}" FontFamily="Microsoft YaHei UI" FontSize="12">
     <Window.Resources>
         <Style x:Key="DebugElement" TargetType="{x:Type FrameworkElement}">
@@ -42,6 +42,7 @@
         </Style>
     </Window.Resources>
     <Grid>
+    <Grid x:Name="StandardWorkspace">
         <Grid.RowDefinitions>
             <RowDefinition Height="28" />
             <RowDefinition Height="50" />
@@ -58,8 +59,24 @@
                               PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                 <Menu Background="Transparent">
                     <MenuItem Header="设置" Style="{StaticResource TopMenuItem}" SubmenuOpened="SettingsMenu_OnSubmenuOpened">
-                        <MenuItem x:Name="TopAlwaysOnTopMenuItem" Header="窗口置顶" Uid="AlwaysOnTop" IsCheckable="True"
+                    <MenuItem x:Name="TopAlwaysOnTopMenuItem" Header="窗口置顶" Uid="AlwaysOnTop" IsCheckable="True"
                                   Click="TopAlwaysOnTopMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
+                        <MenuItem x:Name="TopAutoCompactMenuItem" Header="置顶时进入轻量模式" IsCheckable="True"
+                                  Click="TopAutoCompactMenuItem_OnClick" />
+                        <MenuItem Header="导出原理图默认显示">
+                            <MenuItem x:Name="TopSchematicDesignatorMenuItem" Header="位号" IsCheckable="True"
+                                      Click="TopSchematicDisplayMenuItem_OnClick" />
+                            <MenuItem x:Name="TopSchematicCommentMenuItem" Header="注释" IsCheckable="True"
+                                      Click="TopSchematicDisplayMenuItem_OnClick" />
+                            <MenuItem x:Name="TopSchematicPinNamesMenuItem" Header="引脚名称" IsCheckable="True"
+                                      Click="TopSchematicDisplayMenuItem_OnClick" />
+                            <MenuItem x:Name="TopSchematicPinNumbersMenuItem" Header="引脚编号" IsCheckable="True"
+                                      Click="TopSchematicDisplayMenuItem_OnClick" />
+                        </MenuItem>
+                        <Separator />
+                        <MenuItem Header="修复并重新注册 AD 脚本"
+                                  ToolTip="刷新本地桥接脚本并重新注册 AD 常驻扩展；完成后需重启 AD"
+                                  Click="RepairAltiumScriptRegistration_OnClick" />
                         <Separator />
                         <MenuItem x:Name="TopDebugInformationMenuItem" Header="显示调试信息" IsCheckable="True"
                                   Click="TopDebugInformationMenuItem_OnClick" />
@@ -101,7 +118,7 @@
         <Border Grid.Row="1" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
             <Grid Margin="10,8">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="110" />
+                    <ColumnDefinition Width="132" />
                     <ColumnDefinition Width="190" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -109,7 +126,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="LCSC2AD" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <local:BrandLogo Width="118" Height="34" VerticalAlignment="Center" />
                 <ComboBox Grid.Column="1" ItemsSource="{Binding DataSources}" SelectedItem="{Binding SelectedDataSource}" Margin="0,0,8,0">
                     <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" /></DataTemplate></ComboBox.ItemTemplate>
                 </ComboBox>
@@ -520,5 +537,197 @@
                 </StackPanel>
             </Border>
         </Grid>
+    </Grid>
+
+    <Grid x:Name="CompactWorkspace" Visibility="Collapsed" Background="{StaticResource WindowBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="32" />
+            <RowDefinition Height="54" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="58" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Background="#F3F3F3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+            <DockPanel LastChildFill="True">
+                <ToggleButton x:Name="CompactAlwaysOnTopToggle" DockPanel.Dock="Right"
+                              Style="{StaticResource AlwaysOnTopToggleStyle}" Content="&#xE718;"
+                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"
+                              Checked="AlwaysOnTopToggle_OnChanged" Unchecked="AlwaysOnTopToggle_OnChanged" />
+                <Button DockPanel.Dock="Right" Content="标准界面" Margin="0,3,5,3" Padding="9,1"
+                        Click="RestoreStandardWorkspace_OnClick" ToolTip="保持置顶并恢复完整界面" />
+                <local:BrandLogo Width="92" Height="28" Margin="10,2,0,2" HorizontalAlignment="Left" VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
+
+        <Border Grid.Row="1" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+            <Grid Margin="10,9">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="CompactSearchBox" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
+                         KeyDown="SearchBox_OnKeyDown" ToolTip="立创编号、MPN、厂商、关键词或封装" />
+                <Button Grid.Column="1" Content="搜索" Command="{Binding SearchCommand}"
+                        Style="{StaticResource PrimaryButton}" Margin="7,0,0,0" />
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="2" Margin="10">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="188" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="3">
+                <Grid>
+                    <ListBox x:Name="CompactResultsList" ItemsSource="{Binding Results}"
+                             SelectedItem="{Binding SelectedComponent, Mode=OneWay}"
+                             SelectionChanged="Results_OnSelectionChanged"
+                             BorderThickness="0" Background="Transparent" ScrollViewer.ScrollChanged="ResultsGrid_OnScrollChanged"
+                             ScrollViewer.CanContentScroll="True"
+                             VirtualizingPanel.IsVirtualizing="True"
+                             VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <VirtualizingStackPanel />
+                            </ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Padding" Value="10,8" />
+                                <Setter Property="Margin" Value="0" />
+                                <Setter Property="Background" Value="Transparent" />
+                                <Setter Property="BorderBrush" Value="#E5E5E5" />
+                                <Setter Property="BorderThickness" Value="0,0,0,1" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Style.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#F4F8FC" /></Trigger>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter Property="Background" Value="#DCEBFA" />
+                                        <Setter Property="BorderBrush" Value="#9CC5EB" />
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding ManufacturerPartNumber}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Stock, StringFormat=库存 {0:N0}}" Foreground="{StaticResource MutedBrush}" Margin="10,0,0,0" />
+                                    <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,3,0,0">
+                                        <TextBlock Text="{Binding SourcePartId}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding PackageName, StringFormat=  ·  {0}}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,10" Padding="9,4"
+                            Background="#F7F7F7" BorderBrush="#BFC7CF" BorderThickness="1" CornerRadius="3" IsHitTestVisible="False">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsLoadingMore}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock Text="正在加载更多结果" Foreground="{StaticResource MutedBrush}" />
+                    </Border>
+                    <TextBlock Text="没有匹配的器件" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Results.Count}" Value="0"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </Border>
+
+            <Border Grid.Row="1" Margin="0,8,0,0" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="3">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="30" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Margin="12,9,12,7">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="{Binding SelectedComponent.ManufacturerPartNumber, TargetNullValue=请选择器件}"
+                                       FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                <TextBlock Text="{Binding SelectedComponent.SourcePartId}" Foreground="{StaticResource MutedBrush}" Margin="0,0,12,0" />
+                                <TextBlock Text="{Binding SelectedComponent.PackageName}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="{Binding ValidationSummary}" Foreground="#6A6A6A" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" Margin="8,0,0,0" MaxWidth="128" />
+                    </Grid>
+                    <TabControl x:Name="CompactPreviewTabs" Grid.Row="1" Grid.RowSpan="2" Margin="8,0,8,8"
+                                Background="Transparent" BorderThickness="0" SelectionChanged="CompactPreviewTabs_OnSelectionChanged">
+                        <TabItem Header="实物图">
+                            <Grid Background="White" ClipToBounds="True">
+                                <Image x:Name="CompactProductPhoto" Stretch="Uniform" Margin="8" RenderOptions.BitmapScalingMode="HighQuality" />
+                                <TextBlock x:Name="CompactProductPhotoPlaceholder" Text="选择器件后加载实物图" Foreground="{StaticResource MutedBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" />
+                            </Grid>
+                        </TabItem>
+                        <TabItem Header="原理图">
+                            <Grid Background="#FFFDF7" ClipToBounds="True">
+                                <local:GpuPreviewSurface x:Name="CompactSymbolCanvas" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                                         Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
+                                                         MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
+                                                         LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                            </Grid>
+                        </TabItem>
+                        <TabItem Header="封装">
+                            <Grid Background="#171717" ClipToBounds="True">
+                                <local:GpuPreviewSurface x:Name="CompactFootprintCanvas" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                                         Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
+                                                         MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
+                                                         LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                            </Grid>
+                        </TabItem>
+                        <TabItem Header="3D">
+                            <Grid Background="#E8E8E8" ClipToBounds="True">
+                                <local:OpenGlModelPreviewHost x:Name="CompactThreeDPreview" />
+                                <Border x:Name="CompactThreeDLoadingOverlay" Background="#99FFFFFF" IsHitTestVisible="False" Visibility="Collapsed">
+                                    <TextBlock Text="3D 模型加载中" Foreground="#444444" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel x:Name="CompactThreeDControls" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6" />
+                            </Grid>
+                        </TabItem>
+                    </TabControl>
+                    <Border Grid.Row="2" Margin="8,30,8,8" Background="#66FFFFFF" IsHitTestVisible="False">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsLoadingSelectedModel}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock Text="正在加载器件模型" Foreground="#555555" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <Border Grid.Row="3" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+            <Grid Margin="10,8">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding DisplayStatusMessage}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <Button Grid.Column="1" Content="放置到 AD" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
+                        Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Padding="14,5"
+                        PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"
+                        ToolTip="生成并严格校验 SchLib、PcbLib 后，由 AD 常驻扩展将符号放入当前原理图。" />
+            </Grid>
+        </Border>
+    </Grid>
     </Grid>
 </Window>

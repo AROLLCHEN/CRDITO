@@ -12,7 +12,7 @@ public static class AltiumBridgeSerializer
     public const string SchemaVersion = "2.0";
     // Bump whenever the AD-side library construction changes so cached
     // SchLib/PcbLib files cannot outlive their generating implementation.
-    public const string LibraryGeneratorVersion = "1.1.18";
+    public const string LibraryGeneratorVersion = AltiumComponentMetadata.LibraryGeneratorVersion;
 
     public static Task WriteAsync(
         string path,
@@ -69,7 +69,11 @@ public static class AltiumBridgeSerializer
 
         var designItemId = GetDesignItemId(component);
         var footprintName = GetFootprintName(component);
-        var libraryContentHash = ComputeLibraryContentHash(component.ContentHash, designItemId, footprintName);
+        var libraryContentHash = ComputeLibraryContentHash(
+            component.ContentHash,
+            designItemId,
+            footprintName,
+            GetSchematicDisplayProfile(component));
         var lines = new List<string>
         {
             Join("LCSC2AD_BRIDGE", SchemaVersion),
@@ -107,7 +111,7 @@ public static class AltiumBridgeSerializer
             pad.HoleSize?.Height ?? 0, pad.IsMechanical)));
         lines.AddRange(footprint.SilkScreen.Select(line => Join(
             "SILK_LINE", line.Start.X, line.Start.Y, line.End.X, line.End.Y, line.WidthUm)));
-        lines.AddRange(BuildParameters(component).OrderBy(parameter => parameter.Key, StringComparer.Ordinal)
+        lines.AddRange(AltiumComponentMetadata.BuildParameters(component).OrderBy(parameter => parameter.Key, StringComparer.Ordinal)
             .Select(parameter => Join("PARAM", parameter.Key, parameter.Value)));
         lines.Add(Join("END", component.Symbol.Pins.Count, component.Footprint.Pads.Count));
 
@@ -160,41 +164,26 @@ public static class AltiumBridgeSerializer
     public static string GetDesignItemId(ComponentRecord component)
     {
         ArgumentNullException.ThrowIfNull(component);
-        return SanitizeLibraryIdentifier($"{component.ManufacturerPartNumber}_{component.SourcePartId}");
+        return SanitizeLibraryIdentifier(RemoveSourcePartNumber(component.ManufacturerPartNumber, component.SourcePartId));
     }
 
     public static string GetFootprintName(ComponentRecord component)
     {
         ArgumentNullException.ThrowIfNull(component);
-        return SanitizeLibraryIdentifier($"{component.PackageName ?? "Footprint"}_{component.SourcePartId}");
+        var sourceName = component.PackageName ?? $"{component.ManufacturerPartNumber}_Footprint";
+        return SanitizeLibraryIdentifier(RemoveSourcePartNumber(sourceName, component.SourcePartId));
     }
 
-    private static IReadOnlyDictionary<string, string> BuildParameters(ComponentRecord component)
+    private static string RemoveSourcePartNumber(string value, string sourcePartId)
     {
-        var parameters = new Dictionary<string, string>(component.Parameters, StringComparer.Ordinal)
+        var result = value.Replace(sourcePartId, string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Trim(' ', '_', '-', '.');
+        if (result.Length == 0)
         {
-            ["Comment"] = component.ManufacturerPartNumber,
-            ["Description"] = component.Description ?? string.Empty,
-            ["Manufacturer"] = component.Manufacturer,
-            ["Manufacturer Part Number"] = component.ManufacturerPartNumber,
-            ["LCSC Part Number"] = component.SourcePartId,
-            ["Package"] = component.PackageName ?? string.Empty,
-            ["Datasheet"] = component.DatasheetUrl ?? string.Empty,
-            ["Product URL"] = component.ProductUrl ?? string.Empty,
-            ["Source"] = component.Source,
-            ["Source Model Version"] = component.ModelVersion,
-            ["Source Model Hash"] = component.ContentHash,
-            ["Imported At"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-            ["Last Supply Update"] = component.SupplyDataUpdatedAt?.ToString("O", CultureInfo.InvariantCulture) ?? string.Empty,
-            ["Stock Snapshot"] = component.Stock?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
-            ["Price Currency"] = component.PriceTiers.FirstOrDefault()?.Currency ?? string.Empty,
-            ["Minimum Unit Price"] = component.PriceTiers.Count == 0
-                ? string.Empty
-                : component.PriceTiers.Min(tier => tier.UnitPrice).ToString(CultureInfo.InvariantCulture),
-            ["Library Generator"] = "LCSC2AD",
-            ["Library Generator Version"] = LibraryGeneratorVersion
-        };
-        return parameters;
+            result = "LCSC2AD_Component";
+        }
+
+        return result;
     }
 
     public static string ComputeLibraryContentHash(string sourceContentHash)
@@ -206,15 +195,19 @@ public static class AltiumBridgeSerializer
     public static string ComputeLibraryContentHash(
         string sourceContentHash,
         string designItemId,
-        string footprintName)
+        string footprintName,
+        string? schematicDisplayProfile = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceContentHash);
         ArgumentException.ThrowIfNullOrWhiteSpace(designItemId);
         ArgumentException.ThrowIfNullOrWhiteSpace(footprintName);
 
-        var payload = $"LCSC2AD-ALTIUM-LIBRARY\0{LibraryGeneratorVersion}\0{sourceContentHash}\0{designItemId}\0{footprintName}";
+        var payload = $"LCSC2AD-ALTIUM-LIBRARY\0{LibraryGeneratorVersion}\0{sourceContentHash}\0{designItemId}\0{footprintName}\0{schematicDisplayProfile ?? string.Empty}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
     }
+
+    private static string GetSchematicDisplayProfile(ComponentRecord component) =>
+        component.Parameters.TryGetValue("LCSC2AD Schematic Display", out var value) ? value : string.Empty;
 
     private static string Join(params object?[] values) => string.Join('\t', values.Select(value => Escape(ConvertValue(value))));
 

@@ -17,6 +17,7 @@ using System.Windows.Threading;
 using LeyLine.IO;
 using Lcsc2Ad.App.ViewModels;
 using Lcsc2Ad.Core.Models;
+using Lcsc2Ad.Ipc;
 using Lcsc2Ad.Persistence;
 using Lcsc2Ad.Providers.Models;
 
@@ -51,6 +52,8 @@ public partial class MainWindow : Window
     private int _selectedSymbolUnit = 1;
     private readonly PreviewViewState _symbolPreview = new();
     private readonly PreviewViewState _footprintPreview = new();
+    private readonly PreviewViewState _compactSymbolPreview = new();
+    private readonly PreviewViewState _compactFootprintPreview = new();
     private readonly DispatcherTimer _preferencesSaveTimer;
     private SymbolModel? _cachedSymbol;
     private FootprintModel? _cachedFootprint;
@@ -97,6 +100,13 @@ public partial class MainWindow : Window
     private bool _normalizingResultSelection;
     private bool _shortcutSettingsOpen;
     private bool _syncingAlwaysOnTop;
+    private bool _changingInterfaceMode;
+    private bool _previewRedrawQueued;
+    private bool _autoCompactWhenAlwaysOnTop = true;
+    private bool _compactSuppressedForCurrentTopmostSession;
+    private InterfaceMode _interfaceMode = InterfaceMode.Standard;
+    private WindowPlacement _standardWindowPlacement = new(1180, 760, null, null, WindowState.Normal);
+    private WindowPlacement _compactWindowPlacement = new(420, 620, null, null, WindowState.Normal);
     private bool _threeDLoading;
     private string _threeDReleaseStatus = "选择在线器件后加载 STEP 预览";
     private string? _threeDDebugStatus;
@@ -119,10 +129,11 @@ public partial class MainWindow : Window
         PreviousSymbolUnitButton.MinWidth = NextSymbolUnitButton.MinWidth = 30;
         ConfigureThreeDControls();
         ConfigureQuadThreeDControls();
+        ConfigureCompactThreeDControls();
         CompositionTarget.Rendering += ThreeDCompositionTarget_OnRendering;
-        LocationChanged += (_, _) => ScheduleUserInterfacePreferenceSave();
-        SizeChanged += (_, _) => ScheduleUserInterfacePreferenceSave();
-        StateChanged += (_, _) => ScheduleUserInterfacePreferenceSave();
+        LocationChanged += WindowPlacement_OnChanged;
+        SizeChanged += WindowPlacement_OnChanged;
+        StateChanged += WindowPlacement_OnChanged;
         Closing += MainWindow_OnClosing;
         PreviewKeyDown += MainWindow_OnPreviewKeyDown;
         Loaded += async (_, _) =>
@@ -187,7 +198,7 @@ public partial class MainWindow : Window
 
     private void ScheduleUserInterfacePreferenceSave()
     {
-        if (!_preferencesReady || _restoringUserInterfacePreferences)
+        if (!_preferencesReady || _restoringUserInterfacePreferences || _changingInterfaceMode)
         {
             return;
         }
@@ -198,18 +209,24 @@ public partial class MainWindow : Window
 
     private UserInterfacePreferences CaptureUserInterfacePreferences()
     {
-        var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+        CaptureCurrentWindowPlacement();
         return new UserInterfacePreferences
         {
-            WindowWidth = IsFiniteAndPositive(bounds.Width) ? bounds.Width : null,
-            WindowHeight = IsFiniteAndPositive(bounds.Height) ? bounds.Height : null,
-            WindowLeft = double.IsFinite(bounds.Left) ? bounds.Left : null,
-            WindowTop = double.IsFinite(bounds.Top) ? bounds.Top : null,
-            IsWindowMaximized = WindowState == WindowState.Maximized,
+            WindowWidth = _standardWindowPlacement.Width,
+            WindowHeight = _standardWindowPlacement.Height,
+            WindowLeft = _standardWindowPlacement.Left,
+            WindowTop = _standardWindowPlacement.Top,
+            IsWindowMaximized = _standardWindowPlacement.State == WindowState.Maximized,
             AlwaysOnTop = Topmost,
+            AutoCompactWhenAlwaysOnTop = _autoCompactWhenAlwaysOnTop,
+            CompactWindowWidth = _compactWindowPlacement.Width,
+            CompactWindowHeight = _compactWindowPlacement.Height,
+            CompactWindowLeft = _compactWindowPlacement.Left,
+            CompactWindowTop = _compactWindowPlacement.Top,
             ResultsPaneWidth = IsFiniteAndPositive(ResultsPaneColumn.ActualWidth) ? ResultsPaneColumn.ActualWidth : null,
             IsQuadView = IsQuadView,
             SelectedPreviewTabIndex = PreviewTabs.SelectedIndex,
+            CompactPreviewTabIndex = CompactPreviewTabs.SelectedIndex,
             ShowFootprintDimensions = _showFootprintDimensions,
             ShowSourcePartIdColumn = SourcePartIdColumn.Visibility == Visibility.Visible,
             ShowManufacturerPartNumberColumn = ManufacturerPartNumberColumn.Visibility == Visibility.Visible,
@@ -234,22 +251,20 @@ public partial class MainWindow : Window
         _restoringUserInterfacePreferences = true;
         try
         {
-            if (preferences.WindowWidth is { } windowWidth && IsFiniteAndPositive(windowWidth))
-            {
-                Width = Math.Max(MinWidth, windowWidth);
-            }
-            if (preferences.WindowHeight is { } windowHeight && IsFiniteAndPositive(windowHeight))
-            {
-                Height = Math.Max(MinHeight, windowHeight);
-            }
-            if (preferences.WindowLeft is { } left && double.IsFinite(left))
-            {
-                Left = left;
-            }
-            if (preferences.WindowTop is { } top && double.IsFinite(top))
-            {
-                Top = top;
-            }
+            _standardWindowPlacement = new WindowPlacement(
+                NormalizeDimension(preferences.WindowWidth, 1180, 1080),
+                NormalizeDimension(preferences.WindowHeight, 760, 700),
+                NormalizeCoordinate(preferences.WindowLeft),
+                NormalizeCoordinate(preferences.WindowTop),
+                preferences.IsWindowMaximized ? WindowState.Maximized : WindowState.Normal);
+            _compactWindowPlacement = new WindowPlacement(
+                NormalizeDimension(preferences.CompactWindowWidth, 420, 380),
+                NormalizeDimension(preferences.CompactWindowHeight, 620, 500),
+                NormalizeCoordinate(preferences.CompactWindowLeft),
+                NormalizeCoordinate(preferences.CompactWindowTop),
+                WindowState.Normal);
+            _autoCompactWhenAlwaysOnTop = preferences.AutoCompactWhenAlwaysOnTop;
+            ApplyWindowPlacement(_standardWindowPlacement, 1080, 700);
             if (preferences.ResultsPaneWidth is { } resultsPaneWidth && IsFiniteAndPositive(resultsPaneWidth))
             {
                 ResultsPaneColumn.Width = new GridLength(Math.Max(ResultsPaneColumn.MinWidth, resultsPaneWidth));
@@ -272,15 +287,13 @@ public partial class MainWindow : Window
             _alwaysOnTopShortcut = NormalizeShortcut(preferences.AlwaysOnTopShortcut, "无");
             RefreshShortcutLabels();
             PreviewTabs.SelectedIndex = Math.Clamp(preferences.SelectedPreviewTabIndex, 0, Math.Max(0, PreviewTabs.Items.Count - 1));
+            CompactPreviewTabs.SelectedIndex = Math.Clamp(preferences.CompactPreviewTabIndex, 0, Math.Max(0, CompactPreviewTabs.Items.Count - 1));
             _showFootprintDimensions = preferences.ShowFootprintDimensions;
             FootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             QuadFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             QuadViewToggle.IsChecked = preferences.IsQuadView;
+            WindowState = _standardWindowPlacement.State;
             SetAlwaysOnTop(preferences.AlwaysOnTop);
-            if (preferences.IsWindowMaximized)
-            {
-                WindowState = WindowState.Maximized;
-            }
         }
         finally
         {
@@ -289,6 +302,64 @@ public partial class MainWindow : Window
     }
 
     private static bool IsFiniteAndPositive(double? value) => value is { } number && double.IsFinite(number) && number > 0;
+
+    private static double NormalizeDimension(double? value, double fallback, double minimum) =>
+        IsFiniteAndPositive(value) ? Math.Max(minimum, value!.Value) : fallback;
+
+    private static double? NormalizeCoordinate(double? value) =>
+        value is { } coordinate && double.IsFinite(coordinate) ? coordinate : null;
+
+    private void WindowPlacement_OnChanged(object? sender, EventArgs e)
+    {
+        if (!_changingInterfaceMode && !_restoringUserInterfacePreferences)
+        {
+            CaptureCurrentWindowPlacement();
+        }
+
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void CaptureCurrentWindowPlacement()
+    {
+        if (_changingInterfaceMode)
+        {
+            return;
+        }
+
+        var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+        var placement = new WindowPlacement(
+            IsFiniteAndPositive(bounds.Width) ? bounds.Width : (_interfaceMode == InterfaceMode.Compact ? 420 : 1180),
+            IsFiniteAndPositive(bounds.Height) ? bounds.Height : (_interfaceMode == InterfaceMode.Compact ? 620 : 760),
+            double.IsFinite(bounds.Left) ? bounds.Left : null,
+            double.IsFinite(bounds.Top) ? bounds.Top : null,
+            _interfaceMode == InterfaceMode.Compact ? WindowState.Normal : WindowState);
+
+        if (_interfaceMode == InterfaceMode.Compact)
+        {
+            _compactWindowPlacement = placement;
+        }
+        else
+        {
+            _standardWindowPlacement = placement;
+        }
+    }
+
+    private void ApplyWindowPlacement(WindowPlacement placement, double minimumWidth, double minimumHeight)
+    {
+        WindowState = WindowState.Normal;
+        MinWidth = minimumWidth;
+        MinHeight = minimumHeight;
+        Width = Math.Max(minimumWidth, placement.Width);
+        Height = Math.Max(minimumHeight, placement.Height);
+        if (placement.Left is { } left)
+        {
+            Left = left;
+        }
+        if (placement.Top is { } top)
+        {
+            Top = top;
+        }
+    }
 
     private async void SearchBox_OnKeyDown(object sender, KeyEventArgs e)
     {
@@ -341,13 +412,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (sender is not DataGrid grid)
+        if (sender is not Selector selector)
         {
             return;
         }
 
-        var selectedItem = grid.SelectedItem as ComponentRecord;
-        if (selectedItem is not null && grid.SelectedItems.Count != 1)
+        var selectedItem = selector.SelectedItem as ComponentRecord;
+        if (selector is DataGrid grid && selectedItem is not null && grid.SelectedItems.Count != 1)
         {
             _normalizingResultSelection = true;
             try
@@ -366,6 +437,13 @@ public partial class MainWindow : Window
                 string.Equals(item.Source, selectedItem.Source, StringComparison.Ordinal) &&
                 string.Equals(item.SourcePartId, selectedItem.SourcePartId, StringComparison.Ordinal)) ?? selectedItem
             : null;
+
+        if (selected is not null &&
+            IsSameComponent(_viewModel.SelectedComponent, selected) &&
+            (_viewModel.IsLoadingSelectedModel || _selectionPreviewCancellation is not null))
+        {
+            return;
+        }
 
         var cancellation = new CancellationTokenSource();
         var previousCancellation = Interlocked.Exchange(ref _selectionPreviewCancellation, cancellation);
@@ -389,11 +467,14 @@ public partial class MainWindow : Window
             _selectedSymbolUnit = 1;
             _symbolPreview.Reset();
             _footprintPreview.Reset();
+            _compactSymbolPreview.Reset();
+            _compactFootprintPreview.Reset();
             _footprintMeasurement = null;
             _measurementCanvas = null;
             _measurementDragCanvas = null;
             _footprintMeasurementRevision++;
             DrawPreviews();
+            QueuePreviewRedrawAfterLayout();
             SetThreeDLoading(true);
             SetThreeDStatus("3D 模型加载中…", "3D 模型加载中…");
             var photoTask = LoadProductPhotoAsync(_viewModel.SelectedComponent);
@@ -405,6 +486,7 @@ public partial class MainWindow : Window
 
             _viewModel.ReconcileSelectedComponentWithResults();
             DrawPreviews();
+            QueuePreviewRedrawAfterLayout();
             await DrawThreeDPreviewAsync();
             if (IsCurrentSelection(cancellation, selected))
             {
@@ -418,10 +500,20 @@ public partial class MainWindow : Window
         }
     }
 
+    private static bool IsSameComponent(ComponentRecord? first, ComponentRecord second) =>
+        first is not null &&
+        string.Equals(first.Source, second.Source, StringComparison.Ordinal) &&
+        string.Equals(first.SourcePartId, second.SourcePartId, StringComparison.Ordinal);
+
     private void SettingsMenu_OnSubmenuOpened(object sender, RoutedEventArgs e)
     {
         TopAlwaysOnTopMenuItem.IsChecked = Topmost;
+        TopAutoCompactMenuItem.IsChecked = _autoCompactWhenAlwaysOnTop;
         TopDebugInformationMenuItem.IsChecked = _viewModel.ShowDebugInformation;
+        TopSchematicDesignatorMenuItem.IsChecked = _viewModel.ShowSchematicDesignator;
+        TopSchematicCommentMenuItem.IsChecked = _viewModel.ShowSchematicComment;
+        TopSchematicPinNamesMenuItem.IsChecked = _viewModel.ShowSchematicPinNames;
+        TopSchematicPinNumbersMenuItem.IsChecked = _viewModel.ShowSchematicPinNumbers;
         RefreshShortcutLabels();
     }
 
@@ -430,9 +522,9 @@ public partial class MainWindow : Window
 
     private void AlwaysOnTopToggle_OnChanged(object sender, RoutedEventArgs e)
     {
-        if (!_syncingAlwaysOnTop)
+        if (!_syncingAlwaysOnTop && sender is ToggleButton toggle)
         {
-            SetAlwaysOnTop(AlwaysOnTopToggle.IsChecked == true);
+            SetAlwaysOnTop(toggle.IsChecked == true);
         }
     }
 
@@ -443,11 +535,90 @@ public partial class MainWindow : Window
         {
             Topmost = isEnabled;
             AlwaysOnTopToggle.IsChecked = isEnabled;
+            CompactAlwaysOnTopToggle.IsChecked = isEnabled;
             TopAlwaysOnTopMenuItem.IsChecked = isEnabled;
         }
         finally
         {
             _syncingAlwaysOnTop = false;
+        }
+
+        if (!isEnabled)
+        {
+            _compactSuppressedForCurrentTopmostSession = false;
+            SetInterfaceMode(InterfaceMode.Standard);
+        }
+        else if (_autoCompactWhenAlwaysOnTop && !_compactSuppressedForCurrentTopmostSession)
+        {
+            SetInterfaceMode(InterfaceMode.Compact);
+        }
+
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void TopAutoCompactMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        _autoCompactWhenAlwaysOnTop = TopAutoCompactMenuItem.IsChecked;
+        if (!_autoCompactWhenAlwaysOnTop)
+        {
+            SetInterfaceMode(InterfaceMode.Standard);
+        }
+        else if (Topmost)
+        {
+            _compactSuppressedForCurrentTopmostSession = false;
+            SetInterfaceMode(InterfaceMode.Compact);
+        }
+
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void RestoreStandardWorkspace_OnClick(object sender, RoutedEventArgs e)
+    {
+        _compactSuppressedForCurrentTopmostSession = Topmost;
+        SetInterfaceMode(InterfaceMode.Standard);
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void SetInterfaceMode(InterfaceMode mode)
+    {
+        if (_interfaceMode == mode)
+        {
+            return;
+        }
+
+        CaptureCurrentWindowPlacement();
+        _changingInterfaceMode = true;
+        try
+        {
+            _interfaceMode = mode;
+            var compact = mode == InterfaceMode.Compact;
+            StandardWorkspace.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            CompactWorkspace.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+            ApplyWindowPlacement(
+                compact ? _compactWindowPlacement : _standardWindowPlacement,
+                compact ? 380 : 1080,
+                compact ? 500 : 700);
+
+            if (!compact && _standardWindowPlacement.State == WindowState.Maximized)
+            {
+                WindowState = WindowState.Maximized;
+            }
+        }
+        finally
+        {
+            _changingInterfaceMode = false;
+        }
+
+        _cachedSymbolCanvas = null;
+        _cachedFootprintCanvas = null;
+        DrawPreviews();
+        QueuePreviewRedrawAfterLayout();
+        _ = DrawThreeDPreviewAsync();
+
+        if (mode == InterfaceMode.Compact)
+        {
+            CompactSearchBox.Focus();
+            CompactSearchBox.SelectAll();
         }
 
         ScheduleUserInterfacePreferenceSave();
@@ -456,6 +627,102 @@ public partial class MainWindow : Window
     private void TopDebugInformationMenuItem_OnClick(object sender, RoutedEventArgs e)
     {
         _viewModel.ShowDebugInformation = TopDebugInformationMenuItem.IsChecked;
+    }
+
+    private async void RepairAltiumScriptRegistration_OnClick(object sender, RoutedEventArgs e)
+    {
+        var extensionSource = FindAltiumExtensionPayloadDirectory();
+        if (extensionSource is null)
+        {
+            MessageBox.Show(
+                this,
+                "未找到 AD 扩展安装文件。请重新安装拓元，或确认安装目录中的 bridge\\ad-extension 文件完整。",
+                "无法注册 AD 脚本",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            Mouse.OverrideCursor = Cursors.Wait;
+            var result = await Task.Run(() => AltiumScriptRegistration.Repair(extensionSource));
+            var registrationMessage = result.ExtensionRegistration.RegistryCount == 0
+                ? "未检测到 AD 扩展配置文件，桥接脚本已刷新，但无法登记常驻扩展。"
+                : $"已更新 {result.ExtensionRegistration.UpdatedRegistryCount} 个 AD 扩展配置。";
+            var bridgeMessage = result.HasBridgeProject && result.HasBridgeHost
+                ? $"已刷新 {result.RefreshedBridgeFileCount} 个本地桥接文件。"
+                : "桥接脚本或宿主文件不完整，请重新安装拓元。";
+            MessageBox.Show(
+                this,
+                $"{registrationMessage}{Environment.NewLine}{bridgeMessage}{Environment.NewLine}{Environment.NewLine}请完全退出并重新启动 Altium Designer 后再执行放置。",
+                "AD 脚本注册完成",
+                MessageBoxButton.OK,
+                result.ExtensionRegistration.RegistryCount == 0 || !result.HasBridgeProject || !result.HasBridgeHost
+                    ? MessageBoxImage.Warning
+                    : MessageBoxImage.Information);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            MessageBox.Show(
+                this,
+                $"AD 脚本注册失败：{exception.Message}{Environment.NewLine}{Environment.NewLine}请关闭 Altium Designer 后重试。",
+                "AD 脚本注册失败",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+        finally
+        {
+            Mouse.OverrideCursor = null;
+        }
+    }
+
+    private static string? FindAltiumExtensionPayloadDirectory()
+    {
+        var localBridge = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "LCSC2AD",
+            "bridge");
+        var commonBridge = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "LCSC2AD",
+            "bridge");
+        var candidates = new List<string>
+        {
+            System.IO.Path.Combine(localBridge, "ad-extension"),
+            System.IO.Path.Combine(commonBridge, "ad-extension"),
+            System.IO.Path.Combine(AppContext.BaseDirectory, "ad-extension")
+        };
+
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            candidates.Add(System.IO.Path.Combine(directory.FullName, "artifacts", "publish", "ad-extension"));
+            candidates.Add(System.IO.Path.Combine(directory.FullName, "altium", "LCSC2ADPlacementExtension"));
+            directory = directory.Parent;
+        }
+
+        return candidates.FirstOrDefault(AltiumExtensionInstaller.IsValidPayloadDirectory);
+    }
+
+    private void TopSchematicDisplayMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (sender == TopSchematicDesignatorMenuItem)
+        {
+            _viewModel.ShowSchematicDesignator = TopSchematicDesignatorMenuItem.IsChecked;
+        }
+        else if (sender == TopSchematicCommentMenuItem)
+        {
+            _viewModel.ShowSchematicComment = TopSchematicCommentMenuItem.IsChecked;
+        }
+        else if (sender == TopSchematicPinNamesMenuItem)
+        {
+            _viewModel.ShowSchematicPinNames = TopSchematicPinNamesMenuItem.IsChecked;
+        }
+        else if (sender == TopSchematicPinNumbersMenuItem)
+        {
+            _viewModel.ShowSchematicPinNumbers = TopSchematicPinNumbersMenuItem.IsChecked;
+        }
     }
 
     private void ShortcutSettingsMenuItem_OnClick(object sender, RoutedEventArgs e)
@@ -1007,6 +1274,7 @@ public partial class MainWindow : Window
         var cursor = isEnabled ? Cursors.Cross : Cursors.SizeAll;
         FootprintCanvas.Cursor = cursor;
         QuadFootprintCanvas.Cursor = cursor;
+        CompactFootprintCanvas.Cursor = cursor;
         DrawPreviews();
     }
 
@@ -1024,6 +1292,23 @@ public partial class MainWindow : Window
 
     private void ViewModel_OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.SelectedComponent))
+        {
+            // The initial search loads its first model directly in the view model.
+            // WPF may coalesce the corresponding initial SelectionChanged event,
+            // so redraw when the lightweight result is replaced by its full model.
+            _cachedSymbolCanvas = null;
+            _cachedFootprintCanvas = null;
+            DrawPreviews();
+            QueuePreviewRedrawAfterLayout();
+            if (_viewModel.SelectedComponent is { Symbol: not null, Footprint: not null })
+            {
+                _ = DrawThreeDPreviewAsync();
+            }
+
+            return;
+        }
+
         if (e.PropertyName == nameof(MainViewModel.ShowDebugInformation))
         {
             TopDebugInformationMenuItem.IsChecked = _viewModel.ShowDebugInformation;
@@ -1098,11 +1383,17 @@ public partial class MainWindow : Window
 
     private bool IsQuadView => QuadViewToggle.IsChecked == true;
 
-    private GpuPreviewSurface ActiveSymbolCanvas => IsQuadView ? QuadSymbolCanvas : SymbolCanvas;
+    private GpuPreviewSurface ActiveSymbolCanvas => _interfaceMode == InterfaceMode.Compact
+        ? CompactSymbolCanvas
+        : IsQuadView ? QuadSymbolCanvas : SymbolCanvas;
 
-    private GpuPreviewSurface ActiveFootprintCanvas => IsQuadView ? QuadFootprintCanvas : FootprintCanvas;
+    private GpuPreviewSurface ActiveFootprintCanvas => _interfaceMode == InterfaceMode.Compact
+        ? CompactFootprintCanvas
+        : IsQuadView ? QuadFootprintCanvas : FootprintCanvas;
 
-    private OpenGlModelPreviewHost ActiveThreeDPreview => IsQuadView ? QuadThreeDPreview : ThreeDPreview;
+    private OpenGlModelPreviewHost ActiveThreeDPreview => _interfaceMode == InterfaceMode.Compact
+        ? CompactThreeDPreview
+        : IsQuadView ? QuadThreeDPreview : ThreeDPreview;
 
     private async void QuadViewToggle_OnChanged(object sender, RoutedEventArgs e)
     {
@@ -1124,6 +1415,25 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void CompactPreviewTabs_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.Source, CompactPreviewTabs))
+        {
+            return;
+        }
+
+        _cachedSymbolCanvas = null;
+        _cachedFootprintCanvas = null;
+        DrawPreviews();
+        QueuePreviewRedrawAfterLayout();
+        if (CompactPreviewTabs.SelectedIndex == 3)
+        {
+            await DrawThreeDPreviewAsync();
+        }
+
+        ScheduleUserInterfacePreferenceSave();
+    }
+
     private async Task LoadProductPhotoAsync(ComponentRecord? component)
     {
         _productPhotoCancellation?.Cancel();
@@ -1131,6 +1441,7 @@ public partial class MainWindow : Window
         var cancellation = new CancellationTokenSource();
         _productPhotoCancellation = cancellation;
         ProductPhoto.Source = null;
+        CompactProductPhoto.Source = null;
 
         if (!TryGetProductPhotoUri(component, out var uri))
         {
@@ -1157,7 +1468,9 @@ public partial class MainWindow : Window
             bitmap.EndInit();
             bitmap.Freeze();
             ProductPhoto.Source = bitmap;
+            CompactProductPhoto.Source = bitmap;
             ProductPhotoPlaceholder.Visibility = Visibility.Collapsed;
+            CompactProductPhotoPlaceholder.Visibility = Visibility.Collapsed;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -1213,9 +1526,40 @@ public partial class MainWindow : Window
     {
         ProductPhotoPlaceholder.Text = text;
         ProductPhotoPlaceholder.Visibility = Visibility.Visible;
+        CompactProductPhotoPlaceholder.Text = text;
+        CompactProductPhotoPlaceholder.Visibility = Visibility.Visible;
     }
 
-    private void PreviewCanvas_OnSizeChanged(object sender, SizeChangedEventArgs e) => DrawPreviews();
+    private void PreviewCanvas_OnSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width > 1 && e.NewSize.Height > 1)
+        {
+            QueuePreviewRedrawAfterLayout();
+        }
+    }
+
+    private void QueuePreviewRedrawAfterLayout()
+    {
+        if (_previewRedrawQueued)
+        {
+            return;
+        }
+
+        _previewRedrawQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+        {
+            _previewRedrawQueued = false;
+            var footprintCanvas = ActiveFootprintCanvas;
+            if (footprintCanvas.ActualWidth <= 1 || footprintCanvas.ActualHeight <= 1)
+            {
+                return;
+            }
+
+            _cachedSymbolCanvas = null;
+            _cachedFootprintCanvas = null;
+            DrawPreviews();
+        }));
+    }
 
     private void FootprintDimensionsToggle_OnChanged(object sender, RoutedEventArgs e)
     {
@@ -1336,6 +1680,7 @@ public partial class MainWindow : Window
         {
             var end = SnapFootprintMeasurementPoint(canvas, canvas.ScreenToScene(e.GetPosition(canvas)));
             var snappedEnd = ApplyOrthogonalMeasurementSnap(
+                canvas,
                 measurement.Start,
                 end,
                 out var isVerticallySnapped,
@@ -1437,6 +1782,8 @@ public partial class MainWindow : Window
     {
         var symbolCanvas = ActiveSymbolCanvas;
         var footprintCanvas = ActiveFootprintCanvas;
+        var symbolPreview = PreviewStateFor(symbolCanvas);
+        var footprintPreview = PreviewStateFor(footprintCanvas);
         if (_viewModel.SelectedComponent is { Symbol: { } symbol } component)
         {
             var altiumSymbol = component.PreviewScene?.Schematic;
@@ -1446,7 +1793,7 @@ public partial class MainWindow : Window
             PreviousSymbolUnitButton.IsEnabled = _selectedSymbolUnit > 1;
             NextSymbolUnitButton.IsEnabled = _selectedSymbolUnit < unitCount;
             var size = new Size(symbolCanvas.ActualWidth, symbolCanvas.ActualHeight);
-            var labelZoom = Math.Round(_symbolPreview.TargetZoom, 2);
+            var labelZoom = Math.Round(symbolPreview.TargetZoom, 2);
             if (!ReferenceEquals(symbol, _cachedSymbol) || !ReferenceEquals(symbolCanvas, _cachedSymbolCanvas) ||
                 !ReferenceEquals(altiumSymbol, _cachedAltiumSymbol) || _cachedSymbolUnit != _selectedSymbolUnit ||
                 size != _cachedSymbolSize || _cachedSymbolLabelZoom != labelZoom)
@@ -1489,9 +1836,9 @@ public partial class MainWindow : Window
             var altiumFootprint = _viewModel.SelectedComponent.PreviewScene?.Footprint;
             var size = new Size(footprintCanvas.ActualWidth, footprintCanvas.ActualHeight);
             var showPadLabels = altiumFootprint is null
-                ? ShouldShowFootprintPadLabels(footprint, footprintCanvas, _footprintPreview.Zoom)
-                : ShouldShowAltiumPadLabels(altiumFootprint, footprintCanvas, _footprintPreview.Zoom);
-            var labelZoom = Math.Round(_footprintPreview.Zoom * 20, MidpointRounding.AwayFromZero) / 20;
+                ? ShouldShowFootprintPadLabels(footprint, footprintCanvas, footprintPreview.Zoom)
+                : ShouldShowAltiumPadLabels(altiumFootprint, footprintCanvas, footprintPreview.Zoom);
+            var labelZoom = Math.Round(footprintPreview.Zoom * 20, MidpointRounding.AwayFromZero) / 20;
             var measurement = ReferenceEquals(_measurementCanvas, footprintCanvas) ? _footprintMeasurement : null;
             footprintCanvas.SetGridOrigin(GetFootprintGridOrigin(footprintCanvas, footprint, altiumFootprint));
             EnsureFootprintSnapEdges(footprintCanvas, footprint, altiumFootprint);
@@ -1539,8 +1886,8 @@ public partial class MainWindow : Window
             footprintCanvas.SetGridOrigin(new Point());
         }
 
-        symbolCanvas.SetView(_symbolPreview.Zoom, _symbolPreview.Pan);
-        footprintCanvas.SetView(_footprintPreview.Zoom, _footprintPreview.Pan);
+        symbolCanvas.SetView(symbolPreview.Zoom, symbolPreview.Pan);
+        footprintCanvas.SetView(footprintPreview.Zoom, footprintPreview.Pan);
     }
 
     private async Task DrawThreeDPreviewAsync()
@@ -1555,6 +1902,7 @@ public partial class MainWindow : Window
         _activeThreeDPreview = preview;
         ThreeDPreview.ClearScene();
         QuadThreeDPreview.ClearScene();
+        CompactThreeDPreview.ClearScene();
         _threeDModelGroup = null;
         _hasThreeDModel = false;
 
@@ -1631,6 +1979,7 @@ public partial class MainWindow : Window
         var visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
         ThreeDLoadingOverlay.Visibility = visibility;
         QuadThreeDLoadingOverlay.Visibility = visibility;
+        CompactThreeDLoadingOverlay.Visibility = visibility;
         UpdateThreeDPreviewHostVisibility();
     }
 
@@ -1643,6 +1992,7 @@ public partial class MainWindow : Window
             : Visibility.Visible;
         ThreeDPreview.Visibility = visibility;
         QuadThreeDPreview.Visibility = visibility;
+        CompactThreeDPreview.Visibility = visibility;
     }
 
     private static Transform3D CreateJlcModelPlacementTransform(ThreeDModelPlacement? sourcePlacement)
@@ -1842,6 +2192,31 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ConfigureCompactThreeDControls()
+    {
+        CompactThreeDControls.Children.Clear();
+        foreach (var (label, view, tooltip) in new[]
+        {
+            ("等轴", "Iso", "等轴测视图"),
+            ("顶", "Top", "顶视图"),
+            ("前", "Front", "前视图"),
+            ("右", "Right", "右视图")
+        })
+        {
+            var button = new Button
+            {
+                Content = label,
+                Tag = view,
+                ToolTip = tooltip,
+                Padding = new Thickness(6, 1, 6, 1),
+                MinHeight = 22,
+                Margin = new Thickness(0, 0, 2, 0)
+            };
+            button.Click += ThreeDView_OnClick;
+            CompactThreeDControls.Children.Add(button);
+        }
+    }
+
     private void ThreeDCompositionTarget_OnRendering(object? sender, EventArgs e)
     {
         AnimatePreviewViews();
@@ -1893,7 +2268,10 @@ public partial class MainWindow : Window
             ? 1d / 60d
             : Math.Clamp((timestamp - _previewLastFrameTimestamp) / (double)Stopwatch.Frequency, 1d / 240d, 0.05);
         _previewLastFrameTimestamp = timestamp;
-        if (AdvancePreviewView(_symbolPreview, elapsed) | AdvancePreviewView(_footprintPreview, elapsed))
+        if (AdvancePreviewView(_symbolPreview, elapsed) |
+            AdvancePreviewView(_footprintPreview, elapsed) |
+            AdvancePreviewView(_compactSymbolPreview, elapsed) |
+            AdvancePreviewView(_compactFootprintPreview, elapsed))
         {
             DrawPreviews();
         }
@@ -1961,12 +2339,16 @@ public partial class MainWindow : Window
     }
 
     private PreviewViewState PreviewStateFor(GpuPreviewSurface canvas) =>
+        ReferenceEquals(canvas, CompactSymbolCanvas) ? _compactSymbolPreview :
+        ReferenceEquals(canvas, CompactFootprintCanvas) ? _compactFootprintPreview :
         ReferenceEquals(canvas, SymbolCanvas) || ReferenceEquals(canvas, QuadSymbolCanvas)
             ? _symbolPreview
             : _footprintPreview;
 
     private bool IsFootprintCanvas(GpuPreviewSurface canvas) =>
-        ReferenceEquals(canvas, FootprintCanvas) || ReferenceEquals(canvas, QuadFootprintCanvas);
+        ReferenceEquals(canvas, FootprintCanvas) ||
+        ReferenceEquals(canvas, QuadFootprintCanvas) ||
+        ReferenceEquals(canvas, CompactFootprintCanvas);
 
     private void EnsureFootprintSnapEdges(
         GpuPreviewSurface canvas,
@@ -2048,7 +2430,8 @@ public partial class MainWindow : Window
             return point;
         }
 
-        var pointThreshold = 12d / Math.Max(0.01, _footprintPreview.Zoom);
+        var preview = PreviewStateFor(canvas);
+        var pointThreshold = 12d / Math.Max(0.01, preview.Zoom);
         var pointDistanceSquared = pointThreshold * pointThreshold;
         Point? snappedPoint = null;
         foreach (var center in _footprintSnapCenters)
@@ -2074,7 +2457,7 @@ public partial class MainWindow : Window
             return pointSnap;
         }
 
-        var edgeThreshold = 10d / Math.Max(0.01, _footprintPreview.Zoom);
+        var edgeThreshold = 10d / Math.Max(0.01, preview.Zoom);
         var maximumDistanceSquared = edgeThreshold * edgeThreshold;
         var snapped = point;
         foreach (var edge in _footprintSnapEdges)
@@ -2092,12 +2475,13 @@ public partial class MainWindow : Window
     }
 
     private Point ApplyOrthogonalMeasurementSnap(
+        GpuPreviewSurface canvas,
         Point start,
         Point end,
         out bool isVerticallySnapped,
         out bool isHorizontallySnapped)
     {
-        var threshold = 7d / Math.Max(0.01, _footprintPreview.Zoom);
+        var threshold = 7d / Math.Max(0.01, PreviewStateFor(canvas).Zoom);
         isVerticallySnapped = Math.Abs(end.X - start.X) <= threshold;
         isHorizontallySnapped = Math.Abs(end.Y - start.Y) <= threshold;
         return new Point(
@@ -2347,15 +2731,26 @@ public partial class MainWindow : Window
             drawing.DrawGeometry(PcbLayerBrush(region.Layer, region), null, geometry);
         }
 
+        var padShapes = scene.Pads
+            .Select(pad =>
+            {
+                var center = map(pad.Location);
+                var width = Math.Abs(map(pad.Location with { X = pad.Location.X + pad.SizeTop.X }).X - center.X);
+                var height = Math.Abs(map(pad.Location with { Y = pad.Location.Y + pad.SizeTop.Y }).Y - center.Y);
+                return (Pad: pad, Center: center, Width: width, Height: height);
+            })
+            .ToArray();
         var origin = map(new AltiumPreviewPoint(0, 0));
-        DrawAdOriginMarker(drawing, canvas, origin, labelZoom);
+        DrawAdOriginMarker(
+            drawing,
+            canvas,
+            origin,
+            labelZoom,
+            CalculateOriginMarkerRadius(origin, padShapes.Select(shape => (shape.Center, shape.Width, shape.Height))));
 
         var padLabels = new List<(string Designator, Point Center, double FontSize)>();
-        foreach (var pad in scene.Pads)
+        foreach (var (pad, center, width, height) in padShapes)
         {
-            var center = map(pad.Location);
-            var width = Math.Abs(map(pad.Location with { X = pad.Location.X + pad.SizeTop.X }).X - center.X);
-            var height = Math.Abs(map(pad.Location with { Y = pad.Location.Y + pad.SizeTop.Y }).Y - center.Y);
             var fill = PcbLayerBrush(pad.Layer);
             drawing.PushTransform(new RotateTransform(-pad.Rotation, center.X, center.Y));
             switch (pad.ShapeTop)
@@ -2927,29 +3322,43 @@ public partial class MainWindow : Window
         var topRight = map(new PointUm(bounds.MaximumX, bounds.MaximumY));
         var horizontalY = topLeft.Y - offset;
         var verticalX = topLeft.X - offset;
+        var widthLabel = FormatDimension(bounds.Width, coordinateUnitsPerMillimeter);
+        var widthLabelWidth = MeasureTextWidth(widthLabel, fontSize);
+        var horizontalCenterX = (topLeft.X + topRight.X) / 2;
+        var horizontalLabelPadding = 4 / safeZoom;
+        var horizontalLabelLeft = horizontalCenterX - widthLabelWidth / 2;
+        var horizontalLabelRight = horizontalCenterX + widthLabelWidth / 2;
 
         AddLine(drawing, new Point(topLeft.X, topLeft.Y - gap), new Point(topLeft.X, horizontalY - arrow), brush, strokeWidth);
         AddLine(drawing, new Point(topRight.X, topRight.Y - gap), new Point(topRight.X, horizontalY - arrow), brush, strokeWidth);
-        AddLine(drawing, new Point(topLeft.X, horizontalY), new Point(topRight.X, horizontalY), brush, strokeWidth);
+        AddLine(drawing, new Point(topLeft.X, horizontalY), new Point(horizontalLabelLeft - horizontalLabelPadding, horizontalY), brush, strokeWidth);
+        AddLine(drawing, new Point(horizontalLabelRight + horizontalLabelPadding, horizontalY), new Point(topRight.X, horizontalY), brush, strokeWidth);
         AddLine(drawing, new Point(topLeft.X, horizontalY), new Point(topLeft.X + arrow, horizontalY - arrow / 2), brush, strokeWidth);
         AddLine(drawing, new Point(topLeft.X, horizontalY), new Point(topLeft.X + arrow, horizontalY + arrow / 2), brush, strokeWidth);
         AddLine(drawing, new Point(topRight.X, horizontalY), new Point(topRight.X - arrow, horizontalY - arrow / 2), brush, strokeWidth);
         AddLine(drawing, new Point(topRight.X, horizontalY), new Point(topRight.X - arrow, horizontalY + arrow / 2), brush, strokeWidth);
+        drawing.DrawRectangle(
+            new SolidColorBrush(Color.FromRgb(23, 23, 23)),
+            null,
+            new Rect(
+                horizontalLabelLeft - horizontalLabelPadding,
+                horizontalY - fontSize * 0.72,
+                widthLabelWidth + horizontalLabelPadding * 2,
+                fontSize * 1.4));
         DrawText(
             drawing,
-            FormatDimension(bounds.Width, coordinateUnitsPerMillimeter),
+            widthLabel,
             brush,
             fontSize,
-            (topLeft.X + topRight.X) / 2,
-            horizontalY - fontSize - 3 / safeZoom,
-            TextAlignment.Center);
+            horizontalLabelLeft,
+            horizontalY - fontSize * 0.62);
 
         AddLine(drawing, new Point(topLeft.X - gap, topLeft.Y), new Point(verticalX - arrow, topLeft.Y), brush, strokeWidth);
         AddLine(drawing, new Point(bottomLeft.X - gap, bottomLeft.Y), new Point(verticalX - arrow, bottomLeft.Y), brush, strokeWidth);
         var heightLabel = FormatDimension(bounds.Height, coordinateUnitsPerMillimeter);
         var heightLabelLength = MeasureTextWidth(heightLabel, fontSize);
         var verticalCenterY = (topLeft.Y + bottomLeft.Y) / 2;
-        var labelGapHalf = (heightLabelLength + 8 / safeZoom) / 2;
+        var labelGapHalf = fontSize * 0.72 + 4 / safeZoom;
         if (verticalCenterY - labelGapHalf > topLeft.Y + arrow &&
             verticalCenterY + labelGapHalf < bottomLeft.Y - arrow)
         {
@@ -2964,14 +3373,21 @@ public partial class MainWindow : Window
         AddLine(drawing, new Point(verticalX, topLeft.Y), new Point(verticalX + arrow / 2, topLeft.Y + arrow), brush, strokeWidth);
         AddLine(drawing, new Point(verticalX, bottomLeft.Y), new Point(verticalX - arrow / 2, bottomLeft.Y - arrow), brush, strokeWidth);
         AddLine(drawing, new Point(verticalX, bottomLeft.Y), new Point(verticalX + arrow / 2, bottomLeft.Y - arrow), brush, strokeWidth);
-        DrawCenteredRotatedText(
+        drawing.DrawRectangle(
+            new SolidColorBrush(Color.FromRgb(23, 23, 23)),
+            null,
+            new Rect(
+                verticalX - heightLabelLength / 2 - 4 / safeZoom,
+                verticalCenterY - fontSize * 0.72,
+                heightLabelLength + 8 / safeZoom,
+                fontSize * 1.4));
+        DrawText(
             drawing,
             heightLabel,
             brush,
             fontSize,
-            verticalX,
-            verticalCenterY,
-            -90);
+            verticalX - heightLabelLength / 2,
+            verticalCenterY - fontSize * 0.62);
     }
 
     private static void DrawFootprintMeasurement(
@@ -3041,21 +3457,41 @@ public partial class MainWindow : Window
         DrawingContext drawing,
         GpuPreviewSurface canvas,
         Point origin,
-        double viewZoom)
+        double viewZoom,
+        double radius = 11)
     {
         // Altium-style origin: a screen-space circle crossed by two diagonals.
         // The inverse scale keeps it separate from the footprint geometry.
         var devicePixel = 1d / VisualTreeHelper.GetDpi(canvas).PixelsPerDip;
         var scale = Math.Max(0.01, viewZoom);
         var unit = devicePixel / scale;
-        var radius = 19d * unit;
-        var diagonal = 19d * unit;
+        var scaledRadius = radius * unit;
+        var diagonal = radius * unit;
         var width = 0.75d * unit;
         var brush = new SolidColorBrush(Color.FromRgb(238, 238, 238));
 
-        drawing.DrawEllipse(null, CreateContinuousPen(brush, width), origin, radius, radius);
+        drawing.DrawEllipse(null, CreateContinuousPen(brush, width), origin, scaledRadius, scaledRadius);
         AddLine(drawing, new Point(origin.X - diagonal, origin.Y - diagonal), new Point(origin.X + diagonal, origin.Y + diagonal), brush, width);
         AddLine(drawing, new Point(origin.X - diagonal, origin.Y + diagonal), new Point(origin.X + diagonal, origin.Y - diagonal), brush, width);
+    }
+
+    private static double CalculateOriginMarkerRadius(
+        Point origin,
+        IEnumerable<(Point Center, double Width, double Height)> pads)
+    {
+        var nearestClearance = double.PositiveInfinity;
+        foreach (var (center, width, height) in pads)
+        {
+            var horizontalDistance = Math.Max(0, Math.Abs(origin.X - center.X) - width / 2);
+            var verticalDistance = Math.Max(0, Math.Abs(origin.Y - center.Y) - height / 2);
+            nearestClearance = Math.Min(
+                nearestClearance,
+                Math.Sqrt(horizontalDistance * horizontalDistance + verticalDistance * verticalDistance));
+        }
+
+        return double.IsPositiveInfinity(nearestClearance)
+            ? 10
+            : Math.Clamp(nearestClearance * 0.36, 4.5, 11);
     }
 
     private static string FormatDimension(long coordinateUnits, double coordinateUnitsPerMillimeter) =>
@@ -3255,15 +3691,26 @@ public partial class MainWindow : Window
 
         // Draw the coordinate origin below copper. A central exposed pad must keep its
         // actual designator readable instead of being covered by the origin crosshair.
+        var padShapes = model.Pads
+            .Select(pad =>
+            {
+                var projected = AltiumPadProjection.From(model, pad);
+                var center = map(projected.SourceCenter);
+                var width = Math.Abs(map(new PointUm(projected.SourceCenter.X + projected.Size.Width, projected.SourceCenter.Y)).X - center.X);
+                var height = Math.Abs(map(new PointUm(projected.SourceCenter.X, projected.SourceCenter.Y + projected.Size.Height)).Y - center.Y);
+                return (Projected: projected, Center: center, Width: width, Height: height);
+            })
+            .ToArray();
         var origin = map(model.Origin);
-        DrawAdOriginMarker(drawing, canvas, origin, labelZoom);
+        DrawAdOriginMarker(
+            drawing,
+            canvas,
+            origin,
+            labelZoom,
+            CalculateOriginMarkerRadius(origin, padShapes.Select(shape => (shape.Center, shape.Width, shape.Height))));
 
-        foreach (var pad in model.Pads)
+        foreach (var (projected, center, width, height) in padShapes)
         {
-            var projected = AltiumPadProjection.From(model, pad);
-            var center = map(projected.SourceCenter);
-            var width = Math.Abs(map(new PointUm(projected.SourceCenter.X + projected.Size.Width, projected.SourceCenter.Y)).X - center.X);
-            var height = Math.Abs(map(new PointUm(projected.SourceCenter.X, projected.SourceCenter.Y + projected.Size.Height)).Y - center.Y);
             var fill = projected.IsMechanical
                 ? Brushes.DimGray
                 : projected.LayerId == 1 ? topPadBrush : multiLayerPadBrush;
@@ -3358,7 +3805,14 @@ public partial class MainWindow : Window
         var height = Math.Max(1, canvas.ActualHeight);
         var modelWidth = Math.Max(1, box.Width);
         var modelHeight = Math.Max(1, box.Height);
-        var scale = Math.Min((width - 2 * margin) / modelWidth, (height - 2 * margin) / modelHeight);
+        // A fixed desktop-oriented margin can leave no drawable area in the
+        // compact workspace. Keep the same margin on larger previews but cap
+        // it relative to the shorter side so the complete footprint remains
+        // visible in a small default window.
+        var effectiveMargin = Math.Min(margin, Math.Max(12d, Math.Min(width, height) * 0.16));
+        var scale = Math.Min(
+            Math.Max(1, width - 2 * effectiveMargin) / modelWidth,
+            Math.Max(1, height - 2 * effectiveMargin) / modelHeight);
         var xOffset = (width - modelWidth * scale) / 2;
         var yOffset = (height - modelHeight * scale) / 2;
         var center = new Point(width / 2, height / 2);
@@ -3712,5 +4166,12 @@ public partial class MainWindow : Window
     private readonly record struct ShortcutGesture(Key Key, ModifierKeys Modifiers);
 
     private sealed record ShortcutBinding(string Name, string Shortcut);
+
+    private sealed record WindowPlacement(
+        double Width,
+        double Height,
+        double? Left,
+        double? Top,
+        WindowState State);
 
 }

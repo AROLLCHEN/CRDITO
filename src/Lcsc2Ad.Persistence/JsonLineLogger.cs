@@ -9,11 +9,15 @@ public sealed class JsonLineLogger(AppDataPaths paths, TimeProvider? timeProvide
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
-    private bool _disposed;
+    private int _disposed;
 
     public async Task WriteAsync(StructuredLogEntry entry, CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        // Background UI logging may outlive the main window during shutdown.
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
         ArgumentNullException.ThrowIfNull(entry);
         paths.EnsureCreated();
 
@@ -30,6 +34,11 @@ public sealed class JsonLineLogger(AppDataPaths paths, TimeProvider? timeProvide
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
             await using var stream = new FileStream(
                 filePath,
                 FileMode.Append,
@@ -49,12 +58,9 @@ public sealed class JsonLineLogger(AppDataPaths paths, TimeProvider? timeProvide
 
     public ValueTask DisposeAsync()
     {
-        if (!_disposed)
-        {
-            _disposed = true;
-            _writeGate.Dispose();
-        }
-
+        // A pending writer releases this semaphore in its finally block. Keeping it
+        // alive avoids an ObjectDisposedException race during WPF shutdown.
+        Interlocked.Exchange(ref _disposed, 1);
         return ValueTask.CompletedTask;
     }
 }

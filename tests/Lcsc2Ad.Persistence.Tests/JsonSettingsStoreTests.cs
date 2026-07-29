@@ -19,6 +19,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
         Assert.Equal(paths.Libraries, settings.LibraryRoot, ignoreCase: true);
         Assert.False(settings.ShowDebugInformation);
         Assert.False(settings.UserInterface.AlwaysOnTop);
+        Assert.True(settings.UserInterface.AutoCompactWhenAlwaysOnTop);
     }
 
     [Fact]
@@ -38,6 +39,11 @@ public sealed class JsonSettingsStoreTests : IDisposable
             UserInterface = new UserInterfacePreferences
             {
                 AlwaysOnTop = true,
+                AutoCompactWhenAlwaysOnTop = true,
+                CompactWindowWidth = 460,
+                CompactWindowHeight = 680,
+                CompactWindowLeft = 120,
+                CompactWindowTop = 90,
                 AlwaysOnTopShortcut = "Ctrl+T"
             }
         };

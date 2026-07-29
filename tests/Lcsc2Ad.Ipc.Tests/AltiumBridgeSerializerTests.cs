@@ -87,7 +87,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         Assert.Equal(64, firstLibraryHash.Length);
         Assert.NotEqual(component.ContentHash, firstLibraryHash);
         Assert.Equal(firstLibraryHash, secondLibraryHash);
-        Assert.Equal("1.1.18", AltiumBridgeSerializer.LibraryGeneratorVersion);
+        Assert.Equal("1.1.21", AltiumBridgeSerializer.LibraryGeneratorVersion);
         Assert.Contains($"PARAM\tSource Model Hash\t{component.ContentHash}", firstLines);
         Assert.Contains($"PARAM\tLibrary Generator Version\t{AltiumBridgeSerializer.LibraryGeneratorVersion}", firstLines);
     }
@@ -122,7 +122,22 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
             PackageName = "插件,D8xL9mm"
         };
 
-        Assert.Equal("U63D2U4EF6,D8xL9mm_C171434", AltiumBridgeSerializer.GetFootprintName(component));
+        Assert.Equal("U63D2U4EF6,D8xL9mm", AltiumBridgeSerializer.GetFootprintName(component));
+        Assert.DoesNotContain(component.SourcePartId, AltiumBridgeSerializer.GetFootprintName(component), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void LibraryNames_DoNotContainTheLcscPartNumber()
+    {
+        var component = MockComponentFactory.Create0603Resistor() with
+        {
+            SourcePartId = "C123456",
+            ManufacturerPartNumber = "RC0603-10K_C123456",
+            PackageName = "0603_C123456"
+        };
+
+        Assert.Equal("RC0603-10K", AltiumBridgeSerializer.GetDesignItemId(component));
+        Assert.Equal("0603", AltiumBridgeSerializer.GetFootprintName(component));
     }
 
     [Fact]

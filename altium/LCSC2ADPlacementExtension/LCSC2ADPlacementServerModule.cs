@@ -22,22 +22,35 @@ namespace CSharpPlugin
     {
         private static readonly TimeSpan ScanInterval = TimeSpan.FromMilliseconds(300);
         private static readonly TimeSpan ArmedScanInterval = TimeSpan.FromMilliseconds(40);
-        private static readonly TimeSpan SchematicClickLifetime = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan SchematicDoubleClickLifetime = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan DuplicateDoubleClickDebounce = TimeSpan.FromMilliseconds(100);
         private static readonly TimeSpan FailedDispatchRetryPeriod = TimeSpan.FromMinutes(1);
-        private const int VkLButton = 0x01;
         private const int WhMouseLl = 14;
         private const int WmLButtonDown = 0x0201;
+        private const int WmLButtonDblClk = 0x0203;
         private const uint GaRoot = 2;
         private const uint LlmhfInjected = 0x00000001;
         private const uint LlmhfLowerIlInjected = 0x00000002;
-        private const int CanvasTopInset = 170;
-        private const int CanvasSideInset = 120;
-        private const int CanvasBottomInset = 32;
+        private const int SmCxDoubleClk = 36;
+        private const int SmCyDoubleClk = 37;
+        // SchView is the native graphical canvas used by both AD22 and AD26.
+        // Document tabs are separate TGUIDocBarButton windows, so only this
+        // exact child window may confirm an automatic placement request.
+        private const string SchematicCanvasWindowClass = "SchView";
+        private const int MaxParentTraversal = 32;
         private static readonly LowLevelMouseProc MouseHookCallback = OnMouseHook;
         private static IntPtr _mouseHook;
         private static long _lastSchematicClickUtcTicks;
         private static int _lastSchematicClickCanvasX;
         private static int _lastSchematicClickCanvasY;
+        private static long _doubleClickCandidateUtcTicks;
+        private static int _doubleClickCandidateCanvasX;
+        private static int _doubleClickCandidateCanvasY;
+        private static long _doubleClickCandidateCanvasWindow;
+        private static long _lastRecordedDoubleClickUtcTicks;
+        private static int _lastRecordedDoubleClickCanvasX;
+        private static int _lastRecordedDoubleClickCanvasY;
+        private static long _lastRecordedDoubleClickCanvasWindow;
         private static int _hostProcessId;
         private readonly IClient _client;
         private bool _dispatchInProgress;
@@ -47,8 +60,6 @@ namespace CSharpPlugin
         private bool _lastDispatchFailed;
         private string _armedPlacementJob;
         private DateTime _armedPlacementNotBeforeUtc = DateTime.MinValue;
-        private bool _leftButtonReleasedAfterArm;
-        private bool _leftButtonWasDown;
 
         public PluginServerModule(IClient client, string moduleName)
             : base(client, moduleName)
@@ -57,7 +68,7 @@ namespace CSharpPlugin
             _hostProcessId = Process.GetCurrentProcess().Id;
             InstallMouseHook();
             WriteDiagnostic("extension loaded");
-            WriteDiagnostic("placement idle polling started; waiting for a SchDoc left click");
+            WriteDiagnostic("placement idle polling started; waiting for a SchDoc canvas double-click");
         }
 
         protected override IServerDocument NewDocumentInstance(string argKind, string argFileName) => null;
@@ -95,7 +106,6 @@ namespace CSharpPlugin
                     return;
                 }
 
-                TryCaptureSchematicClickFromButtonState();
                 if (!TryConsumeRecentSchematicClick(
                         _armedPlacementNotBeforeUtc,
                         out var canvasClickPoint))
@@ -217,10 +227,8 @@ namespace CSharpPlugin
             var bridgePath = Path.Combine(jobPath, "altium-bridge.tsv");
             _armedPlacementJob = jobPath;
             _armedPlacementNotBeforeUtc = File.GetLastWriteTimeUtc(bridgePath);
-            var buttonState = GetAsyncKeyState(VkLButton);
-            _leftButtonWasDown = (buttonState & 0x8000) != 0;
-            _leftButtonReleasedAfterArm = !_leftButtonWasDown;
-            WriteDiagnostic($"placement job armed; waiting for a SchDoc left click after {_armedPlacementNotBeforeUtc:O}; job={Path.GetFileName(jobPath)}");
+            System.Threading.Interlocked.Exchange(ref _doubleClickCandidateUtcTicks, 0);
+            WriteDiagnostic($"placement job armed; waiting for a SchDoc canvas double-click after {_armedPlacementNotBeforeUtc:O}; job={Path.GetFileName(jobPath)}");
         }
 
         private static bool IsCurrentApplicationForeground()
@@ -260,16 +268,16 @@ namespace CSharpPlugin
 
         private static IntPtr OnMouseHook(int code, IntPtr message, IntPtr data)
         {
-            if (code >= 0 && message.ToInt64() == WmLButtonDown &&
+            var mouseMessage = message.ToInt64();
+            if (code >= 0 && (mouseMessage == WmLButtonDown || mouseMessage == WmLButtonDblClk) &&
                 TryGetPhysicalMouseClick(data, out var point) &&
-                TryGetSchematicCanvasPoint(point, out var canvasPoint))
+                TryGetSchematicCanvasPoint(point, out var canvasPoint, out var canvasWindow) &&
+                TryRegisterSchematicCanvasDoubleClick(
+                    canvasWindow,
+                    canvasPoint,
+                    mouseMessage == WmLButtonDblClk))
             {
-                // A low-level mouse hook runs before Windows activates the clicked
-                // window. The canvas/process check above is sufficient and lets the
-                // first click on a visible background AD canvas arm the placement.
-                System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasX, canvasPoint.X);
-                System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasY, canvasPoint.Y);
-                System.Threading.Interlocked.Exchange(ref _lastSchematicClickUtcTicks, DateTime.UtcNow.Ticks);
+                CaptureSchematicCanvasDoubleClick(canvasWindow, canvasPoint);
             }
 
             return CallNextHookEx(_mouseHook, code, message, data);
@@ -293,74 +301,117 @@ namespace CSharpPlugin
             return true;
         }
 
-        private static bool TryGetSchematicCanvasPoint(Point screenPoint, out Point canvasPoint)
+        private static bool TryGetSchematicCanvasPoint(
+            Point screenPoint,
+            out Point canvasPoint,
+            out IntPtr canvasWindow)
         {
             canvasPoint = default;
+            canvasWindow = IntPtr.Zero;
             var clickedWindow = WindowFromPoint(screenPoint);
-            var hostWindow = clickedWindow == IntPtr.Zero ? IntPtr.Zero : GetAncestor(clickedWindow, GaRoot);
-            if (hostWindow == IntPtr.Zero)
+            canvasWindow = FindSchematicCanvasWindow(clickedWindow);
+            if (canvasWindow == IntPtr.Zero)
             {
                 return false;
             }
 
-            var hostClientPoint = screenPoint;
+            var hostWindow = GetAncestor(canvasWindow, GaRoot);
+            var canvasClientPoint = screenPoint;
             GetWindowThreadProcessId(hostWindow, out var hostProcessId);
-            if (hostProcessId != (uint)_hostProcessId || !ScreenToClient(hostWindow, ref hostClientPoint) ||
-                !GetClientRect(hostWindow, out var clientRect))
+            if (hostWindow == IntPtr.Zero || hostProcessId != (uint)_hostProcessId ||
+                !ScreenToClient(canvasWindow, ref canvasClientPoint) ||
+                !GetClientRect(canvasWindow, out var clientRect))
             {
                 return false;
             }
 
-            // The document tab strip, menus, toolbars and docking panels are all
-            // part of AD's client area.  Only the central editor region can arm a
-            // placement, so bringing AD forward or selecting a document tab does
-            // not consume the pending task.
-            var canvasLeft = clientRect.Left + CanvasSideInset;
-            var canvasRight = clientRect.Right - CanvasSideInset;
-            var canvasTop = clientRect.Top + CanvasTopInset;
-            var canvasBottom = clientRect.Bottom - CanvasBottomInset;
-            if (canvasRight <= canvasLeft || canvasBottom <= canvasTop ||
-                hostClientPoint.X < canvasLeft || hostClientPoint.X >= canvasRight ||
-                hostClientPoint.Y < canvasTop || hostClientPoint.Y >= canvasBottom)
+            if (canvasClientPoint.X < clientRect.Left || canvasClientPoint.X >= clientRect.Right ||
+                canvasClientPoint.Y < clientRect.Top || canvasClientPoint.Y >= clientRect.Bottom)
             {
                 return false;
             }
 
-            // The lowest child window under a schematic click is the editor's
-            // client surface. Its coordinate system is the one accepted by
-            // ISCH_GraphicalViewZoomableInterface.ClientToSCHLocation.
-            canvasPoint = screenPoint;
-            return ScreenToClient(clickedWindow, ref canvasPoint);
+            // The graphical-view API uses SchView client coordinates directly.
+            canvasPoint = canvasClientPoint;
+            return true;
         }
 
-        private void TryCaptureSchematicClickFromButtonState()
+        private static bool TryRegisterSchematicCanvasDoubleClick(
+            IntPtr canvasWindow,
+            Point canvasPoint,
+            bool isExplicitDoubleClickMessage)
         {
-            var buttonState = GetAsyncKeyState(VkLButton);
-            var isDown = (buttonState & 0x8000) != 0;
-            var wasPressedSinceLastPoll = (buttonState & 0x0001) != 0;
-
-            if (!_leftButtonReleasedAfterArm)
+            var nowTicks = DateTime.UtcNow.Ticks;
+            var windowHandle = canvasWindow.ToInt64();
+            if (isExplicitDoubleClickMessage)
             {
-                if (!isDown)
+                var lastRecordedTicks = System.Threading.Interlocked.CompareExchange(
+                    ref _lastRecordedDoubleClickUtcTicks, 0, 0);
+                if (lastRecordedTicks > 0 &&
+                    new TimeSpan(nowTicks - lastRecordedTicks) <= DuplicateDoubleClickDebounce &&
+                    System.Threading.Interlocked.CompareExchange(ref _lastRecordedDoubleClickCanvasWindow, 0, 0) == windowHandle &&
+                    IsWithinDoubleClickArea(
+                        canvasPoint,
+                        System.Threading.Interlocked.CompareExchange(ref _lastRecordedDoubleClickCanvasX, 0, 0),
+                        System.Threading.Interlocked.CompareExchange(ref _lastRecordedDoubleClickCanvasY, 0, 0)))
                 {
-                    _leftButtonReleasedAfterArm = true;
+                    return false;
                 }
-                _leftButtonWasDown = isDown;
-                return;
+
+                return true;
             }
 
-            var isNewPress = wasPressedSinceLastPoll || (isDown && !_leftButtonWasDown);
-            _leftButtonWasDown = isDown;
-            if (!isNewPress || !GetCursorPos(out var screenPoint) ||
-                !TryGetSchematicCanvasPoint(screenPoint, out var canvasPoint))
-            {
-                return;
-            }
+            var candidateTicks = System.Threading.Interlocked.Exchange(ref _doubleClickCandidateUtcTicks, nowTicks);
+            var candidateWindow = System.Threading.Interlocked.Exchange(ref _doubleClickCandidateCanvasWindow, windowHandle);
+            var candidateX = System.Threading.Interlocked.Exchange(ref _doubleClickCandidateCanvasX, canvasPoint.X);
+            var candidateY = System.Threading.Interlocked.Exchange(ref _doubleClickCandidateCanvasY, canvasPoint.Y);
+            return candidateTicks > 0 &&
+                   new TimeSpan(nowTicks - candidateTicks) <= TimeSpan.FromMilliseconds(GetDoubleClickTime()) &&
+                   candidateWindow == windowHandle &&
+                   IsWithinDoubleClickArea(canvasPoint, candidateX, candidateY);
+        }
 
+        private static bool IsWithinDoubleClickArea(Point point, int x, int y)
+        {
+            var horizontalTolerance = Math.Max(1, GetSystemMetrics(SmCxDoubleClk) / 2);
+            var verticalTolerance = Math.Max(1, GetSystemMetrics(SmCyDoubleClk) / 2);
+            return Math.Abs(point.X - x) <= horizontalTolerance && Math.Abs(point.Y - y) <= verticalTolerance;
+        }
+
+        private static void CaptureSchematicCanvasDoubleClick(IntPtr canvasWindow, Point canvasPoint)
+        {
+            var nowTicks = DateTime.UtcNow.Ticks;
+            System.Threading.Interlocked.Exchange(ref _lastRecordedDoubleClickCanvasWindow, canvasWindow.ToInt64());
+            System.Threading.Interlocked.Exchange(ref _lastRecordedDoubleClickCanvasX, canvasPoint.X);
+            System.Threading.Interlocked.Exchange(ref _lastRecordedDoubleClickCanvasY, canvasPoint.Y);
+            System.Threading.Interlocked.Exchange(ref _lastRecordedDoubleClickUtcTicks, nowTicks);
+            System.Threading.Interlocked.Exchange(ref _doubleClickCandidateUtcTicks, 0);
             System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasX, canvasPoint.X);
             System.Threading.Interlocked.Exchange(ref _lastSchematicClickCanvasY, canvasPoint.Y);
-            System.Threading.Interlocked.Exchange(ref _lastSchematicClickUtcTicks, DateTime.UtcNow.Ticks);
-            WriteDiagnostic($"schematic canvas click captured by idle polling; client={canvasPoint.X},{canvasPoint.Y}");
+            System.Threading.Interlocked.Exchange(ref _lastSchematicClickUtcTicks, nowTicks);
+            WriteDiagnostic($"schematic canvas double-click captured; client={canvasPoint.X},{canvasPoint.Y}");
+        }
+
+        private static IntPtr FindSchematicCanvasWindow(IntPtr window)
+        {
+            for (var level = 0; window != IntPtr.Zero && level < MaxParentTraversal; level++)
+            {
+                if (string.Equals(GetWindowClassName(window), SchematicCanvasWindowClass,
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    return window;
+                }
+
+                window = GetParent(window);
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private static string GetWindowClassName(IntPtr window)
+        {
+            var buffer = new StringBuilder(256);
+            return GetClassName(window, buffer, buffer.Capacity) > 0 ? buffer.ToString() : string.Empty;
         }
 
         private static bool TryConsumeRecentSchematicClick(DateTime notBeforeUtc, out Point canvasPoint)
@@ -373,7 +424,7 @@ namespace CSharpPlugin
             }
 
             var clickedAtUtc = new DateTime(ticks, DateTimeKind.Utc);
-            if (clickedAtUtc < notBeforeUtc || DateTime.UtcNow - clickedAtUtc > SchematicClickLifetime)
+            if (clickedAtUtc < notBeforeUtc || DateTime.UtcNow - clickedAtUtc > SchematicDoubleClickLifetime)
             {
                 return false;
             }
@@ -383,7 +434,7 @@ namespace CSharpPlugin
                 X = System.Threading.Interlocked.CompareExchange(ref _lastSchematicClickCanvasX, 0, 0),
                 Y = System.Threading.Interlocked.CompareExchange(ref _lastSchematicClickCanvasY, 0, 0)
             };
-            WriteDiagnostic($"schematic canvas click consumed; client={canvasPoint.X},{canvasPoint.Y}; clicked={clickedAtUtc:O}");
+            WriteDiagnostic($"schematic canvas double-click consumed; client={canvasPoint.X},{canvasPoint.Y}; clicked={clickedAtUtc:O}");
             return true;
         }
 
@@ -638,10 +689,16 @@ namespace CSharpPlugin
         private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 
         [DllImport("user32.dll")]
-        private static extern short GetAsyncKeyState(int virtualKey);
+        private static extern IntPtr GetParent(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder className, int maxCount);
 
         [DllImport("user32.dll")]
-        private static extern bool GetCursorPos(out Point point);
+        private static extern uint GetDoubleClickTime();
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int index);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc callback, IntPtr module, uint threadId);

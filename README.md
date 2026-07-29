@@ -13,9 +13,9 @@ LCSC2AD 是一个 Windows 桌面工具，用于搜索嘉立创/LCSC 器件，预
 
 ## 下载
 
-当前版本：[LCSC2AD 1.0.2](https://github.com/AROLLCHEN/LCSC2AD/releases/tag/v1.0.2)
+当前版本：[拓元 1.0.4](https://github.com/AROLLCHEN/LCSC2AD/releases/tag/v1.0.4)
 
-直接下载：[LCSC2AD-Setup-1.0.2-win-x64.exe](https://github.com/AROLLCHEN/LCSC2AD/releases/download/v1.0.2/LCSC2AD-Setup-1.0.2-win-x64.exe)
+直接下载：[LCSC2AD-Setup-1.0.4-win-x64.exe](https://github.com/AROLLCHEN/LCSC2AD/releases/download/v1.0.4/LCSC2AD-Setup-1.0.4-win-x64.exe)
 
 安装包适用于 Windows 10/11 x64，已包含 .NET、NPNP、OCC、VC++ 运行库和 AD 扩展。安装时可自由选择目录，需要管理员权限。Altium Designer 本体不包含在安装包中。
 

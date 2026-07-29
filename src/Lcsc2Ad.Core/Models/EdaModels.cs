@@ -29,7 +29,8 @@ public sealed record PadModel(
     PadShape Shape,
     long RotationDegrees = 0,
     SizeUm? HoleSize = null,
-    bool IsMechanical = false);
+    bool IsMechanical = false,
+    bool HasCustomGeometry = false);
 
 public sealed record FootprintModel(
     IReadOnlyList<PadModel> Pads,

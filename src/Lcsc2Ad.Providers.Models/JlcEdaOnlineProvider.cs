@@ -306,7 +306,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         string destinationDirectory,
         CancellationToken cancellationToken = default,
         string? componentName = null,
-        string? footprintName = null)
+        string? footprintName = null,
+        AltiumSchematicDisplayOptions? schematicDisplay = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
         var destination = Path.GetFullPath(destinationDirectory);
@@ -336,7 +337,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             bundle.FootprintSourcePath,
             bundle.StepPath,
             componentName,
-            footprintName).ConfigureAwait(false);
+            footprintName,
+            schematicDisplay).ConfigureAwait(false);
         written.Add(altium.SchematicLibraryPath);
         written.Add(altium.PcbLibraryPath);
         written.Add(altium.ValidationReportPath);
@@ -922,6 +924,7 @@ public static class EasyEdaProParser
                         var number = ComponentRecordTextNormalizer.Decode(GetArrayString(item, 5) ?? string.Empty);
                         var center = Point(item[6].GetDouble(), item[7].GetDouble(), FootprintUnitUm, invertY: false);
                         var shapeData = item[10];
+                        var sourceShape = GetArrayString(shapeData, 0);
                         var (width, height) = ParsePadDimensions(shapeData, number);
                         var explicitPlacementRotation = item[8].TryGetDouble(out var placementAngle)
                             ? NormalizeAngle(placementAngle)
@@ -958,10 +961,11 @@ public static class EasyEdaProParser
                             center,
                             size,
                             kind,
-                            ToPadShape(GetArrayString(shapeData, 0)),
+                            ToPadShape(sourceShape),
                             rotation,
                             hole,
-                            mechanical);
+                            mechanical,
+                            HasCustomGeometry: IsCustomPadGeometry(sourceShape));
                         pads.Add(pad);
                         AddPadBounds(bounds, pad);
                         _ = layer;
@@ -1267,6 +1271,13 @@ public static class EasyEdaProParser
 
         var width = Scale(numbers[0], FootprintUnitUm);
         var height = Scale(numbers.Length > 1 ? numbers[1] : numbers[0], FootprintUnitUm);
+        // EasyEDA uses ["ROUND", 0, 0] as the explicit no-drill marker for
+        // surface-mount pads. It is not a zero-diameter plated through-hole.
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+
         return new SizeUm(width, height);
     }
 
@@ -1652,6 +1663,12 @@ public static class EasyEdaProParser
         "OVAL" => PadShape.Oval,
         "ROUNDRECT" or "ROUNDED_RECT" => PadShape.RoundedRectangle,
         _ => PadShape.Rectangle
+    };
+
+    private static bool IsCustomPadGeometry(string? value) => value?.Trim().ToUpperInvariant() switch
+    {
+        "RECT" or "RECTANGLE" or "ELLIPSE" or "CIRCLE" or "ROUND" or "OVAL" or "ROUNDRECT" or "ROUNDED_RECT" => false,
+        _ => true
     };
 
     private static PointUm PinInnerPoint(PointUm point, long length, PinOrientation orientation) => orientation switch

@@ -75,7 +75,8 @@ public static class NpnpDirectLibraryExporter
         string? footprintSourcePath = null,
         string? stepPath = null,
         string? componentName = null,
-        string? footprintName = null)
+        string? footprintName = null,
+        AltiumSchematicDisplayOptions? schematicDisplay = null)
     {
         ArgumentNullException.ThrowIfNull(component);
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
@@ -101,6 +102,7 @@ public static class NpnpDirectLibraryExporter
         const string linkedPcbLibraryFile = "LCSC2AD.PcbLib";
         var sourceMode = !string.IsNullOrWhiteSpace(symbolSourcePath) ||
                          !string.IsNullOrWhiteSpace(footprintSourcePath);
+        schematicDisplay ??= new AltiumSchematicDisplayOptions();
         if (sourceMode &&
             (string.IsNullOrWhiteSpace(symbolSourcePath) || !File.Exists(symbolSourcePath) ||
              string.IsNullOrWhiteSpace(footprintSourcePath) || !File.Exists(footprintSourcePath)))
@@ -115,6 +117,11 @@ public static class NpnpDirectLibraryExporter
             string outputLog;
             if (sourceMode)
             {
+                var metadataPath = Path.Combine(staging, "schlib-metadata.json");
+                await File.WriteAllTextAsync(
+                    metadataPath,
+                    JsonSerializer.Serialize(AltiumComponentMetadata.BuildParameters(component)),
+                    cancellationToken).ConfigureAwait(false);
                 var schResult = await RunBackendAsync(
                     backend,
                     staging,
@@ -124,6 +131,11 @@ public static class NpnpDirectLibraryExporter
                         "--footprint-model-name", resolvedFootprintName,
                         "--footprint-library-file", linkedPcbLibraryFile,
                         "--description", component.Description ?? component.Name,
+                        "--metadata-json", metadataPath,
+                        "--show-designator", schematicDisplay.ShowDesignator.ToString().ToLowerInvariant(),
+                        "--show-comment", schematicDisplay.ShowComment.ToString().ToLowerInvariant(),
+                        "--show-pin-names", schematicDisplay.ShowPinNames.ToString().ToLowerInvariant(),
+                        "--show-pin-numbers", schematicDisplay.ShowPinNumbers.ToString().ToLowerInvariant(),
                         "--output", staging, "--force"
                     ],
                     cancellationToken).ConfigureAwait(false);

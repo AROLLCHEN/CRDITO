@@ -306,6 +306,11 @@ pub fn export_schlib_from_source_file(
         None,
         None,
         None,
+        None,
+        None,
+        None,
+        None,
+        None,
         out_dir,
         force,
     )
@@ -317,6 +322,11 @@ pub fn export_schlib_from_source_file_with_footprint(
     footprint_model_name: Option<&str>,
     footprint_library_file: Option<&str>,
     description: Option<&str>,
+    metadata_json: Option<&Path>,
+    show_designator: Option<bool>,
+    show_comment: Option<bool>,
+    show_pin_names: Option<bool>,
+    show_pin_numbers: Option<bool>,
     out_dir: &Path,
     force: bool,
 ) -> Result<PathBuf> {
@@ -332,17 +342,32 @@ pub fn export_schlib_from_source_file_with_footprint(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
+    let mut parameters = if let Some(path) = metadata_json {
+        serde_json::from_str::<BTreeMap<String, String>>(&fs::read_to_string(path)?)?
+            .into_iter()
+            .filter(|(name, _)| !name.trim().is_empty())
+            .map(|(name, value)| SchlibParameter { name, value })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    if let Some(value) = description.as_ref()
+        && !parameters
+            .iter()
+            .any(|parameter| parameter.name.eq_ignore_ascii_case("Description"))
+    {
+        parameters.push(SchlibParameter {
+            name: "Description".to_string(),
+            value: value.clone(),
+        });
+    }
     let metadata = SchlibMetadata {
-        parameters: description
-            .as_ref()
-            .map(|value| {
-                vec![SchlibParameter {
-                    name: "Description".to_string(),
-                    value: value.clone(),
-                }]
-            })
-            .unwrap_or_default(),
+        parameters,
         description,
+        show_designator,
+        show_comment,
+        show_pin_names,
+        show_pin_designators: show_pin_numbers,
         footprint_model_name: footprint_model_name.map(ToOwned::to_owned),
         footprint_library_file: footprint_library_file.map(ToOwned::to_owned),
         ..SchlibMetadata::default()
@@ -576,6 +601,7 @@ fn build_schlib_metadata(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned),
+        ..SchlibMetadata::default()
     }
 }
 

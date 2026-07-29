@@ -18,12 +18,21 @@ const GRAPHIC_LINE_WIDTH_INDEX: i32 = 1;
 const PIN_LENGTH_UNITS: f64 = 20.0;
 const PIN_ELECTRICAL_PASSIVE: u8 = 4;
 const DESIGNATOR_MARGIN_UNITS: f64 = 5.0;
+const COMMENT_MARGIN_UNITS: f64 = 5.0;
+const DEFAULT_TEXT_HEIGHT_UNITS: f64 = 10.0;
+const DEFAULT_TEXT_WIDTH_UNITS: f64 = 6.0;
+const WIDE_TEXT_WIDTH_UNITS: f64 = 10.0;
+const TEXT_BOUNDS_PADDING_UNITS: f64 = 2.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct SchlibMetadata {
     pub description: Option<String>,
     pub designator: Option<String>,
     pub comment: Option<String>,
+    pub show_designator: Option<bool>,
+    pub show_comment: Option<bool>,
+    pub show_pin_names: Option<bool>,
+    pub show_pin_designators: Option<bool>,
     pub parameters: Vec<SchlibParameter>,
     pub footprint_model_name: Option<String>,
     pub footprint_library_file: Option<String>,
@@ -378,14 +387,8 @@ fn build_component(
                     rotation_degrees: common::row_f64(row, 4, 0.0),
                     owner_part_id,
                 };
-                parts[part_index]
-                    .bounds
-                    .update_x(label.x_units, label.x_units);
-                parts[part_index]
-                    .bounds
-                    .update_y(label.y_units, label.y_units);
-                global_bounds.update_x(label.x_units, label.x_units);
-                global_bounds.update_y(label.y_units, label.y_units);
+                update_text_bounds(&mut parts[part_index].bounds, &label);
+                update_text_bounds(&mut global_bounds, &label);
                 parts[part_index].labels.push(label);
             }
             _ => {}
@@ -431,13 +434,17 @@ fn build_component(
             )
         })
         .unwrap_or_else(|| common::CoordPoint::from_symbol_units(0.0, DESIGNATOR_MARGIN_UNITS));
+    let comment_location = comment_location_for_bounds(symbol_bounds, &comment_text);
 
     let mut component = Component {
         name: normalize_component_name(component_name),
         description,
         designator_text,
+        show_designator: metadata.show_designator.unwrap_or(true),
         designator_location,
         comment_text,
+        show_comment: metadata.show_comment.unwrap_or(false),
+        comment_location,
         parameters,
         implementations: Vec::new(),
         part_count: parts.len().max(1),
@@ -588,12 +595,25 @@ fn build_component(
         }
     }
 
-    if is_two_pin_passive_designator(&component.designator_text) && component.pins.len() == 2 {
+    let is_two_pin_passive =
+        is_two_pin_passive_designator(&component.designator_text) && component.pins.len() == 2;
+    if is_two_pin_passive {
         for pin in &mut component.pins {
             pin.show_designator = false;
             if pin.name.trim() == pin.designator.trim() {
                 pin.show_name = false;
             }
+        }
+    }
+
+    if !is_two_pin_passive && let Some(show_pin_names) = metadata.show_pin_names {
+        for pin in &mut component.pins {
+            pin.show_name = show_pin_names;
+        }
+    }
+    if !is_two_pin_passive && let Some(show_pin_designators) = metadata.show_pin_designators {
+        for pin in &mut component.pins {
+            pin.show_designator = show_pin_designators;
         }
     }
 
@@ -688,6 +708,68 @@ fn update_ellipse_bounds(bounds: &mut common::OptionalBounds, ellipse: &EllipseR
         ellipse.center_y_units - ellipse.radius_y_units,
         ellipse.center_y_units + ellipse.radius_y_units,
     );
+}
+
+fn update_text_bounds(bounds: &mut common::OptionalBounds, label: &TextRaw) {
+    let (width_units, height_units) = text_dimensions_units(&label.text);
+    let normalized_rotation = label.rotation_degrees.rem_euclid(360.0);
+    let is_vertical = (45.0..135.0).contains(&normalized_rotation)
+        || (225.0..315.0).contains(&normalized_rotation);
+    let (width_units, height_units) = if is_vertical {
+        (height_units, width_units)
+    } else {
+        (width_units, height_units)
+    };
+
+    // EasyEDA text anchor conventions vary by primitive. Reserve the full
+    // estimated extent on either side of the anchor so metadata placed outside
+    // this bound cannot overlap an existing symbol label.
+    bounds.update_x(
+        label.x_units - width_units - TEXT_BOUNDS_PADDING_UNITS,
+        label.x_units + width_units + TEXT_BOUNDS_PADDING_UNITS,
+    );
+    bounds.update_y(
+        label.y_units - height_units - TEXT_BOUNDS_PADDING_UNITS,
+        label.y_units + height_units + TEXT_BOUNDS_PADDING_UNITS,
+    );
+}
+
+fn text_dimensions_units(text: &str) -> (f64, f64) {
+    let line_count = text.lines().count().max(1) as f64;
+    let widest_line_units = text
+        .lines()
+        .map(|line| {
+            line.chars()
+                .map(|character| {
+                    if character.is_ascii() {
+                        DEFAULT_TEXT_WIDTH_UNITS
+                    } else {
+                        WIDE_TEXT_WIDTH_UNITS
+                    }
+                })
+                .sum::<f64>()
+        })
+        .fold(0.0, f64::max)
+        .max(DEFAULT_TEXT_WIDTH_UNITS);
+
+    (widest_line_units, line_count * DEFAULT_TEXT_HEIGHT_UNITS)
+}
+
+fn comment_location_for_bounds(
+    symbol_bounds: Option<common::Bounds>,
+    comment_text: &str,
+) -> common::CoordPoint {
+    let (_, comment_height_units) = text_dimensions_units(comment_text);
+    symbol_bounds
+        .map(|bounds| {
+            common::CoordPoint::from_symbol_units(
+                bounds.min_x_units,
+                bounds.min_y_units - comment_height_units - COMMENT_MARGIN_UNITS,
+            )
+        })
+        .unwrap_or_else(|| {
+            common::CoordPoint::from_symbol_units(0.0, -comment_height_units - COMMENT_MARGIN_UNITS)
+        })
 }
 
 fn normalize_text_value(text: &str) -> String {
@@ -1422,6 +1504,10 @@ fn component_data_bytes(component: &Component) -> Vec<u8> {
     d.push_coord("LOCATION.Y", component.designator_location.y_raw);
     d.push("COLOR", "8388608");
     d.push("FONTID", "1");
+    d.push(
+        "ISHIDDEN",
+        if component.show_designator { "F" } else { "T" },
+    );
     d.push("TEXT", &component.designator_text);
     d.push("NAME", "Designator");
     d.push("READONLYSTATE", "1");
@@ -1430,11 +1516,11 @@ fn component_data_bytes(component: &Component) -> Vec<u8> {
     let mut c = common::Params::default();
     c.push("RECORD", "41");
     c.push("OWNERPARTID", "-1");
-    c.push("LOCATION.X_FRAC", "-5");
-    c.push("LOCATION.Y_FRAC", "-15");
+    c.push_coord("LOCATION.X", component.comment_location.x_raw);
+    c.push_coord("LOCATION.Y", component.comment_location.y_raw);
     c.push("COLOR", "8388608");
     c.push("FONTID", "1");
-    c.push("ISHIDDEN", "T");
+    c.push("ISHIDDEN", if component.show_comment { "F" } else { "T" });
     c.push("TEXT", &component.comment_text);
     c.push("NAME", "Comment");
     c.push("UNIQUEID", stable_unique_id(&component.name, "COMMENT"));
@@ -1795,8 +1881,11 @@ pub struct Component {
     name: String,
     description: String,
     designator_text: String,
+    show_designator: bool,
     designator_location: common::CoordPoint,
     comment_text: String,
+    show_comment: bool,
+    comment_location: common::CoordPoint,
     parameters: Vec<SchlibParameter>,
     implementations: Vec<Implementation>,
     part_count: usize,
@@ -1916,6 +2005,36 @@ mod tests {
         assert_eq!(
             component.designator_location.y_raw,
             common::raw_from_symbol_units(15.0)
+        );
+    }
+
+    #[test]
+    fn places_default_comment_below_the_complete_symbol_bounds() {
+        let component =
+            build_component_from_payload(&sample_payload(), "COMMENT_LOCATION").unwrap();
+
+        assert_eq!(
+            component.comment_location.x_raw,
+            common::raw_from_symbol_units(-20.0)
+        );
+        assert_eq!(
+            component.comment_location.y_raw,
+            common::raw_from_symbol_units(-25.0)
+        );
+    }
+
+    #[test]
+    fn expands_symbol_bounds_for_existing_text_before_placing_comment() {
+        let payload = json!({"dataStr": r#"["DOCTYPE","SYMBOL","1.1"]
+["PART","U.1",{"BBOX":[-10,-10,10,10]}]
+["RECT","body",-10,-10,10,10,0,0,0,"st1",0]
+["TEXT","label",0,-30,0,"Existing label","st3",0]"#});
+
+        let component = build_component_from_payload(&payload, "TEXT_CLEARANCE").unwrap();
+
+        assert_eq!(
+            component.comment_location.y_raw,
+            common::raw_from_symbol_units(-57.0)
         );
     }
 
@@ -2089,6 +2208,7 @@ mod tests {
             ],
             footprint_model_name: Some("LQFN-56_L7.0-W7.0-P0.4-EP".to_string()),
             footprint_library_file: Some("MyLib.PcbLib".to_string()),
+            ..SchlibMetadata::default()
         };
 
         write_schlib_from_payload_with_metadata(&sample_payload(), "TEST/COMP", &metadata, &path)

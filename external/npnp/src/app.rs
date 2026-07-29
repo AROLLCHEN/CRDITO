@@ -132,6 +132,11 @@ pub async fn run_cli(cli: Cli, invoked_as: &str) -> Result<()> {
             footprint_model_name,
             footprint_library_file,
             description,
+            metadata_json,
+            show_designator,
+            show_comment,
+            show_pin_names,
+            show_pin_numbers,
             output,
             force,
         } => {
@@ -141,6 +146,11 @@ pub async fn run_cli(cli: Cli, invoked_as: &str) -> Result<()> {
                 footprint_model_name.as_deref(),
                 footprint_library_file.as_deref(),
                 description.as_deref(),
+                metadata_json.as_deref(),
+                show_designator,
+                show_comment,
+                show_pin_names,
+                show_pin_numbers,
                 &output,
                 force,
             )?;

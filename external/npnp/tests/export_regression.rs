@@ -37,6 +37,7 @@ fn fixture_payloads_write_openable_altium_stream_layouts() {
         }],
         footprint_model_name: Some("REGRESSION_QFN".to_string()),
         footprint_library_file: Some("Regression.PcbLib".to_string()),
+        ..SchlibMetadata::default()
     };
 
     let component =
@@ -91,6 +92,12 @@ fn local_source_exports_preserve_requested_component_and_footprint_names() {
         .and_then(Value::as_str)
         .expect("footprint fixture dataStr");
     fs::write(&footprint_source, data_str).expect("write footprint source");
+    let metadata_path = output_dir.join("metadata.json");
+    fs::write(
+        &metadata_path,
+        r#"{"Description":"Source export description","LCSC Part Number":"C1521826","Manufacturer Part Number":"DEVICE"}"#,
+    )
+    .expect("write metadata");
 
     let schlib_path = export_schlib_from_source_file_with_footprint(
         &symbol_source,
@@ -98,6 +105,11 @@ fn local_source_exports_preserve_requested_component_and_footprint_names() {
         Some("FCBGA_484_C1521826"),
         Some("DEVICE_C1521826.PcbLib"),
         Some("Source export description"),
+        Some(&metadata_path),
+        Some(true),
+        Some(false),
+        Some(true),
+        Some(true),
         &output_dir,
         true,
     )
@@ -115,6 +127,9 @@ fn local_source_exports_preserve_requested_component_and_footprint_names() {
     let schlib_data = read_cfb_stream_text(&schlib_path, "/DEVICE_C1521826/Data");
     assert!(schlib_data.contains("|LIBREFERENCE=DEVICE_C1521826|"));
     assert!(schlib_data.contains("Source export description"));
+    assert!(schlib_data.contains("LCSC Part Number"));
+    assert!(schlib_data.contains("C1521826"));
+    assert!(schlib_data.contains("Manufacturer Part Number"));
     assert!(schlib_data.contains("|MODELNAME=FCBGA_484_C1521826|"));
     assert!(schlib_data.contains("|MODELDATAFILEENTITY1=DEVICE_C1521826.PcbLib|"));
     assert_cfb_stream_exists(&pcblib_path, "/FCBGA_484_C1521826/Data");

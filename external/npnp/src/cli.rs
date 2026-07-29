@@ -87,6 +87,21 @@ pub enum Commands {
         /// Component description written to the Altium library and Description parameter
         #[arg(long)]
         description: Option<String>,
+        /// UTF-8 JSON object containing schematic parameter names and values
+        #[arg(long)]
+        metadata_json: Option<PathBuf>,
+        /// Show the default component designator in the generated SchLib
+        #[arg(long, value_parser = clap::value_parser!(bool))]
+        show_designator: Option<bool>,
+        /// Show the default component comment in the generated SchLib
+        #[arg(long, value_parser = clap::value_parser!(bool))]
+        show_comment: Option<bool>,
+        /// Show pin names in the generated SchLib
+        #[arg(long, value_parser = clap::value_parser!(bool))]
+        show_pin_names: Option<bool>,
+        /// Show pin numbers in the generated SchLib
+        #[arg(long, value_parser = clap::value_parser!(bool))]
+        show_pin_numbers: Option<bool>,
         #[arg(long, default_value = "schlib")]
         output: PathBuf,
         #[arg(long)]

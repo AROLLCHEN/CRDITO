@@ -1,8 +1,10 @@
 namespace Lcsc2Ad.Persistence;
 
+using Lcsc2Ad.Core.Models;
+
 public sealed record AppSettings
 {
-    public int SchemaVersion { get; init; } = 2;
+    public int SchemaVersion { get; init; } = 3;
     public string SelectedSource { get; init; } = "Mock";
     public int SupplyCacheSeconds { get; init; } = 60;
     public int MetadataCacheHours { get; init; } = 24;
@@ -13,6 +15,7 @@ public sealed record AppSettings
     public bool InStockOnly { get; init; }
     public bool EdaModelOnly { get; init; }
     public bool ShowDebugInformation { get; init; }
+    public AltiumSchematicDisplayOptions SchematicDisplay { get; init; } = new();
     public UserInterfacePreferences UserInterface { get; init; } = new();
 }
 
@@ -24,6 +27,12 @@ public sealed record UserInterfacePreferences
     public double? WindowTop { get; init; }
     public bool IsWindowMaximized { get; init; }
     public bool AlwaysOnTop { get; init; }
+    public bool AutoCompactWhenAlwaysOnTop { get; init; } = true;
+    public double? CompactWindowWidth { get; init; }
+    public double? CompactWindowHeight { get; init; }
+    public double? CompactWindowLeft { get; init; }
+    public double? CompactWindowTop { get; init; }
+    public int CompactPreviewTabIndex { get; init; } = 2;
     public double? ResultsPaneWidth { get; init; }
     public bool IsQuadView { get; init; } = true;
     public int SelectedPreviewTabIndex { get; init; }

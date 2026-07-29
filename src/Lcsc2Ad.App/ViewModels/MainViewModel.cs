@@ -43,6 +43,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _inStockOnly;
     private bool _hasEdaModelOnly = true;
     private bool _showDebugInformation;
+    private AltiumSchematicDisplayOptions _schematicDisplay = new();
     private bool _isLoadingSelectedModel;
     private ComponentRecord? _selectedComponent;
     private string _statusMessage = "尚未创建任务；点击按钮后将原子写入 %LOCALAPPDATA%\\LCSC2AD\\jobs\\pending。";
@@ -232,6 +233,26 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                 _ = SaveSettingsSafelyAsync();
             }
         }
+    }
+    public bool ShowSchematicDesignator
+    {
+        get => _schematicDisplay.ShowDesignator;
+        set => UpdateSchematicDisplay(_schematicDisplay with { ShowDesignator = value });
+    }
+    public bool ShowSchematicComment
+    {
+        get => _schematicDisplay.ShowComment;
+        set => UpdateSchematicDisplay(_schematicDisplay with { ShowComment = value });
+    }
+    public bool ShowSchematicPinNames
+    {
+        get => _schematicDisplay.ShowPinNames;
+        set => UpdateSchematicDisplay(_schematicDisplay with { ShowPinNames = value });
+    }
+    public bool ShowSchematicPinNumbers
+    {
+        get => _schematicDisplay.ShowPinNumbers;
+        set => UpdateSchematicDisplay(_schematicDisplay with { ShowPinNumbers = value });
     }
     public bool IsLoadingMore { get => _isLoadingMore; private set => SetProperty(ref _isLoadingMore, value); }
     public bool IsLoadingSelectedModel { get => _isLoadingSelectedModel; private set => SetProperty(ref _isLoadingSelectedModel, value); }
@@ -471,7 +492,10 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
         var sourcePartId = SelectedComponent.SourcePartId;
         StatusMessage = $"正在导出 {sourcePartId} 的可用资源…";
-        var written = (await _jlcEdaProvider.ExportBundleAsync(sourcePartId, destinationDirectory)).ToList();
+        var written = (await _jlcEdaProvider.ExportBundleAsync(
+            sourcePartId,
+            destinationDirectory,
+            schematicDisplay: _schematicDisplay)).ToList();
         var component = (await _jlcEdaProvider.GetBundleAsync(sourcePartId)).Component;
         if (component.Symbol is not null)
         {
@@ -670,9 +694,10 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             // validation run. AD is activated only after the atomic job exists.
             var altiumActivated = false;
             AltiumLibraryExportResult? prebuilt = null;
+            var componentForExport = WithSchematicDisplayProfile(SelectedComponent);
             var publishedLibraries = placeSchematicAfterImport &&
                                      SelectedConflictPolicy.Value == ImportConflictPolicy.CreateNewVersion
-                ? await FindPublishedLibrariesForComponentAsync(SelectedComponent)
+                ? await FindPublishedLibrariesForComponentAsync(componentForExport)
                 : null;
             var reusePublishedLibraries = publishedLibraries is not null;
             if (reusePublishedLibraries)
@@ -686,13 +711,14 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                 prebuiltDirectory = Path.Combine(_paths.Temp, $"prebuilt-{Guid.NewGuid():N}");
                 Directory.CreateDirectory(prebuiltDirectory);
                 prebuilt = await NpnpDirectLibraryExporter.ExportAsync(
-                    bundle.Component,
+                    WithSchematicDisplayProfile(bundle.Component),
                     prebuiltDirectory,
                     symbolSourcePath: bundle.SymbolSourcePath,
                     footprintSourcePath: bundle.FootprintSourcePath,
                     stepPath: bundle.StepPath,
                     componentName: AltiumBridgeSerializer.GetDesignItemId(bundle.Component),
-                    footprintName: AltiumBridgeSerializer.GetFootprintName(bundle.Component));
+                    footprintName: AltiumBridgeSerializer.GetFootprintName(bundle.Component),
+                    schematicDisplay: _schematicDisplay);
             }
             var differenceBase = reusePublishedLibraries
                 ? SelectedComponent
@@ -702,7 +728,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     ? _existingComponentForConflict
                     : null;
             var path = await _jobWriter.CreatePendingAsync(
-                SelectedComponent,
+                componentForExport,
                 new ImportJobOptions
                 {
                     ConflictPolicy = SelectedConflictPolicy.Value,
@@ -778,7 +804,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         var expectedLibraryHash = AltiumBridgeSerializer.ComputeLibraryContentHash(
             component.ContentHash,
             AltiumBridgeSerializer.GetDesignItemId(component),
-            AltiumBridgeSerializer.GetFootprintName(component));
+            AltiumBridgeSerializer.GetFootprintName(component),
+            component.Parameters.TryGetValue("LCSC2AD Schematic Display", out var profile) ? profile : null);
         foreach (var completedJob in Directory.EnumerateDirectories(_paths.JobsCompleted)
                      .OrderDescending(StringComparer.Ordinal))
         {
@@ -884,21 +911,51 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _inStockOnly = settings.InStockOnly;
         _hasEdaModelOnly = settings.EdaModelOnly;
         _showDebugInformation = settings.ShowDebugInformation;
+        _schematicDisplay = settings.SchematicDisplay ?? new AltiumSchematicDisplayOptions();
         OnPropertyChanged(nameof(SelectedDataSource));
         OnPropertyChanged(nameof(InStockOnly));
         OnPropertyChanged(nameof(HasEdaModelOnly));
         OnPropertyChanged(nameof(ShowDebugInformation));
+        OnPropertyChanged(nameof(ShowSchematicDesignator));
+        OnPropertyChanged(nameof(ShowSchematicComment));
+        OnPropertyChanged(nameof(ShowSchematicPinNames));
+        OnPropertyChanged(nameof(ShowSchematicPinNumbers));
         OnPropertyChanged(nameof(DisplayStatusMessage));
     }
 
     private AppSettings BuildCurrentSettings() => _settings with
     {
-        SchemaVersion = 2,
+        SchemaVersion = 3,
         SelectedSource = SelectedDataSource,
         InStockOnly = InStockOnly,
         EdaModelOnly = HasEdaModelOnly,
-        ShowDebugInformation = ShowDebugInformation
+        ShowDebugInformation = ShowDebugInformation,
+        SchematicDisplay = _schematicDisplay
     };
+
+    private void UpdateSchematicDisplay(AltiumSchematicDisplayOptions value)
+    {
+        if (_schematicDisplay == value)
+        {
+            return;
+        }
+
+        _schematicDisplay = value;
+        OnPropertyChanged(nameof(ShowSchematicDesignator));
+        OnPropertyChanged(nameof(ShowSchematicComment));
+        OnPropertyChanged(nameof(ShowSchematicPinNames));
+        OnPropertyChanged(nameof(ShowSchematicPinNumbers));
+        _ = SaveSettingsSafelyAsync();
+    }
+
+    private ComponentRecord WithSchematicDisplayProfile(ComponentRecord component)
+    {
+        var parameters = new Dictionary<string, string>(component.Parameters, StringComparer.Ordinal)
+        {
+            ["LCSC2AD Schematic Display"] = _schematicDisplay.ToProfileKey()
+        };
+        return component with { Parameters = parameters };
+    }
 
     private Task SaveSettingsSafelyAsync() => ExecuteSafelyAsync(() => _settingsStore.SaveAsync(BuildCurrentSettings()));
 
@@ -967,7 +1024,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         {
             await action();
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or
+                                          OperationCanceledException or ObjectDisposedException)
         {
             Debug.WriteLine(exception);
         }

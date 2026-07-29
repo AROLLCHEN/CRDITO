@@ -557,6 +557,14 @@ public static class AltiumLibraryExporter
     {
         var number = DisplayNumber(expected.Number);
         var projected = AltiumPadProjection.From(footprint, expected);
+        // EasyEDA POLY pads are retained by NPNP from the original source. The
+        // neutral model stores only their bounding box, so primitive shape fields
+        // cannot be compared with the custom-pad representation read from PcbLib.
+        if (expected.HasCustomGeometry)
+        {
+            ValidateCustomPad(projected, actual, number);
+            return;
+        }
         RequireCoordinate(projected.ExportLocation.X, actual.Location.X.ToMm(), $"焊盘 {number} X");
         RequireCoordinate(projected.ExportLocation.Y, actual.Location.Y.ToMm(), $"焊盘 {number} Y");
         RequireCoordinate(projected.Size.Width, actual.SizeTop.X.ToMm(), $"焊盘 {number} 宽度");
@@ -594,6 +602,32 @@ public static class AltiumLibraryExporter
         else
         {
             RequireEqual(Coord.Zero, actual.HoleSize, $"焊盘 {number} 无孔");
+        }
+    }
+
+    private static void ValidateCustomPad(AltiumPadProjection expected, PcbPad actual, string number)
+    {
+        RequireCoordinate(expected.ExportLocation.X, actual.Location.X.ToMm(), $"Custom pad {number} X");
+        RequireCoordinate(expected.ExportLocation.Y, actual.Location.Y.ToMm(), $"Custom pad {number} Y");
+        RequireEqual(expected.LayerId, actual.Layer, $"Custom pad {number} layer");
+        RequireEqual(expected.IsPlated, actual.IsPlated, $"Custom pad {number} plated state");
+
+        if (expected.Hole is not { } hole)
+        {
+            RequireEqual(Coord.Zero, actual.HoleSize, $"Custom pad {number} hole");
+            return;
+        }
+
+        RequireCoordinate(hole.DiameterUm, actual.HoleSize.ToMm(), $"Custom pad {number} hole diameter");
+        if (hole.Shape == AltiumPadHolePrimitiveShape.Slot)
+        {
+            RequireEqual(PadHoleType.Slot, actual.HoleType, $"Custom pad {number} hole type");
+            RequireCoordinate(hole.SlotLengthUm, Coord.FromRaw(actual.HoleSlotLength).ToMm(), $"Custom pad {number} slot length");
+            RequireEquivalentSlotRotation(hole.RotationDegrees, actual.HoleRotation, actual.Rotation, $"Custom pad {number} slot rotation");
+        }
+        else
+        {
+            RequireEqual(PadHoleType.Round, actual.HoleType, $"Custom pad {number} hole type");
         }
     }
 

@@ -1382,6 +1382,7 @@ mod tests {
                 }],
                 footprint_model_name: None,
                 footprint_library_file: None,
+                ..SchlibMetadata::default()
             };
             build_component_from_payload_with_metadata(&payload, name, &metadata)
                 .expect("build component")
@@ -1421,6 +1422,7 @@ mod tests {
             }],
             footprint_model_name: None,
             footprint_library_file: None,
+            ..SchlibMetadata::default()
         };
         let ascii_metadata = SchlibMetadata {
             description: Some("ASCII component".to_string()),
@@ -1432,6 +1434,7 @@ mod tests {
             }],
             footprint_model_name: None,
             footprint_library_file: None,
+            ..SchlibMetadata::default()
         };
         let ascii_component =
             build_component_from_payload_with_metadata(&payload, "COMP_A", &ascii_metadata)
@@ -1473,6 +1476,7 @@ mod tests {
             }],
             footprint_model_name: None,
             footprint_library_file: None,
+            ..SchlibMetadata::default()
         };
         let component = build_component_from_payload_with_metadata(&payload, name, &metadata)
             .expect("build component");
@@ -1540,8 +1544,9 @@ mod tests {
                     name: "NPNP_COMPONENT_ID".to_string(),
                     value: id.to_string(),
                 }],
-                footprint_model_name: Some(format!("FP_{id}")),
-                footprint_library_file: Some("LCSC2AD.PcbLib".to_string()),
+            footprint_model_name: Some(format!("FP_{id}")),
+            footprint_library_file: Some("LCSC2AD.PcbLib".to_string()),
+            ..SchlibMetadata::default()
             };
             build_component_from_payload_with_metadata(&symbol_payload, name, &metadata)
                 .expect("build component")

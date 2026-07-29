@@ -258,8 +258,42 @@ public sealed class EasyEdaProParserTests
         var pad = Assert.Single(footprint.Pads);
         Assert.Equal(PadKind.SurfaceMount, pad.Kind);
         Assert.Equal(PadShape.Rectangle, pad.Shape);
+        Assert.True(pad.HasCustomGeometry);
         Assert.Equal(new SizeUm(1016, 508), pad.Size);
         Assert.Equal(90, pad.RotationDegrees);
+    }
+
+    [Fact]
+    public void ParseFootprint_TreatsZeroDiameterRoundMarkerAsSurfaceMount()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",1,"1",0,0,0,["ROUND",0,0],["RECT",20,10],[],0,0,0,1,0,2,2,0,0,0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+
+        var pad = Assert.Single(footprint.Pads);
+        Assert.Equal(PadKind.SurfaceMount, pad.Kind);
+        Assert.Null(pad.HoleSize);
+        var component = new ComponentRecord
+        {
+            Source = "test",
+            SourcePartId = "C-SMT-ZERO-HOLE",
+            ManufacturerPartNumber = "SMT-ZERO-HOLE",
+            Manufacturer = "Test",
+            Name = "Surface mount zero-hole marker",
+            MetadataUpdatedAt = DateTimeOffset.UtcNow,
+            ModelVersion = "test",
+            ContentHash = "fixture",
+            Symbol = new SymbolModel(
+                [new SymbolPin("1", "PIN", new PointUm(-1000, 0), 500, PinOrientation.Right)],
+                [],
+                [],
+                new BoundingBoxUm(-1000, -1000, 1000, 1000)),
+            Footprint = footprint
+        };
+        Assert.True(ModelValidator.Validate(component).CanImport);
     }
 
     [Fact]

@@ -42,6 +42,32 @@ public sealed class JsonLineLoggerTests : IDisposable
         Assert.Equal("***", json.RootElement.GetProperty("properties").GetProperty("api_key").GetString());
     }
 
+    [Fact]
+    public async Task WriteAsync_WhenDisposedDuringQueuedWrites_DoesNotThrow()
+    {
+        var logger = new JsonLineLogger(new AppDataPaths(_root));
+        var writes = Enumerable.Range(0, 32)
+            .Select(index => logger.WriteAsync(new StructuredLogEntry
+            {
+                ApplicationVersion = "test",
+                Level = "Information",
+                Operation = "shutdown.race",
+                CorrelationId = index.ToString(),
+                Result = "success"
+            }));
+
+        await logger.DisposeAsync();
+        await Task.WhenAll(writes);
+        await logger.WriteAsync(new StructuredLogEntry
+        {
+            ApplicationVersion = "test",
+            Level = "Information",
+            Operation = "shutdown.after-dispose",
+            CorrelationId = "final",
+            Result = "success"
+        });
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
