@@ -37,8 +37,10 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private int _onlineSearchPage;
     private bool _onlineSearchHasMore;
     private bool _isLoadingMore;
+    private bool _isSearching;
+    private bool _hasSearched;
     private string? _onlineSearchKey;
-    private string _query = "0603";
+    private string _query = string.Empty;
     private string _selectedDataSource = JlcEdaDataSourceDisplayName;
     private bool _inStockOnly;
     private bool _hasEdaModelOnly = true;
@@ -46,7 +48,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private AltiumSchematicDisplayOptions _schematicDisplay = new();
     private bool _isLoadingSelectedModel;
     private ComponentRecord? _selectedComponent;
-    private string _statusMessage = "尚未创建任务；点击按钮后将原子写入 %LOCALAPPDATA%\\LCSC2AD\\jobs\\pending。";
+    private string _statusMessage = "输入立创编号、MPN 或关键词开始搜索。";
     private string _validationSummary = "尚未选择模型";
     private string _validationDetails = "尚未选择模型";
     private ComponentRecord? _existingComponentForConflict;
@@ -97,7 +99,14 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         {
             if (SetProperty(ref _query, value))
             {
-                _ = DebounceSearchAsync();
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    ResetSearch();
+                }
+                else
+                {
+                    _ = DebounceSearchAsync();
+                }
             }
         }
     }
@@ -255,8 +264,46 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         set => UpdateSchematicDisplay(_schematicDisplay with { ShowPinNumbers = value });
     }
     public bool IsLoadingMore { get => _isLoadingMore; private set => SetProperty(ref _isLoadingMore, value); }
-    public bool IsLoadingSelectedModel { get => _isLoadingSelectedModel; private set => SetProperty(ref _isLoadingSelectedModel, value); }
-    public string ValidationSummary { get => _validationSummary; private set => SetProperty(ref _validationSummary, value); }
+    public bool HasSearched { get => _hasSearched; private set => SetProperty(ref _hasSearched, value); }
+    public bool IsSearching
+    {
+        get => _isSearching;
+        private set => SetProperty(ref _isSearching, value);
+    }
+    public bool IsLoadingSelectedModel
+    {
+        get => _isLoadingSelectedModel;
+        private set => SetProperty(ref _isLoadingSelectedModel, value);
+    }
+    public string ValidationSummary
+    {
+        get => _validationSummary;
+        private set
+        {
+            if (!SetProperty(ref _validationSummary, value))
+            {
+                return;
+            }
+
+            OnPropertyChanged(nameof(CompactValidationSummary));
+            OnPropertyChanged(nameof(CompactValidationState));
+        }
+    }
+    public string CompactValidationSummary => ValidationSummary switch
+    {
+        var value when value.StartsWith("校验通过", StringComparison.Ordinal) => "校验通过",
+        var value when value.StartsWith("校验失败", StringComparison.Ordinal) => "校验失败",
+        "加载中" => "加载中",
+        "校验中" => "校验中",
+        _ => ValidationSummary,
+    };
+    public string CompactValidationState => ValidationSummary switch
+    {
+        var value when value.StartsWith("校验通过", StringComparison.Ordinal) => "Success",
+        var value when value.StartsWith("校验失败", StringComparison.Ordinal) => "Error",
+        "加载中" or "校验中" => "Loading",
+        _ => "Neutral",
+    };
     public string ValidationDetails { get => _validationDetails; private set => SetProperty(ref _validationDetails, value); }
     public string DifferenceSummary { get => _differenceSummary; private set => SetProperty(ref _differenceSummary, value); }
     public bool CanDownloadSelected => SelectedComponent is not null &&
@@ -361,6 +408,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                 ? "未发现同一 Source + SourcePartId 的缓存版本"
                 : FormatDifference(ComponentDiffService.Compare(_existingComponentForConflict, component));
             await _cache.UpsertAsync(component, DateTimeOffset.UtcNow.AddYears(10));
+            HasSearched = true;
             Results.Clear();
             Results.Add(component);
             SelectedComponent = component;
@@ -427,7 +475,6 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
             SelectedComponent = bundle.Component;
             ReconcileSelectedComponentWithResults();
-            IsLoadingSelectedModel = false;
             ValidationSummary = "校验中";
             ValidationDetails = "正在校验原理图引脚、PCB 焊盘和封装关联。";
             await Task.Yield();
@@ -524,6 +571,13 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     private async Task SearchAsync(bool forceRefresh)
     {
+        var normalizedQuery = Query.Trim();
+        if (normalizedQuery.Length == 0)
+        {
+            ResetSearch();
+            return;
+        }
+
         var cancellation = new CancellationTokenSource();
         var previousCancellation = Interlocked.Exchange(ref _searchCancellation, cancellation);
         previousCancellation?.Cancel();
@@ -532,12 +586,14 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _onlineSearchPage = 0;
         _onlineSearchHasMore = false;
         _onlineSearchKey = null;
+        HasSearched = true;
+        IsSearching = true;
         var stopwatch = Stopwatch.StartNew();
         try
         {
             await InitializeAsync();
             StatusMessage = $"正在从 {SelectedDataSource} 搜索…";
-            var searchQuery = new SearchQuery(Query, InStockOnly, HasEdaModelOnly, forceRefresh);
+            var searchQuery = new SearchQuery(normalizedQuery, InStockOnly, HasEdaModelOnly, forceRefresh);
             SearchResult result;
             if (SelectedDataSource == JlcEdaDataSourceDisplayName)
             {
@@ -626,9 +682,29 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         }
         finally
         {
-            Interlocked.CompareExchange(ref _searchCancellation, null, cancellation);
+            if (Interlocked.CompareExchange(ref _searchCancellation, null, cancellation) == cancellation)
+            {
+                IsSearching = false;
+            }
             cancellation.Dispose();
         }
+    }
+
+    private void ResetSearch()
+    {
+        Interlocked.Exchange(ref _searchCancellation, null)?.Cancel();
+        Interlocked.Exchange(ref _moreResultsCancellation, null)?.Cancel();
+        Interlocked.Exchange(ref _modelCancellation, null)?.Cancel();
+        IsSearching = false;
+        IsLoadingMore = false;
+        IsLoadingSelectedModel = false;
+        _onlineSearchPage = 0;
+        _onlineSearchHasMore = false;
+        _onlineSearchKey = null;
+        HasSearched = false;
+        Results.Clear();
+        SelectedComponent = null;
+        StatusMessage = "输入立创编号、MPN 或关键词开始搜索。";
     }
 
     private void RefreshSelectedComponentState(ComponentRecord? component)
@@ -894,7 +970,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     {
         var expectedQuery = Query;
         await Task.Delay(400);
-        if (string.Equals(expectedQuery, Query, StringComparison.Ordinal))
+        if (!string.IsNullOrWhiteSpace(expectedQuery) &&
+            string.Equals(expectedQuery, Query, StringComparison.Ordinal))
         {
             await SearchAsync();
         }
@@ -925,7 +1002,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     private AppSettings BuildCurrentSettings() => _settings with
     {
-        SchemaVersion = 3,
+        SchemaVersion = 4,
         SelectedSource = SelectedDataSource,
         InStockOnly = InStockOnly,
         EdaModelOnly = HasEdaModelOnly,
@@ -964,6 +1041,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         if (string.IsNullOrWhiteSpace(status) || status.StartsWith("尚未创建任务", StringComparison.Ordinal))
         {
             return "准备就绪";
+        }
+
+        if (status.StartsWith("输入立创编号", StringComparison.Ordinal))
+        {
+            return "等待搜索";
         }
 
         if (status.Contains("搜索", StringComparison.Ordinal))

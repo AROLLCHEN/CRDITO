@@ -3,6 +3,8 @@ using System.Data;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Lcsc2Ad.App.Theming;
+using Microsoft.Win32;
 
 namespace Lcsc2Ad.App;
 
@@ -27,7 +29,24 @@ public partial class App : Application
         RenderOptions.ProcessRenderMode = useSoftwareRendering ? RenderMode.SoftwareOnly : RenderMode.Default;
         UpdateRenderBackendLabel(useSoftwareRendering);
         RenderCapability.TierChanged += (_, _) => UpdateRenderBackendLabel(useSoftwareRendering);
+        SystemEvents.UserPreferenceChanged += SystemEvents_OnUserPreferenceChanged;
         base.OnStartup(e);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        SystemEvents.UserPreferenceChanged -= SystemEvents_OnUserPreferenceChanged;
+        base.OnExit(e);
+    }
+
+    private void SystemEvents_OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (ThemeManager.CurrentPreference != ThemeManager.SystemThemeName)
+        {
+            return;
+        }
+
+        _ = Dispatcher.BeginInvoke(ThemeManager.RefreshSystemTheme);
     }
 
     private static void UpdateRenderBackendLabel(bool useSoftwareRendering)

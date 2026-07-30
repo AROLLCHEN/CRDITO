@@ -10,11 +10,13 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Media3D;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using LeyLine.IO;
+using Lcsc2Ad.App.Theming;
 using Lcsc2Ad.App.ViewModels;
 using Lcsc2Ad.Core.Models;
 using Lcsc2Ad.Ipc;
@@ -25,6 +27,7 @@ namespace Lcsc2Ad.App;
 
 public partial class MainWindow : Window
 {
+    private static readonly BlurEffect LoadingBlurEffect = CreateLoadingBlurEffect();
     private readonly MainViewModel _viewModel = new();
     private readonly AppDataPaths _paths = new();
     private readonly HttpClient _productPhotoClient = new() { Timeout = TimeSpan.FromSeconds(20) };
@@ -103,6 +106,7 @@ public partial class MainWindow : Window
     private bool _changingInterfaceMode;
     private bool _previewRedrawQueued;
     private bool _autoCompactWhenAlwaysOnTop = true;
+    private string _themeName = ThemeManager.LightThemeName;
     private bool _compactSuppressedForCurrentTopmostSession;
     private InterfaceMode _interfaceMode = InterfaceMode.Standard;
     private WindowPlacement _standardWindowPlacement = new(1180, 760, null, null, WindowState.Normal);
@@ -141,7 +145,6 @@ public partial class MainWindow : Window
             await _viewModel.InitializeAsync();
             RestoreUserInterfacePreferences(_viewModel.UserInterfacePreferences);
             _preferencesReady = true;
-            await _viewModel.SearchAsync();
         };
         Closed += async (_, _) =>
         {
@@ -212,6 +215,7 @@ public partial class MainWindow : Window
         CaptureCurrentWindowPlacement();
         return new UserInterfacePreferences
         {
+            ThemeName = _themeName,
             WindowWidth = _standardWindowPlacement.Width,
             WindowHeight = _standardWindowPlacement.Height,
             WindowLeft = _standardWindowPlacement.Left,
@@ -251,6 +255,7 @@ public partial class MainWindow : Window
         _restoringUserInterfacePreferences = true;
         try
         {
+            _themeName = ThemeManager.Apply(preferences.ThemeName);
             _standardWindowPlacement = new WindowPlacement(
                 NormalizeDimension(preferences.WindowWidth, 1180, 1080),
                 NormalizeDimension(preferences.WindowHeight, 760, 700),
@@ -509,12 +514,32 @@ public partial class MainWindow : Window
     {
         TopAlwaysOnTopMenuItem.IsChecked = Topmost;
         TopAutoCompactMenuItem.IsChecked = _autoCompactWhenAlwaysOnTop;
+        RefreshThemeMenuChecks();
         TopDebugInformationMenuItem.IsChecked = _viewModel.ShowDebugInformation;
         TopSchematicDesignatorMenuItem.IsChecked = _viewModel.ShowSchematicDesignator;
         TopSchematicCommentMenuItem.IsChecked = _viewModel.ShowSchematicComment;
         TopSchematicPinNamesMenuItem.IsChecked = _viewModel.ShowSchematicPinNames;
         TopSchematicPinNumbersMenuItem.IsChecked = _viewModel.ShowSchematicPinNumbers;
         RefreshShortcutLabels();
+    }
+
+    private void ThemeMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string requestedTheme })
+        {
+            return;
+        }
+
+        _themeName = ThemeManager.Apply(requestedTheme);
+        RefreshThemeMenuChecks();
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void RefreshThemeMenuChecks()
+    {
+        TopSystemThemeMenuItem.IsChecked = _themeName == ThemeManager.SystemThemeName;
+        TopLightThemeMenuItem.IsChecked = _themeName == ThemeManager.LightThemeName;
+        TopDarkThemeMenuItem.IsChecked = _themeName == ThemeManager.DarkThemeName;
     }
 
     private void TopAlwaysOnTopMenuItem_OnClick(object sender, RoutedEventArgs e) =>
@@ -1313,7 +1338,9 @@ public partial class MainWindow : Window
         {
             TopDebugInformationMenuItem.IsChecked = _viewModel.ShowDebugInformation;
             UpdateThreeDStatus();
+            return;
         }
+
     }
 
     private bool IsCurrentSelection(CancellationTokenSource cancellation, ComponentRecord? component) =>
@@ -1445,10 +1472,14 @@ public partial class MainWindow : Window
 
         if (!TryGetProductPhotoUri(component, out var uri))
         {
+            SetProductPhotoLoading(false);
             SetProductPhotoPlaceholder(component is null ? "请选择器件" : "当前器件没有嘉立创实物图");
+            Interlocked.CompareExchange(ref _productPhotoCancellation, null, cancellation);
+            cancellation.Dispose();
             return;
         }
 
+        SetProductPhotoLoading(true);
         SetProductPhotoPlaceholder("正在加载嘉立创实物图");
         try
         {
@@ -1483,6 +1514,36 @@ public partial class MainWindow : Window
                 SetProductPhotoPlaceholder("嘉立创实物图加载失败");
             }
         }
+        finally
+        {
+            if (Interlocked.CompareExchange(ref _productPhotoCancellation, null, cancellation) == cancellation)
+            {
+                SetProductPhotoLoading(false);
+            }
+
+            cancellation.Dispose();
+        }
+    }
+
+    private void SetProductPhotoLoading(bool isLoading)
+    {
+        ProductPhotoContent.Effect = isLoading ? LoadingBlurEffect : null;
+        CompactProductPhotoContent.Effect = isLoading ? LoadingBlurEffect : null;
+        var visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
+        ProductPhotoLoadingOverlay.Visibility = visibility;
+        CompactProductPhotoLoadingOverlay.Visibility = visibility;
+    }
+
+    private static BlurEffect CreateLoadingBlurEffect()
+    {
+        var effect = new BlurEffect
+        {
+            Radius = 5,
+            KernelType = KernelType.Gaussian,
+            RenderingBias = RenderingBias.Performance,
+        };
+        effect.Freeze();
+        return effect;
     }
 
     private static bool TryGetProductPhotoUri(ComponentRecord? component, out Uri uri) =>
@@ -1789,6 +1850,7 @@ public partial class MainWindow : Window
             var altiumSymbol = component.PreviewScene?.Schematic;
             var unitCount = Math.Max(1, altiumSymbol?.PartCount ?? symbol.UnitCount);
             _selectedSymbolUnit = Math.Clamp(_selectedSymbolUnit, 1, unitCount);
+            SymbolUnitNavigation.Visibility = unitCount > 1 ? Visibility.Visible : Visibility.Collapsed;
             SymbolUnitText.Text = unitCount == 1 ? "单元 1 / 1" : $"单元 {_selectedSymbolUnit} / {unitCount}";
             PreviousSymbolUnitButton.IsEnabled = _selectedSymbolUnit > 1;
             NextSymbolUnitButton.IsEnabled = _selectedSymbolUnit < unitCount;
@@ -1819,6 +1881,7 @@ public partial class MainWindow : Window
         }
         else
         {
+            SymbolUnitNavigation.Visibility = Visibility.Collapsed;
             SymbolUnitText.Text = string.Empty;
             PreviousSymbolUnitButton.IsEnabled = false;
             NextSymbolUnitButton.IsEnabled = false;

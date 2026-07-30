@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="导入用户授权的 EasyEDA 标准版文件" Height="610" Width="760"
         MinHeight="610" MinWidth="760" WindowStartupLocation="CenterOwner"
-        Background="{StaticResource WindowBrush}" FontFamily="Microsoft YaHei UI" ResizeMode="NoResize">
+        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}" FontFamily="Microsoft YaHei UI" ResizeMode="NoResize">
     <Grid Margin="24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -23,7 +23,7 @@
         <StackPanel Grid.Row="0" Grid.ColumnSpan="3" Margin="0,0,0,18">
             <TextBlock Text="本地 EasyEDA 模型" FontSize="24" FontWeight="Bold" />
             <TextBlock Text="只读取你主动选择的标准版 JSON。符号和封装会转换为统一的 1 μm 整数模型并立即校验。"
-                       Foreground="{StaticResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" />
+                       Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" />
         </StackPanel>
 
         <TextBlock Grid.Row="1" Text="符号库 JSON" VerticalAlignment="Center" />
@@ -52,10 +52,10 @@
         <CheckBox Grid.Row="8" Grid.Column="1" Grid.ColumnSpan="2" x:Name="AuthorizationBox" Margin="0,14,0,8"
                   Content="我确认这些文件由我主动导出，或我已获得读取和转换授权" />
 
-        <TextBlock Grid.Row="9" Grid.ColumnSpan="3" x:Name="ErrorText" Foreground="#FF7B8B" TextWrapping="Wrap" Margin="0,8" />
+        <TextBlock Grid.Row="9" Grid.ColumnSpan="3" x:Name="ErrorText" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" Margin="0,8" />
 
         <StackPanel Grid.Row="10" Grid.ColumnSpan="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-            <Button Content="取消" IsCancel="True" Background="#34405A" Foreground="White" Margin="0,0,8,0" />
+            <Button Content="取消" IsCancel="True" Margin="0,0,8,0" />
             <Button Content="读取并校验" IsDefault="True" Click="Confirm_OnClick" />
         </StackPanel>
     </Grid>

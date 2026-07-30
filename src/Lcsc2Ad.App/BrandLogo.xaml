@@ -10,13 +10,13 @@
                        FontFamily="Bahnschrift, Segoe UI Variable Display, Segoe UI"
                        FontSize="19"
                        FontWeight="SemiBold"
-                       Foreground="#24313D" />
+                       Foreground="{DynamicResource BrandTextBrush}" />
             <Border Width="38"
                     Height="2"
                     HorizontalAlignment="Left"
                     VerticalAlignment="Bottom"
                     Margin="1,0,0,4"
-                    Background="#D94B45" />
+                    Background="{DynamicResource BrandAccentBrush}" />
         </Grid>
     </Viewbox>
 </UserControl>

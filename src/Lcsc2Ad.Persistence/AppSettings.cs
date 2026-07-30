@@ -4,7 +4,7 @@ using Lcsc2Ad.Core.Models;
 
 public sealed record AppSettings
 {
-    public int SchemaVersion { get; init; } = 3;
+    public int SchemaVersion { get; init; } = 4;
     public string SelectedSource { get; init; } = "Mock";
     public int SupplyCacheSeconds { get; init; } = 60;
     public int MetadataCacheHours { get; init; } = 24;
@@ -21,6 +21,7 @@ public sealed record AppSettings
 
 public sealed record UserInterfacePreferences
 {
+    public string ThemeName { get; init; } = "Light";
     public double? WindowWidth { get; init; }
     public double? WindowHeight { get; init; }
     public double? WindowLeft { get; init; }

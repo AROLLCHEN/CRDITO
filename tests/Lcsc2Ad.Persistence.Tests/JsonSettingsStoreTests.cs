@@ -20,6 +20,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
         Assert.False(settings.ShowDebugInformation);
         Assert.False(settings.UserInterface.AlwaysOnTop);
         Assert.True(settings.UserInterface.AutoCompactWhenAlwaysOnTop);
+        Assert.Equal("Light", settings.UserInterface.ThemeName);
     }
 
     [Fact]
@@ -38,6 +39,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
             ShowDebugInformation = true,
             UserInterface = new UserInterfacePreferences
             {
+                ThemeName = "Dark",
                 AlwaysOnTop = true,
                 AutoCompactWhenAlwaysOnTop = true,
                 CompactWindowWidth = 460,

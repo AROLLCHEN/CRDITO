@@ -3,8 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Lcsc2Ad.App"
         Title="拓元" Height="760" Width="1180" MinHeight="700" MinWidth="1080"
-        Background="{StaticResource WindowBrush}" FontFamily="Microsoft YaHei UI" FontSize="12">
+        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}" FontFamily="Microsoft YaHei UI" FontSize="12">
     <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
         <Style x:Key="DebugElement" TargetType="{x:Type FrameworkElement}">
             <Setter Property="Visibility" Value="Collapsed" />
             <Style.Triggers>
@@ -13,10 +14,50 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="TopMenuItem" TargetType="MenuItem">
-            <Setter Property="Foreground" Value="#303030" />
+        <Style x:Key="TopMenuItem" TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Padding" Value="12,4" />
+        </Style>
+        <Style x:Key="SearchLoadingBlurStyle" TargetType="FrameworkElement">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSearching}" Value="True">
+                    <Setter Property="Effect">
+                        <Setter.Value>
+                            <BlurEffect Radius="5" KernelType="Gaussian" RenderingBias="Performance" />
+                        </Setter.Value>
+                    </Setter>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="ModelLoadingBlurStyle" TargetType="FrameworkElement">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsLoadingSelectedModel}" Value="True">
+                    <Setter Property="Effect">
+                        <Setter.Value>
+                            <BlurEffect Radius="5" KernelType="Gaussian" RenderingBias="Performance" />
+                        </Setter.Value>
+                    </Setter>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="SearchLoadingOverlayStyle" TargetType="Border">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSearching}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="ModelLoadingOverlayStyle" TargetType="Border">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsLoadingSelectedModel}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="AlwaysOnTopToggleStyle" TargetType="ToggleButton">
             <Setter Property="Width" Value="32" />
@@ -24,18 +65,18 @@
             <Setter Property="Margin" Value="0,2,4,2" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Foreground" Value="#555555" />
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="ToolTip" Value="窗口置顶" />
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#E5E5E5" />
+                    <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
                 </Trigger>
                 <Trigger Property="IsChecked" Value="True">
-                    <Setter Property="Background" Value="#DCEBFA" />
-                    <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
-                    <Setter Property="BorderBrush" Value="#9CC5EB" />
+                    <Setter Property="Background" Value="{DynamicResource SelectionBrush}" />
+                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource SelectionBorderBrush}" />
                     <Setter Property="ToolTip" Value="取消窗口置顶" />
                 </Trigger>
             </Style.Triggers>
@@ -44,13 +85,13 @@
     <Grid>
     <Grid x:Name="StandardWorkspace">
         <Grid.RowDefinitions>
-            <RowDefinition Height="28" />
+            <RowDefinition Height="32" />
             <RowDefinition Height="50" />
             <RowDefinition Height="*" />
             <RowDefinition Height="58" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Background="#F3F3F3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+        <Border Grid.Row="0" Background="{DynamicResource MenuBarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
             <DockPanel LastChildFill="True">
                 <ToggleButton x:Name="AlwaysOnTopToggle" DockPanel.Dock="Right" Uid="AlwaysOnTop"
                               Style="{StaticResource AlwaysOnTopToggleStyle}" Content="&#xE718;"
@@ -63,6 +104,14 @@
                                   Click="TopAlwaysOnTopMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                         <MenuItem x:Name="TopAutoCompactMenuItem" Header="置顶时进入轻量模式" IsCheckable="True"
                                   Click="TopAutoCompactMenuItem_OnClick" />
+                        <MenuItem Header="主题">
+                            <MenuItem x:Name="TopSystemThemeMenuItem" Header="跟随系统" Tag="System" IsCheckable="True" StaysOpenOnClick="True"
+                                      Click="ThemeMenuItem_OnClick" />
+                            <MenuItem x:Name="TopLightThemeMenuItem" Header="浅色" Tag="Light" IsCheckable="True" StaysOpenOnClick="True"
+                                      Click="ThemeMenuItem_OnClick" />
+                            <MenuItem x:Name="TopDarkThemeMenuItem" Header="深色" Tag="Dark" IsCheckable="True" StaysOpenOnClick="True"
+                                      Click="ThemeMenuItem_OnClick" />
+                        </MenuItem>
                         <MenuItem Header="导出原理图默认显示">
                             <MenuItem x:Name="TopSchematicDesignatorMenuItem" Header="位号" IsCheckable="True"
                                       Click="TopSchematicDisplayMenuItem_OnClick" />
@@ -115,7 +164,7 @@
             </DockPanel>
         </Border>
 
-        <Border Grid.Row="1" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+        <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
             <Grid Margin="10,8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="132" />
@@ -146,10 +195,10 @@
                 <ColumnDefinition Width="*" MinWidth="560" />
             </Grid.ColumnDefinitions>
 
-            <Border Grid.Column="0" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,1,0">
+            <Border Grid.Column="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="34" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                    <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+                    <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
                         <TextBlock Text="搜索结果" FontWeight="SemiBold" VerticalAlignment="Center" />
                     </Border>
                     <Grid Grid.Row="1">
@@ -157,8 +206,9 @@
                                   SelectionChanged="Results_OnSelectionChanged" AutoGenerateColumns="False" IsReadOnly="True"
                                   HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0"
                                   SelectionMode="Single" SelectionUnit="FullRow" IsSynchronizedWithCurrentItem="True"
-                                  Background="White" Foreground="{StaticResource TextBrush}" RowHeaderWidth="0"
-                                  HorizontalGridLinesBrush="#E5E5E5" AlternatingRowBackground="#F8F8F8"
+                                  Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource TextBrush}" RowHeaderWidth="0"
+                                  HorizontalGridLinesBrush="{DynamicResource GridLineBrush}" AlternatingRowBackground="{DynamicResource GridAlternateBrush}"
+                                  Style="{StaticResource SearchLoadingBlurStyle}"
                                   ScrollViewer.ScrollChanged="ResultsGrid_OnScrollChanged">
                             <DataGrid.Resources>
                                 <ContextMenu x:Key="ResultColumnMenu">
@@ -168,10 +218,10 @@
                                     <MenuItem Header="库存" Tag="Stock" IsCheckable="True" IsChecked="True" Click="ResultColumnVisibility_OnClick" />
                                 </ContextMenu>
                                 <Style TargetType="DataGridColumnHeader">
-                                    <Setter Property="Background" Value="#F3F3F3" />
-                                    <Setter Property="Foreground" Value="#444444" />
+                                    <Setter Property="Background" Value="{DynamicResource GridHeaderBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                                     <Setter Property="Padding" Value="7,6" />
-                                    <Setter Property="BorderBrush" Value="#D5D5D5" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
                                     <Setter Property="BorderThickness" Value="0,0,1,1" />
                                     <Setter Property="FontWeight" Value="SemiBold" />
                                     <Setter Property="ToolTip" Value="右键选择显示列" />
@@ -185,8 +235,46 @@
                                 <DataGridTextColumn x:Name="StockColumn" Header="库存" Binding="{Binding Stock, StringFormat=N0}" Width="70" />
                             </DataGrid.Columns>
                         </DataGrid>
+                        <TextBlock Text="输入立创编号、MPN 或关键词开始搜索"
+                                   Foreground="{DynamicResource MutedBrush}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasSearched}" Value="False">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="没有匹配的器件"
+                                   Foreground="{DynamicResource MutedBrush}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding HasSearched}" Value="True" />
+                                                <Condition Binding="{Binding Results.Count}" Value="0" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </MultiDataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <Border Panel.ZIndex="5" Background="{DynamicResource LoadingOverlayBrush}"
+                                Style="{StaticResource SearchLoadingOverlayStyle}" IsHitTestVisible="True">
+                            <ContentControl Content="正在搜索器件" Template="{StaticResource LoadingIndicatorTemplate}" />
+                        </Border>
                         <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12"
-                                Background="#F7F7F7" BorderBrush="#BFC7CF" BorderThickness="1" CornerRadius="3" Padding="10,5"
+                                Background="{DynamicResource SurfaceElevatedBrush}" BorderBrush="{DynamicResource ControlBorderBrush}" BorderThickness="1" CornerRadius="3" Padding="10,5"
                                 IsHitTestVisible="False" Opacity="0">
                             <Border.Style>
                                 <Style TargetType="Border">
@@ -208,69 +296,76 @@
                                     </Style.Triggers>
                                 </Style>
                             </Border.Style>
-                            <TextBlock Text="正在加载更多结果" Foreground="{StaticResource MutedBrush}" />
+                            <TextBlock Text="正在加载更多结果" Foreground="{DynamicResource MutedBrush}" />
                         </Border>
                     </Grid>
                 </Grid>
             </Border>
 
-            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="#D2D2D2" />
+            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource SplitterBrush}" />
 
-            <Grid Grid.Column="2" Background="{StaticResource SurfaceBrush}">
+            <Grid Grid.Column="2" Background="{DynamicResource SurfaceBrush}">
                 <Grid.RowDefinitions><RowDefinition Height="78" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,8">
+                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,8">
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                         <StackPanel VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="{Binding SelectedComponent.ManufacturerPartNumber, TargetNullValue=请选择器件}" FontSize="18" FontWeight="SemiBold" />
-                                <TextBlock Text="{Binding SelectedComponent.SourcePartId, StringFormat=  ·  {0}}" Foreground="{StaticResource MutedBrush}" FontSize="13" VerticalAlignment="Bottom" Margin="4,0,0,1" />
+                                <TextBlock Text="{Binding SelectedComponent.SourcePartId, StringFormat=  ·  {0}}" Foreground="{DynamicResource MutedBrush}" FontSize="13" VerticalAlignment="Bottom" Margin="4,0,0,1" />
                             </StackPanel>
-                            <TextBlock Text="{Binding SelectedComponent.Description}" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding SelectedComponent.Description}" Foreground="{DynamicResource MutedBrush}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
                             <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                                 <TextBlock Text="{Binding SelectedComponent.Manufacturer}" Margin="0,0,16,0" />
                                 <Button Content="数据手册 ↗" Click="DatasheetButton_OnClick" IsEnabled="{Binding HasDatasheetUrl}"
+                                        Visibility="{Binding HasDatasheetUrl, Converter={StaticResource BooleanToVisibilityConverter}}"
                                         Padding="7,1" MinHeight="22" Margin="0,-2,16,0"
                                         ToolTip="使用默认浏览器打开数据手册" />
                                 <TextBlock Text="{Binding SelectedComponent.PackageName, StringFormat=封装 {0}}" Margin="0,0,16,0" />
-                                <TextBlock Text="{Binding ValidationSummary}" Foreground="#8A4B00"
+                                <TextBlock Text="{Binding ValidationSummary}" Foreground="{DynamicResource WarningBrush}"
                                            ToolTip="{Binding ValidationDetails}" Style="{StaticResource DebugElement}" />
                             </StackPanel>
                         </StackPanel>
                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top">
                             <ToggleButton x:Name="QuadViewToggle" Content="四视图" Checked="QuadViewToggle_OnChanged" Unchecked="QuadViewToggle_OnChanged"
                                           ToolTip="同时查看嘉立创实物图、原理图、封装和 3D 模型" Padding="9,3" MinHeight="26" />
-                            <TextBlock Text="单位：mm" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Right" Margin="0,4,0,0" />
+                            <TextBlock Text="单位：mm" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right" Margin="0,4,0,0" />
                         </StackPanel>
                     </Grid>
                 </Border>
 
                 <Grid Grid.Row="1">
-                <TabControl x:Name="PreviewTabs" Background="White" BorderThickness="0" Foreground="{StaticResource TextBrush}"
+                <TabControl x:Name="PreviewTabs" Background="{DynamicResource SurfaceBrush}" BorderThickness="0" Foreground="{DynamicResource TextBrush}"
                             SelectionChanged="PreviewTabs_OnSelectionChanged">
                     <TabItem Header="原理图">
-                        <Border Background="#FFFDF7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
                             <Grid>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="34" />
+                                    <RowDefinition Height="Auto" />
                                     <RowDefinition Height="*" />
                                 </Grid.RowDefinitions>
-                                <StackPanel Orientation="Horizontal" Margin="12,5,12,3">
+                                <StackPanel x:Name="SymbolUnitNavigation" Orientation="Horizontal" Margin="12,5,12,3" Visibility="Collapsed">
                                     <Button x:Name="PreviousSymbolUnitButton" Content="上一页" Padding="10,2" Click="PreviousSymbolUnit_OnClick" />
-                                    <TextBlock x:Name="SymbolUnitText" MinWidth="96" Margin="10,0" VerticalAlignment="Center" TextAlignment="Center" Foreground="{StaticResource MutedBrush}" />
+                                    <TextBlock x:Name="SymbolUnitText" MinWidth="96" Margin="10,0" VerticalAlignment="Center" TextAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
                                     <Button x:Name="NextSymbolUnitButton" Content="下一页" Padding="10,2" Click="NextSymbolUnit_OnClick" />
                                 </StackPanel>
                                 <local:GpuPreviewSurface x:Name="SymbolCanvas" Grid.Row="1" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                        Style="{StaticResource ModelLoadingBlurStyle}"
                                         Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
                                         MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
                                         LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                                <Border Grid.RowSpan="2" Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
+                                        Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
+                                    <ContentControl Content="原理图加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
+                                </Border>
                             </Grid>
                         </Border>
                     </TabItem>
                     <TabItem Header="PCB 封装">
-                        <Border Background="#171717" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+                        <Border Background="#171717" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
                             <Grid>
                                 <local:GpuPreviewSurface x:Name="FootprintCanvas" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                        Style="{StaticResource ModelLoadingBlurStyle}"
                                         Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
                                         MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
                                         LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
@@ -278,28 +373,32 @@
                                               HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8" Padding="8,3" MinHeight="26"
                                               Checked="FootprintDimensionsToggle_OnChanged" Unchecked="FootprintDimensionsToggle_OnChanged"
                                               ToolTip="显示封装总宽和总高" />
+                                <Border Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
+                                        Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
+                                    <ContentControl Content="PCB 封装加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
+                                </Border>
                             </Grid>
                         </Border>
                     </TabItem>
                     <TabItem Header="3D 模型">
-                        <Grid Background="#E8E8E8" ClipToBounds="True">
+                        <Grid Background="{DynamicResource WindowBrush}" ClipToBounds="True">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="36" />
                                 <RowDefinition Height="*" />
                                 <RowDefinition Height="32" />
                             </Grid.RowDefinitions>
                             <local:OpenGlModelPreviewHost x:Name="ThreeDPreview" Grid.Row="1" />
-                            <Border x:Name="ThreeDLoadingOverlay" Grid.Row="1" Visibility="Collapsed" Background="#99FFFFFF" IsHitTestVisible="False">
-                                <TextBlock Text="3D 模型加载中" Foreground="#444444" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Border x:Name="ThreeDLoadingOverlay" Grid.Row="1" Visibility="Collapsed" Background="{DynamicResource LoadingOverlayBrush}" IsHitTestVisible="False">
+                                <ContentControl Content="3D 模型加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
                             </Border>
                             <Border Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0"
-                                    Background="#F2FFFFFF" BorderBrush="#B8B8B8" BorderThickness="1" Padding="6,4">
+                                    Background="{DynamicResource OverlaySurfaceBrush}" BorderBrush="{DynamicResource ControlBorderBrush}" BorderThickness="1" Padding="6,4">
                                 <StackPanel x:Name="ThreeDControls" Orientation="Horizontal">
                                     <Button Content="底" Tag="Bottom" Click="ThreeDView_OnClick" Padding="8,3" MinHeight="24" Margin="0,0,8,0" />
                                     <Border Width="12" Height="12" Background="#2D3036" BorderBrush="#777777" BorderThickness="1" VerticalAlignment="Center" />
-                                    <TextBlock Text="本体" Foreground="#444444" VerticalAlignment="Center" Margin="4,0,10,0" />
+                                    <TextBlock Text="本体" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="4,0,10,0" />
                                     <Border Width="12" Height="12" Background="#D6DBE4" BorderBrush="#888888" BorderThickness="1" VerticalAlignment="Center" />
-                                    <TextBlock Text="金属" Foreground="#444444" VerticalAlignment="Center" Margin="4,0,12,0" />
+                                    <TextBlock Text="金属" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" Margin="4,0,12,0" />
                                     <Button Content="等轴" Tag="Iso" Click="ThreeDView_OnClick" Padding="8,3" MinHeight="24" Margin="0,0,3,0" />
                                     <Button Content="顶" Tag="Top" Click="ThreeDView_OnClick" Padding="8,3" MinHeight="24" Margin="0,0,3,0" />
                                     <Button Content="前" Tag="Front" Click="ThreeDView_OnClick" Padding="8,3" MinHeight="24" Margin="0,0,3,0" />
@@ -308,22 +407,24 @@
                                     <Button Content="左" Tag="Left" Click="ThreeDView_OnClick" Padding="8,3" MinHeight="24" />
                                 </StackPanel>
                             </Border>
-                            <Border Grid.Row="2" Background="#E6FFFFFF" BorderBrush="#C8C8C8" BorderThickness="0,1,0,0" Padding="8,5" IsHitTestVisible="False">
+                            <Border Grid.Row="2" Background="{DynamicResource OverlaySurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="8,5" IsHitTestVisible="False">
                                 <DockPanel>
-                                    <TextBlock x:Name="ThreeDStatusText" Text="选择在线器件后加载 STEP 预览" Foreground="#444444" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="ThreeDStatusText" Text="选择在线器件后加载 STEP 预览" Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis" />
                                 </DockPanel>
                             </Border>
                         </Grid>
                     </TabItem>
                     <TabItem Header="参数">
-                        <ScrollViewer Background="White" Padding="14" VerticalScrollBarVisibility="Auto">
-                            <ItemsControl ItemsSource="{Binding SelectedComponent.Parameters}">
+                        <Grid Background="{DynamicResource SurfaceBrush}">
+                            <ScrollViewer Background="{DynamicResource SurfaceBrush}" Padding="14" VerticalScrollBarVisibility="Auto"
+                                          Style="{StaticResource ModelLoadingBlurStyle}">
+                                <ItemsControl ItemsSource="{Binding SelectedComponent.Parameters}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Grid Margin="0,0,0,7">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="180" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                             <TextBox Text="{Binding Key, Mode=OneWay}" IsReadOnly="True" BorderThickness="0" Background="Transparent"
-                                                     Foreground="{StaticResource MutedBrush}" Padding="0" VerticalContentAlignment="Top"
+                                                     Foreground="{DynamicResource MutedBrush}" Padding="0" VerticalContentAlignment="Top"
                                                      ToolTip="可选择文字后按 Ctrl+C 复制" />
                                             <TextBox Grid.Column="1" Text="{Binding Value, Mode=OneWay}" IsReadOnly="True" BorderThickness="0" Background="Transparent"
                                                      Padding="0" TextWrapping="Wrap" VerticalContentAlignment="Top"
@@ -340,11 +441,16 @@
                                         </Grid>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </ScrollViewer>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            <Border Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
+                                    Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
+                                <ContentControl Content="器件参数加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
+                            </Border>
+                        </Grid>
                     </TabItem>
                 </TabControl>
-                <Grid x:Name="QuadViewPanel" Visibility="Collapsed" Background="#F4F4F4">
+                <Grid x:Name="QuadViewPanel" Visibility="Collapsed" Background="{DynamicResource WindowBrush}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
                         <RowDefinition Height="*" />
@@ -354,37 +460,48 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
 
-                    <Border Grid.Row="0" Grid.Column="0" Margin="8,8,4,4" Background="White" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                    <Border Grid.Row="0" Grid.Column="0" Margin="8,8,4,4" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="30" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                            <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+                            <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
                                 <TextBlock Text="嘉立创实物图" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </Border>
-                            <Grid Grid.Row="1" Background="White">
-                                <Image x:Name="ProductPhoto" Stretch="Uniform" Margin="12" RenderOptions.BitmapScalingMode="HighQuality" />
-                                <TextBlock x:Name="ProductPhotoPlaceholder" Text="选择嘉立创器件后加载实物图" Foreground="{StaticResource MutedBrush}"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" />
+                            <Grid Grid.Row="1" Background="{DynamicResource SurfaceBrush}">
+                                <Grid x:Name="ProductPhotoContent">
+                                    <Image x:Name="ProductPhoto" Stretch="Uniform" Margin="12" RenderOptions.BitmapScalingMode="HighQuality" />
+                                    <TextBlock x:Name="ProductPhotoPlaceholder" Text="选择嘉立创器件后加载实物图" Foreground="{DynamicResource MutedBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" />
+                                </Grid>
+                                <Border x:Name="ProductPhotoLoadingOverlay" Panel.ZIndex="4" Visibility="Collapsed"
+                                        Background="{DynamicResource LoadingOverlayBrush}" IsHitTestVisible="True">
+                                    <ContentControl Content="实物图加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
+                                </Border>
                             </Grid>
                         </Grid>
                     </Border>
 
-                    <Border Grid.Row="0" Grid.Column="1" Margin="4,8,8,4" Background="#FFFDF7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                    <Border Grid.Row="0" Grid.Column="1" Margin="4,8,8,4" Background="#FFFDF7" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="30" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                            <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+                            <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
                                 <TextBlock Text="原理图" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </Border>
                             <local:GpuPreviewSurface x:Name="QuadSymbolCanvas" Grid.Row="1" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                                    Style="{StaticResource ModelLoadingBlurStyle}"
                                                     Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
                                                     MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
                                                     LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                            <Border Grid.Row="1" Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
+                                    Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
+                                <ContentControl Content="原理图加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
+                            </Border>
                         </Grid>
                     </Border>
 
-                    <Border Grid.Row="1" Grid.Column="0" Margin="8,4,4,8" Background="#171717" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                    <Border Grid.Row="1" Grid.Column="0" Margin="8,4,4,8" Background="#171717" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="30" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                            <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+                            <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
                                 <Grid>
                                     <TextBlock Text="PCB 封装" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     <ToggleButton x:Name="QuadFootprintDimensionsToggle" Content="尺寸" HorizontalAlignment="Right"
@@ -394,23 +511,28 @@
                                 </Grid>
                             </Border>
                             <local:GpuPreviewSurface x:Name="QuadFootprintCanvas" Grid.Row="1" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                                    Style="{StaticResource ModelLoadingBlurStyle}"
                                                     Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
                                                     MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
                                                     LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                            <Border Grid.Row="1" Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
+                                    Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
+                                <ContentControl Content="PCB 封装加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
+                            </Border>
                         </Grid>
                     </Border>
 
-                    <Border Grid.Row="1" Grid.Column="1" Margin="4,4,8,8" Background="#E8E8E8" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
+                    <Border Grid.Row="1" Grid.Column="1" Margin="4,4,8,8" Background="{DynamicResource WindowBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="30" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-                            <Border Background="#F7F7F7" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
+                            <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
                                 <TextBlock Text="3D 模型" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </Border>
                             <StackPanel x:Name="QuadThreeDControls" Grid.Row="0" Panel.ZIndex="1"
                                         Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,0" />
                             <local:OpenGlModelPreviewHost x:Name="QuadThreeDPreview" Grid.Row="1" />
-                            <Border x:Name="QuadThreeDLoadingOverlay" Grid.Row="1" Visibility="Collapsed" Background="#99FFFFFF" IsHitTestVisible="False">
-                                <TextBlock Text="3D 模型加载中" Foreground="#444444" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Border x:Name="QuadThreeDLoadingOverlay" Grid.Row="1" Visibility="Collapsed" Background="{DynamicResource LoadingOverlayBrush}" IsHitTestVisible="False">
+                                <ContentControl Content="3D 模型加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
                             </Border>
                         </Grid>
                     </Border>
@@ -419,12 +541,12 @@
             </Grid>
         </Grid>
 
-        <Border Grid.Row="3" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+        <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
             <Grid Margin="10,8">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="{Binding DisplayStatusMessage}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding DifferenceSummary}" Foreground="#8A4B00" FontSize="11" TextTrimming="CharacterEllipsis"
+                    <TextBlock Text="{Binding DifferenceSummary}" Foreground="{DynamicResource WarningBrush}" FontSize="11" TextTrimming="CharacterEllipsis"
                                Style="{StaticResource DebugElement}" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
@@ -448,8 +570,8 @@
             </Grid>
         </Border>
 
-        <Grid x:Name="ShortcutSettingsPanel" Grid.RowSpan="4" Panel.ZIndex="20" Visibility="Collapsed" Background="#66000000">
-            <Border Width="440" Padding="22" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+        <Grid x:Name="ShortcutSettingsPanel" Grid.RowSpan="4" Panel.ZIndex="20" Visibility="Collapsed" Background="{DynamicResource ScrimBrush}">
+            <Border Width="440" Padding="22" Background="{DynamicResource SurfaceElevatedBrush}" BorderBrush="{DynamicResource BorderBrush}"
                     BorderThickness="1" CornerRadius="4" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -516,7 +638,7 @@
                         <TextBox x:Name="PlaceInAltiumShortcutTextBox" Grid.Column="1" PreviewKeyDown="ShortcutEditor_OnPreviewKeyDown" TextChanged="ShortcutEditor_OnTextChanged" ToolTip="按下新的组合键" />
                         <Button Grid.Column="2" Content="清除" Tag="Place" Click="ShortcutClearButton_OnClick" Margin="8,0,0,0" />
                     </Grid>
-                    <TextBlock x:Name="ShortcutConflictText" Grid.Row="9" Foreground="#B00020" MinHeight="18" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ShortcutConflictText" Grid.Row="9" Foreground="{DynamicResource ErrorBrush}" MinHeight="18" TextWrapping="Wrap" />
                     <StackPanel Grid.Row="10" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
                         <Button Content="取消" Click="ShortcutCancelButton_OnClick" Margin="0,0,8,0" />
                         <Button x:Name="ShortcutSaveButton" Content="保存" Style="{StaticResource PrimaryButton}" Click="ShortcutSaveButton_OnClick" />
@@ -525,21 +647,21 @@
             </Border>
         </Grid>
 
-        <Grid x:Name="ShortcutCapturePanel" Grid.RowSpan="4" Panel.ZIndex="21" Visibility="Collapsed" Background="#66000000" Focusable="True">
-            <Border Width="380" Padding="22" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+        <Grid x:Name="ShortcutCapturePanel" Grid.RowSpan="4" Panel.ZIndex="21" Visibility="Collapsed" Background="{DynamicResource ScrimBrush}" Focusable="True">
+            <Border Width="380" Padding="22" Background="{DynamicResource SurfaceElevatedBrush}" BorderBrush="{DynamicResource BorderBrush}"
                     BorderThickness="1" CornerRadius="4" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel>
                     <TextBlock Text="配置快捷键" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
                     <TextBlock x:Name="ShortcutCaptureActionText" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,12" />
                     <TextBlock Text="按下新的组合键即可保存。Esc 取消，Delete 或 Backspace 清除。"
-                               Foreground="#666666" TextWrapping="Wrap" />
-                    <TextBlock x:Name="ShortcutCaptureConflictText" Foreground="#B00020" MinHeight="18" TextWrapping="Wrap" Margin="0,12,0,0" />
+                               Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="ShortcutCaptureConflictText" Foreground="{DynamicResource ErrorBrush}" MinHeight="18" TextWrapping="Wrap" Margin="0,12,0,0" />
                 </StackPanel>
             </Border>
         </Grid>
     </Grid>
 
-    <Grid x:Name="CompactWorkspace" Visibility="Collapsed" Background="{StaticResource WindowBrush}">
+    <Grid x:Name="CompactWorkspace" Visibility="Collapsed" Background="{DynamicResource WindowBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="32" />
             <RowDefinition Height="54" />
@@ -547,7 +669,7 @@
             <RowDefinition Height="58" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Background="#F3F3F3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+        <Border Grid.Row="0" Background="{DynamicResource MenuBarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
             <DockPanel LastChildFill="True">
                 <ToggleButton x:Name="CompactAlwaysOnTopToggle" DockPanel.Dock="Right"
                               Style="{StaticResource AlwaysOnTopToggleStyle}" Content="&#xE718;"
@@ -559,7 +681,7 @@
             </DockPanel>
         </Border>
 
-        <Border Grid.Row="1" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+        <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
             <Grid Margin="10,9">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -577,11 +699,12 @@
                 <RowDefinition Height="188" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="3">
+            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="3">
                 <Grid>
                     <ListBox x:Name="CompactResultsList" ItemsSource="{Binding Results}"
                              SelectedItem="{Binding SelectedComponent, Mode=OneWay}"
                              SelectionChanged="Results_OnSelectionChanged"
+                             Style="{StaticResource SearchLoadingBlurStyle}"
                              BorderThickness="0" Background="Transparent" ScrollViewer.ScrollChanged="ResultsGrid_OnScrollChanged"
                              ScrollViewer.CanContentScroll="True"
                              VirtualizingPanel.IsVirtualizing="True"
@@ -596,14 +719,14 @@
                                 <Setter Property="Padding" Value="10,8" />
                                 <Setter Property="Margin" Value="0" />
                                 <Setter Property="Background" Value="Transparent" />
-                                <Setter Property="BorderBrush" Value="#E5E5E5" />
+                                <Setter Property="BorderBrush" Value="{DynamicResource SubtleBorderBrush}" />
                                 <Setter Property="BorderThickness" Value="0,0,0,1" />
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                                 <Style.Triggers>
-                                    <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#F4F8FC" /></Trigger>
+                                    <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource HoverBrush}" /></Trigger>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter Property="Background" Value="#DCEBFA" />
-                                        <Setter Property="BorderBrush" Value="#9CC5EB" />
+                                        <Setter Property="Background" Value="{DynamicResource SelectionBrush}" />
+                                        <Setter Property="BorderBrush" Value="{DynamicResource SelectionBorderBrush}" />
                                     </Trigger>
                                 </Style.Triggers>
                             </Style>
@@ -614,17 +737,17 @@
                                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                     <TextBlock Text="{Binding ManufacturerPartNumber}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Stock, StringFormat=库存 {0:N0}}" Foreground="{StaticResource MutedBrush}" Margin="10,0,0,0" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Stock, StringFormat=库存 {0:N0}}" Foreground="{DynamicResource MutedBrush}" Margin="10,0,0,0" />
                                     <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,3,0,0">
-                                        <TextBlock Text="{Binding SourcePartId}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{Binding PackageName, StringFormat=  ·  {0}}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding SourcePartId}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding PackageName, StringFormat=  ·  {0}}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
                     <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,10" Padding="9,4"
-                            Background="#F7F7F7" BorderBrush="#BFC7CF" BorderThickness="1" CornerRadius="3" IsHitTestVisible="False">
+                            Background="{DynamicResource SurfaceElevatedBrush}" BorderBrush="{DynamicResource ControlBorderBrush}" BorderThickness="1" CornerRadius="3" IsHitTestVisible="False">
                         <Border.Style>
                             <Style TargetType="Border">
                                 <Setter Property="Visibility" Value="Collapsed" />
@@ -633,22 +756,42 @@
                                 </Style.Triggers>
                             </Style>
                         </Border.Style>
-                        <TextBlock Text="正在加载更多结果" Foreground="{StaticResource MutedBrush}" />
+                        <TextBlock Text="正在加载更多结果" Foreground="{DynamicResource MutedBrush}" />
                     </Border>
-                    <TextBlock Text="没有匹配的器件" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="输入关键词开始搜索" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
                                 <Setter Property="Visibility" Value="Collapsed" />
                                 <Style.Triggers>
-                                    <DataTrigger Binding="{Binding Results.Count}" Value="0"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
+                                    <DataTrigger Binding="{Binding HasSearched}" Value="False"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
+                    <TextBlock Text="没有匹配的器件" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding HasSearched}" Value="True" />
+                                            <Condition Binding="{Binding Results.Count}" Value="0" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <Border Panel.ZIndex="5" Background="{DynamicResource LoadingOverlayBrush}"
+                            Style="{StaticResource SearchLoadingOverlayStyle}" IsHitTestVisible="True">
+                        <ContentControl Content="正在搜索器件" Template="{StaticResource LoadingIndicatorTemplate}" />
+                    </Border>
                 </Grid>
             </Border>
 
-            <Border Grid.Row="1" Margin="0,8,0,0" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="3">
+            <Border Grid.Row="1" Margin="0,8,0,0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="3">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -661,64 +804,105 @@
                             <TextBlock Text="{Binding SelectedComponent.ManufacturerPartNumber, TargetNullValue=请选择器件}"
                                        FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                             <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-                                <TextBlock Text="{Binding SelectedComponent.SourcePartId}" Foreground="{StaticResource MutedBrush}" Margin="0,0,12,0" />
-                                <TextBlock Text="{Binding SelectedComponent.PackageName}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding SelectedComponent.SourcePartId}" Foreground="{DynamicResource MutedBrush}" Margin="0,0,12,0" />
+                                <TextBlock Text="{Binding SelectedComponent.PackageName}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                         </StackPanel>
-                        <TextBlock Grid.Column="1" Text="{Binding ValidationSummary}" Foreground="#6A6A6A" VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" Margin="8,0,0,0" MaxWidth="128" />
+                        <Border Grid.Column="1" Margin="10,0,0,0" Padding="8,3" VerticalAlignment="Center"
+                                Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1" CornerRadius="10">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding SelectedComponent}" Value="{x:Null}">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <Border.ToolTip>
+                                <StackPanel MaxWidth="360">
+                                    <TextBlock Text="{Binding ValidationSummary}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding ValidationDetails}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border.ToolTip>
+                            <TextBlock Text="{Binding CompactValidationSummary}" FontSize="11" FontWeight="SemiBold">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding CompactValidationState}" Value="Success">
+                                                <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding CompactValidationState}" Value="Error">
+                                                <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding CompactValidationState}" Value="Loading">
+                                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Border>
                     </Grid>
                     <TabControl x:Name="CompactPreviewTabs" Grid.Row="1" Grid.RowSpan="2" Margin="8,0,8,8"
                                 Background="Transparent" BorderThickness="0" SelectionChanged="CompactPreviewTabs_OnSelectionChanged">
                         <TabItem Header="实物图">
-                            <Grid Background="White" ClipToBounds="True">
-                                <Image x:Name="CompactProductPhoto" Stretch="Uniform" Margin="8" RenderOptions.BitmapScalingMode="HighQuality" />
-                                <TextBlock x:Name="CompactProductPhotoPlaceholder" Text="选择器件后加载实物图" Foreground="{StaticResource MutedBrush}"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" />
+                            <Grid Background="{DynamicResource SurfaceAltBrush}" ClipToBounds="True">
+                                <Grid x:Name="CompactProductPhotoContent">
+                                    <Image x:Name="CompactProductPhoto" Stretch="Uniform" Margin="8" RenderOptions.BitmapScalingMode="HighQuality" />
+                                    <TextBlock x:Name="CompactProductPhotoPlaceholder" Text="选择器件后加载实物图" Foreground="{DynamicResource MutedBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" />
+                                </Grid>
+                                <Border x:Name="CompactProductPhotoLoadingOverlay" Panel.ZIndex="4" Visibility="Collapsed"
+                                        Background="{DynamicResource LoadingOverlayBrush}" IsHitTestVisible="True">
+                                    <ContentControl Content="实物图加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
+                                </Border>
                             </Grid>
                         </TabItem>
                         <TabItem Header="原理图">
                             <Grid Background="#FFFDF7" ClipToBounds="True">
                                 <local:GpuPreviewSurface x:Name="CompactSymbolCanvas" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                                         Style="{StaticResource ModelLoadingBlurStyle}"
                                                          Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
                                                          MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
                                                          LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                                <Border Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
+                                        Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
+                                    <ContentControl Content="原理图加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
+                                </Border>
                             </Grid>
                         </TabItem>
                         <TabItem Header="封装">
                             <Grid Background="#171717" ClipToBounds="True">
                                 <local:GpuPreviewSurface x:Name="CompactFootprintCanvas" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
+                                                         Style="{StaticResource ModelLoadingBlurStyle}"
                                                          Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
                                                          MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
                                                          LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                                <Border Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
+                                        Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
+                                    <ContentControl Content="PCB 封装加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
+                                </Border>
                             </Grid>
                         </TabItem>
                         <TabItem Header="3D">
-                            <Grid Background="#E8E8E8" ClipToBounds="True">
+                            <Grid Background="{DynamicResource WindowBrush}" ClipToBounds="True">
                                 <local:OpenGlModelPreviewHost x:Name="CompactThreeDPreview" />
-                                <Border x:Name="CompactThreeDLoadingOverlay" Background="#99FFFFFF" IsHitTestVisible="False" Visibility="Collapsed">
-                                    <TextBlock Text="3D 模型加载中" Foreground="#444444" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Border x:Name="CompactThreeDLoadingOverlay" Background="{DynamicResource LoadingOverlayBrush}" IsHitTestVisible="False" Visibility="Collapsed">
+                                    <ContentControl Content="3D 模型加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
                                 </Border>
                                 <StackPanel x:Name="CompactThreeDControls" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6" />
                             </Grid>
                         </TabItem>
                     </TabControl>
-                    <Border Grid.Row="2" Margin="8,30,8,8" Background="#66FFFFFF" IsHitTestVisible="False">
-                        <Border.Style>
-                            <Style TargetType="Border">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsLoadingSelectedModel}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Border.Style>
-                        <TextBlock Text="正在加载器件模型" Foreground="#555555" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
                 </Grid>
             </Border>
         </Grid>
 
-        <Border Grid.Row="3" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+        <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
             <Grid Margin="10,8">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <TextBlock Text="{Binding DisplayStatusMessage}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
@@ -729,5 +913,6 @@
             </Grid>
         </Border>
     </Grid>
+
     </Grid>
 </Window>
