@@ -7,15 +7,18 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
-    <ApplicationIcon>Assets\Tuoyuan.ico</ApplicationIcon>
-    <Product>拓元</Product>
-    <Company>拓元</Company>
+    <ApplicationIcon>Assets\Crdito.ico</ApplicationIcon>
+    <Product>CRDITO</Product>
+    <Company>CRDITO</Company>
     <Description>嘉立创器件库与 Altium Designer 的本地桥接工具</Description>
+    <Version>1.0.4</Version>
+    <AssemblyVersion>1.0.4.0</AssemblyVersion>
+    <FileVersion>1.0.4.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Remove="Assets\Tuoyuan.ico" />
-    <Resource Include="Assets\Tuoyuan.ico" />
+    <None Remove="Assets\Crdito.ico" />
+    <Resource Include="Assets\Crdito.ico" />
     <Using Remove="System.Drawing" />
     <Using Remove="System.Windows.Forms" />
     <PackageReference Include="Inlay.CAD.OCCT" Version="1.6.0" />

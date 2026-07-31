@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>CRDITO application icon</title>
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="#18232D"/>
+  <path d="M188 68H111C72 68 48 92 48 128S72 188 111 188H188"
+        fill="none"
+        stroke="#F5F7FA"
+        stroke-width="18"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+  <rect x="105" y="105" width="54" height="46" rx="10" fill="#2D8FC4"/>
+  <path d="M96 116H105M96 128H105M96 140H105M159 116H168M159 128H168M159 140H168"
+        fill="none"
+        stroke="#E3A23A"
+        stroke-width="6"
+        stroke-linecap="round"/>
+  <path d="M119 119H145V137H119Z" fill="#18232D"/>
+  <circle cx="188" cy="68" r="10" fill="#35A8E0"/>
+  <circle cx="188" cy="188" r="10" fill="#E3A23A"/>
+</svg>

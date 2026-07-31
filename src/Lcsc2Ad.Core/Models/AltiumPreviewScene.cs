@@ -25,6 +25,9 @@ public sealed record AltiumSchematicPreviewScene
     [JsonPropertyName("designator")]
     public AltiumPreviewText? Designator { get; init; }
 
+    [JsonPropertyName("comment")]
+    public AltiumPreviewText? Comment { get; init; }
+
     [JsonPropertyName("pins")]
     public IReadOnlyList<AltiumPreviewPin> Pins { get; init; } = [];
 

@@ -136,6 +136,8 @@ mod tests {
         );
         assert_eq!(scene["schematic"]["designator"]["location"]["y"], 1_500_000);
         assert_eq!(scene["schematic"]["designator"]["color_bgr"], 8_388_608);
+        assert_eq!(scene["schematic"]["comment"]["text"], "TEST");
+        assert_eq!(scene["schematic"]["comment"]["color_bgr"], 8_388_608);
         assert_eq!(scene["schematic"]["pins"].as_array().unwrap().len(), 1);
         assert_eq!(scene["footprint"]["pads"].as_array().unwrap().len(), 1);
         assert_eq!(scene["footprint"]["arcs"].as_array().unwrap().len(), 1);

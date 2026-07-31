@@ -8,16 +8,16 @@
 
 [Setup]
 AppId={{A9DA8DF5-26E1-4BB0-91E8-2F3F452A78AC}
-AppName=拓元
+AppName=CRDITO
 AppVersion=1.0.4
-AppPublisher=拓元
-DefaultDirName={autopf}\LCSC2AD
+AppPublisher=CRDITO
+DefaultDirName={autopf}\CRDITO
 ; Always show the directory page so the user can select any writable install path.
 DisableDirPage=no
-DefaultGroupName=LCSC2AD
+DefaultGroupName=CRDITO
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=LCSC2AD-Setup-1.0.4-win-x64
+OutputBaseFilename=CRDITO-Setup-1.0.4-win-x64
 Compression=lzma2/max
 SolidCompression=yes
 PrivilegesRequired=admin
@@ -47,8 +47,8 @@ Source: "{#SourceRoot}\samples\local-import\*"; DestDir: "{app}\samples\local-im
 Source: "{#SourceRoot}\artifacts\prerequisites\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
-Name: "{autoprograms}\拓元"; Filename: "{app}\Lcsc2Ad.App.exe"
-Name: "{autodesktop}\拓元"; Filename: "{app}\Lcsc2Ad.App.exe"; Tasks: desktopicon
+Name: "{autoprograms}\CRDITO"; Filename: "{app}\Lcsc2Ad.App.exe"
+Name: "{autodesktop}\CRDITO"; Filename: "{app}\Lcsc2Ad.App.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
@@ -56,7 +56,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 [Run]
 Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing Microsoft Visual C++ runtime..."; Flags: waituntilterminated; Check: VCRedistNeedsInstall
 Filename: "{commonappdata}\LCSC2AD\bridge\Lcsc2Ad.BridgeHost.exe"; Parameters: "install-extension --source ""{commonappdata}\LCSC2AD\bridge\ad-extension"""; StatusMsg: "Registering the Altium Designer extension..."; Flags: runhidden waituntilterminated
-Filename: "{app}\Lcsc2Ad.App.exe"; Description: "启动拓元"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Lcsc2Ad.App.exe"; Description: "启动 CRDITO"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{commonappdata}\LCSC2AD\bridge\Lcsc2Ad.BridgeHost.exe"; Parameters: "uninstall-extension"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "LCSC2ADExtensionUninstall"

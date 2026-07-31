@@ -165,15 +165,36 @@ public sealed class OpenGlModelPreviewHost : WindowsFormsHost
 
     private void OnPaint(object? sender, System.Windows.Forms.PaintEventArgs e)
     {
-        if (_program == 0 || _indexCount == 0 || _control.ClientSize.Width <= 0 || _control.ClientSize.Height <= 0)
+        if (!_control.IsHandleCreated || _control.ClientSize.Width <= 0 || _control.ClientSize.Height <= 0)
         {
             return;
         }
 
         _control.MakeCurrent();
         GL.Viewport(0, 0, _control.ClientSize.Width, _control.ClientSize.Height);
-        GL.ClearColor(0.91f, 0.91f, 0.91f, 1f);
+        // The GL child window must always clear and swap, even when no STEP scene
+        // has been uploaded yet. Returning before the clear leaves newly exposed
+        // pixels undefined after a resize and produces copies of neighbouring WPF
+        // controls inside the preview surface.
+        var hasScene = _program != 0 && _indexCount > 0;
+        if (hasScene)
+        {
+            GL.ClearColor(0.91f, 0.91f, 0.91f, 1f);
+        }
+        else
+        {
+            const float emptyBackground = 0x17 / 255f;
+            GL.ClearColor(emptyBackground, emptyBackground, emptyBackground, 1f);
+        }
+
         GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+
+        if (!hasScene)
+        {
+            _control.SwapBuffers();
+            return;
+        }
+
         GL.UseProgram(_program);
 
         var yawRadians = MathHelper.DegreesToRadians(_yaw);

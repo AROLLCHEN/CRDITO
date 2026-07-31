@@ -5,7 +5,7 @@
              UseLayoutRounding="True">
     <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
         <Grid Width="128" Height="36">
-            <TextBlock Text="TUOYUAN"
+            <TextBlock Text="CRDITO"
                        VerticalAlignment="Center"
                        FontFamily="Bahnschrift, Segoe UI Variable Display, Segoe UI"
                        FontSize="19"

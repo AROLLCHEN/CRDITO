@@ -5,6 +5,7 @@ using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -19,6 +20,7 @@ using LeyLine.IO;
 using Lcsc2Ad.App.Theming;
 using Lcsc2Ad.App.ViewModels;
 using Lcsc2Ad.Core.Models;
+using Lcsc2Ad.Core.Updates;
 using Lcsc2Ad.Ipc;
 using Lcsc2Ad.Persistence;
 using Lcsc2Ad.Providers.Models;
@@ -28,9 +30,14 @@ namespace Lcsc2Ad.App;
 public partial class MainWindow : Window
 {
     private static readonly BlurEffect LoadingBlurEffect = CreateLoadingBlurEffect();
+    private static readonly Version CurrentApplicationVersion =
+        typeof(MainWindow).Assembly.GetName().Version ?? new Version(1, 0, 4, 0);
     private readonly MainViewModel _viewModel = new();
     private readonly AppDataPaths _paths = new();
     private readonly HttpClient _productPhotoClient = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private readonly HttpClient _updateHttpClient = new() { Timeout = TimeSpan.FromMinutes(30) };
+    private readonly GitHubReleaseUpdateClient _updateClient;
+    private readonly CancellationTokenSource _updateLifetimeCancellation = new();
     private CancellationTokenSource? _threeDPreviewCancellation;
     private CancellationTokenSource? _productPhotoCancellation;
     private CancellationTokenSource? _selectionPreviewCancellation;
@@ -58,6 +65,8 @@ public partial class MainWindow : Window
     private readonly PreviewViewState _compactSymbolPreview = new();
     private readonly PreviewViewState _compactFootprintPreview = new();
     private readonly DispatcherTimer _preferencesSaveTimer;
+    private readonly DispatcherTimer _settingsMenuDismissTimer;
+    private int _settingsMenuOutsideTicks;
     private SymbolModel? _cachedSymbol;
     private FootprintModel? _cachedFootprint;
     private AltiumSchematicPreviewScene? _cachedAltiumSymbol;
@@ -66,6 +75,7 @@ public partial class MainWindow : Window
     private GpuPreviewSurface? _cachedFootprintCanvas;
     private int _cachedSymbolUnit;
     private double _cachedSymbolLabelZoom;
+    private string? _cachedSchematicDisplayProfile;
     private Size _cachedSymbolSize;
     private Size _cachedFootprintSize;
     private bool _cachedFootprintLabelsVisible;
@@ -112,18 +122,26 @@ public partial class MainWindow : Window
     private WindowPlacement _standardWindowPlacement = new(1180, 760, null, null, WindowState.Normal);
     private WindowPlacement _compactWindowPlacement = new(420, 620, null, null, WindowState.Normal);
     private bool _threeDLoading;
+    private bool _updateCheckInProgress;
+    private string? _promptedUpdateTag;
     private string _threeDReleaseStatus = "选择在线器件后加载 STEP 预览";
     private string? _threeDDebugStatus;
 
     public MainWindow()
     {
         InitializeComponent();
+        _updateClient = new GitHubReleaseUpdateClient(_updateHttpClient);
         DataContext = _viewModel;
         _preferencesSaveTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(500)
         };
         _preferencesSaveTimer.Tick += PreferencesSaveTimer_OnTick;
+        _settingsMenuDismissTimer = new DispatcherTimer(DispatcherPriority.Input)
+        {
+            Interval = TimeSpan.FromMilliseconds(100)
+        };
+        _settingsMenuDismissTimer.Tick += SettingsMenuDismissTimer_OnTick;
         _viewModel.PropertyChanged += ViewModel_OnPropertyChanged;
         PreviousSymbolUnitButton.Content = "◀";
         NextSymbolUnitButton.Content = "▶";
@@ -145,11 +163,15 @@ public partial class MainWindow : Window
             await _viewModel.InitializeAsync();
             RestoreUserInterfacePreferences(_viewModel.UserInterfacePreferences);
             _preferencesReady = true;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            _ = CheckForUpdatesAsync(showCurrentVersionMessage: false);
         };
         Closed += async (_, _) =>
         {
             _preferencesSaveTimer.Stop();
             _preferencesSaveTimer.Tick -= PreferencesSaveTimer_OnTick;
+            _settingsMenuDismissTimer.Stop();
+            _settingsMenuDismissTimer.Tick -= SettingsMenuDismissTimer_OnTick;
             CompositionTarget.Rendering -= ThreeDCompositionTarget_OnRendering;
             _threeDPreviewCancellation?.Cancel();
             _threeDPreviewCancellation?.Dispose();
@@ -157,6 +179,9 @@ public partial class MainWindow : Window
             _productPhotoCancellation?.Dispose();
             _selectionPreviewCancellation?.Cancel();
             _selectionPreviewCancellation?.Dispose();
+            _updateLifetimeCancellation.Cancel();
+            _updateLifetimeCancellation.Dispose();
+            _updateHttpClient.Dispose();
             _productPhotoClient.Dispose();
             _viewModel.PropertyChanged -= ViewModel_OnPropertyChanged;
             await _viewModel.DisposeAsync();
@@ -374,6 +399,108 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void CheckForUpdatesMenuItem_OnClick(object sender, RoutedEventArgs e) =>
+        await CheckForUpdatesAsync(showCurrentVersionMessage: true);
+
+    private async Task CheckForUpdatesAsync(bool showCurrentVersionMessage)
+    {
+        if (_updateCheckInProgress)
+        {
+            if (showCurrentVersionMessage)
+            {
+                MessageBox.Show(this, "正在检查更新，请稍候。", "CRDITO 更新", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+
+            return;
+        }
+
+        _updateCheckInProgress = true;
+        TopCheckForUpdatesMenuItem.IsEnabled = false;
+        TopCheckForUpdatesMenuItem.Header = "正在检查更新…";
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_updateLifetimeCancellation.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+
+        try
+        {
+            var result = await _updateClient.CheckAsync(CurrentApplicationVersion, timeout.Token);
+            if (!result.IsUpdateAvailable)
+            {
+                TopCheckForUpdatesMenuItem.Header = "检查更新";
+                if (showCurrentVersionMessage)
+                {
+                    MessageBox.Show(
+                        this,
+                        $"当前已是最新版本 {GitHubReleaseUpdateClient.FormatVersion(CurrentApplicationVersion)}。",
+                        "CRDITO 更新",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
+
+                return;
+            }
+
+            var latestVersion = GitHubReleaseUpdateClient.FormatVersion(result.LatestRelease.Version);
+            TopCheckForUpdatesMenuItem.Header = $"发现新版本 v{latestVersion}";
+            if (!showCurrentVersionMessage &&
+                string.Equals(_promptedUpdateTag, result.LatestRelease.TagName, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            _promptedUpdateTag = result.LatestRelease.TagName;
+            var updatesDirectory = System.IO.Path.Combine(_paths.Root, "updates");
+            var updateWindow = new UpdateWindow(
+                CurrentApplicationVersion,
+                result.LatestRelease,
+                (progress, cancellationToken) => _updateClient.DownloadInstallerAsync(
+                    result.LatestRelease,
+                    updatesDirectory,
+                    progress,
+                    cancellationToken))
+            {
+                Owner = this
+            };
+            updateWindow.ShowDialog();
+        }
+        catch (OperationCanceledException) when (_updateLifetimeCancellation.IsCancellationRequested)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+            TopCheckForUpdatesMenuItem.Header = "检查更新";
+            if (showCurrentVersionMessage)
+            {
+                MessageBox.Show(this, "检查更新超时，请稍后重试。", "CRDITO 更新", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidDataException or JsonException or UpdateSourceUnavailableException)
+        {
+            TopCheckForUpdatesMenuItem.Header = "检查更新";
+            if (showCurrentVersionMessage)
+            {
+                MessageBox.Show(
+                    this,
+                    $"无法检查更新：{exception.Message}",
+                    "CRDITO 更新",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+            else
+            {
+                Debug.WriteLine($"Automatic update check failed: {exception}");
+            }
+        }
+        finally
+        {
+            _updateCheckInProgress = false;
+            TopCheckForUpdatesMenuItem.IsEnabled = true;
+            if (Equals(TopCheckForUpdatesMenuItem.Header, "正在检查更新…"))
+            {
+                TopCheckForUpdatesMenuItem.Header = "检查更新";
+            }
+        }
+    }
+
     private void DatasheetButton_OnClick(object sender, RoutedEventArgs e)
     {
         var address = _viewModel.SelectedComponent?.DatasheetUrl;
@@ -512,6 +639,8 @@ public partial class MainWindow : Window
 
     private void SettingsMenu_OnSubmenuOpened(object sender, RoutedEventArgs e)
     {
+        _settingsMenuDismissTimer.Stop();
+        _settingsMenuOutsideTicks = 0;
         TopAlwaysOnTopMenuItem.IsChecked = Topmost;
         TopAutoCompactMenuItem.IsChecked = _autoCompactWhenAlwaysOnTop;
         RefreshThemeMenuChecks();
@@ -533,6 +662,43 @@ public partial class MainWindow : Window
         _themeName = ThemeManager.Apply(requestedTheme);
         RefreshThemeMenuChecks();
         ScheduleUserInterfacePreferenceSave();
+        StartSettingsMenuAutoDismiss();
+    }
+
+    private void StartSettingsMenuAutoDismiss()
+    {
+        _settingsMenuOutsideTicks = 0;
+        _settingsMenuDismissTimer.Start();
+    }
+
+    private void SettingsMenuDismissTimer_OnTick(object? sender, EventArgs e)
+    {
+        var pointerInsideSettingsMenu = TopSettingsMenuItem.IsMouseOver ||
+                                        TopThemeMenuItem.IsMouseOver ||
+                                        TopSystemThemeMenuItem.IsMouseOver ||
+                                        TopLightThemeMenuItem.IsMouseOver ||
+                                        TopDarkThemeMenuItem.IsMouseOver ||
+                                        TopSchematicDisplayMenuItem.IsMouseOver ||
+                                        TopSchematicDesignatorMenuItem.IsMouseOver ||
+                                        TopSchematicCommentMenuItem.IsMouseOver ||
+                                        TopSchematicPinNamesMenuItem.IsMouseOver ||
+                                        TopSchematicPinNumbersMenuItem.IsMouseOver;
+        if (pointerInsideSettingsMenu)
+        {
+            _settingsMenuOutsideTicks = 0;
+            return;
+        }
+
+        if (++_settingsMenuOutsideTicks < 2)
+        {
+            return;
+        }
+
+        _settingsMenuDismissTimer.Stop();
+        _settingsMenuOutsideTicks = 0;
+        TopThemeMenuItem.IsSubmenuOpen = false;
+        TopSchematicDisplayMenuItem.IsSubmenuOpen = false;
+        TopSettingsMenuItem.IsSubmenuOpen = false;
     }
 
     private void RefreshThemeMenuChecks()
@@ -661,7 +827,7 @@ public partial class MainWindow : Window
         {
             MessageBox.Show(
                 this,
-                "未找到 AD 扩展安装文件。请重新安装拓元，或确认安装目录中的 bridge\\ad-extension 文件完整。",
+                "未找到 AD 扩展安装文件。请重新安装 CRDITO，或确认安装目录中的 bridge\\ad-extension 文件完整。",
                 "无法注册 AD 脚本",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -677,7 +843,7 @@ public partial class MainWindow : Window
                 : $"已更新 {result.ExtensionRegistration.UpdatedRegistryCount} 个 AD 扩展配置。";
             var bridgeMessage = result.HasBridgeProject && result.HasBridgeHost
                 ? $"已刷新 {result.RefreshedBridgeFileCount} 个本地桥接文件。"
-                : "桥接脚本或宿主文件不完整，请重新安装拓元。";
+                : "桥接脚本或宿主文件不完整，请重新安装 CRDITO。";
             MessageBox.Show(
                 this,
                 $"{registrationMessage}{Environment.NewLine}{bridgeMessage}{Environment.NewLine}{Environment.NewLine}请完全退出并重新启动 Altium Designer 后再执行放置。",
@@ -748,6 +914,8 @@ public partial class MainWindow : Window
         {
             _viewModel.ShowSchematicPinNumbers = TopSchematicPinNumbersMenuItem.IsChecked;
         }
+
+        StartSettingsMenuAutoDismiss();
     }
 
     private void ShortcutSettingsMenuItem_OnClick(object sender, RoutedEventArgs e)
@@ -1341,6 +1509,16 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (e.PropertyName is nameof(MainViewModel.ShowSchematicDesignator) or
+            nameof(MainViewModel.ShowSchematicComment) or
+            nameof(MainViewModel.ShowSchematicPinNames) or
+            nameof(MainViewModel.ShowSchematicPinNumbers))
+        {
+            _cachedSchematicDisplayProfile = null;
+            DrawPreviews();
+            QueuePreviewRedrawAfterLayout();
+        }
+
     }
 
     private bool IsCurrentSelection(CancellationTokenSource cancellation, ComponentRecord? component) =>
@@ -1845,6 +2023,14 @@ public partial class MainWindow : Window
         var footprintCanvas = ActiveFootprintCanvas;
         var symbolPreview = PreviewStateFor(symbolCanvas);
         var footprintPreview = PreviewStateFor(footprintCanvas);
+        var schematicDisplay = new AltiumSchematicDisplayOptions
+        {
+            ShowDesignator = _viewModel.ShowSchematicDesignator,
+            ShowComment = _viewModel.ShowSchematicComment,
+            ShowPinNames = _viewModel.ShowSchematicPinNames,
+            ShowPinNumbers = _viewModel.ShowSchematicPinNumbers
+        };
+        var schematicDisplayProfile = schematicDisplay.ToProfileKey();
         if (_viewModel.SelectedComponent is { Symbol: { } symbol } component)
         {
             var altiumSymbol = component.PreviewScene?.Schematic;
@@ -1858,18 +2044,35 @@ public partial class MainWindow : Window
             var labelZoom = Math.Round(symbolPreview.TargetZoom, 2);
             if (!ReferenceEquals(symbol, _cachedSymbol) || !ReferenceEquals(symbolCanvas, _cachedSymbolCanvas) ||
                 !ReferenceEquals(altiumSymbol, _cachedAltiumSymbol) || _cachedSymbolUnit != _selectedSymbolUnit ||
-                size != _cachedSymbolSize || _cachedSymbolLabelZoom != labelZoom)
+                size != _cachedSymbolSize || _cachedSymbolLabelZoom != labelZoom ||
+                !string.Equals(_cachedSchematicDisplayProfile, schematicDisplayProfile, StringComparison.Ordinal))
             {
                 if (altiumSymbol is not null)
                 {
                     symbolCanvas.SetScene(
                         schematic: true,
-                        drawing => DrawAltiumSymbol(drawing, symbolCanvas, altiumSymbol, _selectedSymbolUnit, labelZoom));
+                        drawing => DrawAltiumSymbol(
+                            drawing,
+                            symbolCanvas,
+                            component,
+                            altiumSymbol,
+                            _selectedSymbolUnit,
+                            labelZoom,
+                            schematicDisplay));
                 }
                 else
                 {
                     var page = SymbolUnitProjection.ForUnit(symbol, _selectedSymbolUnit);
-                    symbolCanvas.SetScene(schematic: true, drawing => DrawSymbol(drawing, symbolCanvas, component, page, _selectedSymbolUnit, labelZoom));
+                    symbolCanvas.SetScene(
+                        schematic: true,
+                        drawing => DrawSymbol(
+                            drawing,
+                            symbolCanvas,
+                            component,
+                            page,
+                            _selectedSymbolUnit,
+                            labelZoom,
+                            schematicDisplay));
                 }
                 _cachedSymbol = symbol;
                 _cachedAltiumSymbol = altiumSymbol;
@@ -1877,6 +2080,7 @@ public partial class MainWindow : Window
                 _cachedSymbolUnit = _selectedSymbolUnit;
                 _cachedSymbolSize = size;
                 _cachedSymbolLabelZoom = labelZoom;
+                _cachedSchematicDisplayProfile = schematicDisplayProfile;
             }
         }
         else
@@ -1891,6 +2095,7 @@ public partial class MainWindow : Window
                 _cachedSymbol = null;
                 _cachedAltiumSymbol = null;
                 _cachedSymbolCanvas = null;
+                _cachedSchematicDisplayProfile = null;
             }
         }
 
@@ -2675,17 +2880,20 @@ public partial class MainWindow : Window
     private static void DrawAltiumSymbol(
         DrawingContext drawing,
         GpuPreviewSurface canvas,
+        ComponentRecord component,
         AltiumSchematicPreviewScene scene,
         int unitIndex,
-        double effectiveZoom)
+        double effectiveZoom,
+        AltiumSchematicDisplayOptions display)
     {
         var bounds = CalculateAltiumSymbolBounds(scene, unitIndex);
         var map = CreateAltiumTransform(canvas, bounds, 72, new PreviewViewState());
         var pins = scene.Pins.Where(pin => BelongsToPart(pin.Part, unitIndex)).ToArray();
         var labelFontSize = DetermineAltiumSymbolLabelFontSize(pins, map, effectiveZoom);
         var showPinLabels = labelFontSize * effectiveZoom >= 5.5;
+        var isTwoPinPassive = IsTwoPinPassiveSymbol(scene);
 
-        if (scene.Designator is { Text.Length: > 0 } designator)
+        if (display.ShowDesignator && scene.Designator is { Text.Length: > 0 } designator)
         {
             // The reference is an overlay in the preview. It must not expand
             // the geometry viewport or make small symbols appear tiny.
@@ -2702,6 +2910,33 @@ public partial class MainWindow : Window
                 fontSize,
                 anchor.X,
                 Math.Max(4, anchor.Y - fontSize - clearance));
+        }
+
+        if (display.ShowComment)
+        {
+            var comment = scene.Comment;
+            var commentText = comment?.Text;
+            if (string.IsNullOrWhiteSpace(commentText) || commentText == "*")
+            {
+                commentText = component.ManufacturerPartNumber;
+            }
+
+            if (!string.IsNullOrWhiteSpace(commentText))
+            {
+                var referenceBounds = CalculateAltiumReferenceBounds(scene, unitIndex, bounds);
+                var top = map(new AltiumPreviewPoint(referenceBounds.MinimumX, referenceBounds.MaximumY));
+                var bottom = map(new AltiumPreviewPoint(referenceBounds.MinimumX, referenceBounds.MinimumY));
+                var bodyHeight = Math.Abs(bottom.Y - top.Y);
+                var fontSize = Math.Clamp(bodyHeight * 0.16, 7, 13);
+                var clearance = Math.Clamp(bodyHeight * 0.05, 2.5, 6);
+                DrawText(
+                    drawing,
+                    commentText,
+                    comment is null ? Brushes.Navy : BrushFromBgr(comment.ColorBgr),
+                    fontSize,
+                    bottom.X,
+                    Math.Min(canvas.ActualHeight - fontSize - 4, bottom.Y + clearance));
+            }
         }
 
         foreach (var rectangle in scene.Rectangles.Where(item => BelongsToPart(item.Part, unitIndex)))
@@ -2753,7 +2988,14 @@ public partial class MainWindow : Window
             AddLine(drawing, root, connection, BrushFromBgr(pin.ColorBgr), 1.2);
             if (showPinLabels)
             {
-                DrawAltiumPinLabels(drawing, pin, root, connection, labelFontSize);
+                DrawAltiumPinLabels(
+                    drawing,
+                    pin,
+                    root,
+                    connection,
+                    labelFontSize,
+                    display.ShowPinNames && (!isTwoPinPassive || pin.ShowName),
+                    display.ShowPinNumbers && (!isTwoPinPassive || pin.ShowDesignator));
             }
         }
     }
@@ -3074,17 +3316,19 @@ public partial class MainWindow : Window
         AltiumPreviewPin pin,
         Point root,
         Point connection,
-        double fontSize)
+        double fontSize,
+        bool showName,
+        bool showNumber)
     {
         var numberBrush = BrushFromBgr(pin.ColorBgr);
         var nameBrush = BrushFromBgr(pin.ColorBgr);
         var midpoint = new Point((root.X + connection.X) / 2, (root.Y + connection.Y) / 2);
-        if (pin.ShowDesignator)
+        if (showNumber && !string.IsNullOrWhiteSpace(pin.Designator))
         {
             var width = EstimateTextWidth(pin.Designator, fontSize, bold: true);
             DrawText(drawing, pin.Designator, numberBrush, fontSize, midpoint.X - width / 2, midpoint.Y - fontSize - 2);
         }
-        if (!pin.ShowName || string.IsNullOrWhiteSpace(pin.Name))
+        if (!showName || string.IsNullOrWhiteSpace(pin.Name))
         {
             return;
         }
@@ -3105,6 +3349,22 @@ public partial class MainWindow : Window
                 DrawText(drawing, pin.Name, nameBrush, fontSize, root.X - fontSize * 0.65, root.Y - gap, rotationDegrees: 90);
                 break;
         }
+    }
+
+    private static bool IsTwoPinPassiveSymbol(AltiumSchematicPreviewScene scene)
+    {
+        if (scene.Pins.Count != 2)
+        {
+            return false;
+        }
+
+        var designator = scene.Designator?.Text.Trim().ToUpperInvariant();
+        if (string.IsNullOrEmpty(designator) || designator[0] is not ('R' or 'C' or 'L'))
+        {
+            return false;
+        }
+
+        return designator.Skip(1).All(character => character == '?' || char.IsAsciiDigit(character));
     }
 
     private static bool ShouldShowAltiumPadLabels(
@@ -3664,7 +3924,14 @@ public partial class MainWindow : Window
         ]);
     }
 
-    private static void DrawSymbol(DrawingContext drawing, GpuPreviewSurface canvas, ComponentRecord component, SymbolModel model, int unitIndex, double effectiveZoom)
+    private static void DrawSymbol(
+        DrawingContext drawing,
+        GpuPreviewSurface canvas,
+        ComponentRecord component,
+        SymbolModel model,
+        int unitIndex,
+        double effectiveZoom,
+        AltiumSchematicDisplayOptions display)
     {
         var map = CreateTransform(canvas, model.BoundingBox, 72, new PreviewViewState());
         var symbolBrush = new SolidColorBrush(Color.FromRgb(0, 128, 128));
@@ -3676,8 +3943,14 @@ public partial class MainWindow : Window
             ? new Point(expandedBody.Left, expandedBody.Top)
             : map(new PointUm(model.BoundingBox.MinimumX, model.BoundingBox.MaximumY));
         var titleBrush = new SolidColorBrush(Color.FromRgb(0, 64, 128));
-        DrawText(drawing, model.UnitCount == 1 ? "U?" : $"U?{UnitSuffix(unitIndex)}", titleBrush, 11, titleAnchor.X, Math.Max(4, titleAnchor.Y - 35));
-        DrawText(drawing, component.ManufacturerPartNumber, titleBrush, 11, titleAnchor.X, Math.Max(20, titleAnchor.Y - 20));
+        if (display.ShowDesignator)
+        {
+            DrawText(drawing, model.UnitCount == 1 ? "U?" : $"U?{UnitSuffix(unitIndex)}", titleBrush, 11, titleAnchor.X, Math.Max(4, titleAnchor.Y - 35));
+        }
+        if (display.ShowComment)
+        {
+            DrawText(drawing, component.ManufacturerPartNumber, titleBrush, 11, titleAnchor.X, Math.Max(20, titleAnchor.Y - 20));
+        }
 
         foreach (var line in model.Lines)
         {
@@ -3710,11 +3983,19 @@ public partial class MainWindow : Window
             };
             if (showPinLabels)
             {
-                DrawPinLabels(drawing, pin, connection, inner, labelFontSize, nameMaxWidth);
+                DrawPinLabels(
+                    drawing,
+                    pin,
+                    connection,
+                    inner,
+                    labelFontSize,
+                    nameMaxWidth,
+                    display.ShowPinNames,
+                    display.ShowPinNumbers);
             }
         }
 
-        if (!showPinLabels && model.Pins.Count > 0)
+        if (!showPinLabels && model.Pins.Count > 0 && (display.ShowPinNames || display.ShowPinNumbers))
         {
             DrawText(
                 drawing,
@@ -4020,7 +4301,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private static void DrawPinLabels(DrawingContext drawing, SymbolPin pin, Point connection, Point inner, double fontSize, double nameMaxWidth)
+    private static void DrawPinLabels(
+        DrawingContext drawing,
+        SymbolPin pin,
+        Point connection,
+        Point inner,
+        double fontSize,
+        double nameMaxWidth,
+        bool showName,
+        bool showNumber)
     {
         var numberBrush = new SolidColorBrush(Color.FromRgb(128, 0, 0));
         var nameBrush = new SolidColorBrush(Color.FromRgb(32, 32, 32));
@@ -4032,20 +4321,44 @@ public partial class MainWindow : Window
         switch (pin.Orientation)
         {
             case PinOrientation.Right:
-                DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X - numberWidth / 2, midpoint.Y - fontSize - 2);
-                DrawText(drawing, pinName, nameBrush, fontSize, inner.X + labelGap, inner.Y - fontSize * 0.75, TextAlignment.Left, nameMaxWidth);
+                if (showNumber)
+                {
+                    DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X - numberWidth / 2, midpoint.Y - fontSize - 2);
+                }
+                if (showName)
+                {
+                    DrawText(drawing, pinName, nameBrush, fontSize, inner.X + labelGap, inner.Y - fontSize * 0.75, TextAlignment.Left, nameMaxWidth);
+                }
                 break;
             case PinOrientation.Left:
-                DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X - numberWidth / 2, midpoint.Y - fontSize - 2);
-                DrawText(drawing, pinName, nameBrush, fontSize, inner.X - nameMaxWidth - labelGap, inner.Y - fontSize * 0.75, TextAlignment.Right, nameMaxWidth);
+                if (showNumber)
+                {
+                    DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X - numberWidth / 2, midpoint.Y - fontSize - 2);
+                }
+                if (showName)
+                {
+                    DrawText(drawing, pinName, nameBrush, fontSize, inner.X - nameMaxWidth - labelGap, inner.Y - fontSize * 0.75, TextAlignment.Right, nameMaxWidth);
+                }
                 break;
             case PinOrientation.Up:
-                DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X + 4, midpoint.Y - fontSize * 0.75);
-                DrawText(drawing, pinName, nameBrush, fontSize, inner.X - fontSize * 0.65, inner.Y - nameWidth - 5, rotationDegrees: -90);
+                if (showNumber)
+                {
+                    DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X + 4, midpoint.Y - fontSize * 0.75);
+                }
+                if (showName)
+                {
+                    DrawText(drawing, pinName, nameBrush, fontSize, inner.X - fontSize * 0.65, inner.Y - nameWidth - 5, rotationDegrees: -90);
+                }
                 break;
             default:
-                DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X + 4, midpoint.Y - fontSize * 0.75);
-                DrawText(drawing, pinName, nameBrush, fontSize, inner.X - fontSize * 0.65, inner.Y + 4, rotationDegrees: 90);
+                if (showNumber)
+                {
+                    DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X + 4, midpoint.Y - fontSize * 0.75);
+                }
+                if (showName)
+                {
+                    DrawText(drawing, pinName, nameBrush, fontSize, inner.X - fontSize * 0.65, inner.Y + 4, rotationDegrees: 90);
+                }
                 break;
         }
     }

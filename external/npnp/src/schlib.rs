@@ -95,6 +95,14 @@ pub fn build_preview_scene_from_payload(payload: &Value, component_name: &str) -
             },
             "color_bgr": 8388608
         },
+        "comment": {
+            "text": component.comment_text,
+            "location": {
+                "x": component.comment_location.x_raw,
+                "y": component.comment_location.y_raw
+            },
+            "color_bgr": 8388608
+        },
         "pins": component.pins.iter().map(|pin| serde_json::json!({
             "designator": pin.designator,
             "name": pin.name,
@@ -418,7 +426,10 @@ fn build_component(
         .filter(|value| !value.trim().is_empty())
         .or_else(|| root_attrs.get("NAME").cloned())
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "*".to_string());
+        .unwrap_or_else(|| {
+            let fallback = component_name.trim();
+            if fallback.is_empty() { "*" } else { fallback }.to_string()
+        });
     let parameters = metadata
         .parameters
         .iter()

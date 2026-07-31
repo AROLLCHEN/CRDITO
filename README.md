@@ -1,6 +1,6 @@
-# LCSC2AD
+# CRDITO
 
-LCSC2AD 是一个 Windows 桌面工具，用于搜索嘉立创/LCSC 器件，预览原理图、PCB 封装和 3D 模型，并导出可供 Altium Designer 使用的库文件。
+CRDITO 是一个 Windows 桌面工具，用于搜索嘉立创/LCSC 器件，预览原理图、PCB 封装和 3D 模型，并导出可供 Altium Designer 使用的库文件。
 
 ## 功能
 
@@ -10,12 +10,13 @@ LCSC2AD 是一个 Windows 桌面工具，用于搜索嘉立创/LCSC 器件，预
 - 严格校验引脚、焊盘、模型和库文件
 - 通过 AD 扩展直接放置器件并更新统一库
 - 支持本地 EasyEDA 数据导入
+- 支持从 GitHub Release 在线检查、校验并安装新版本
 
 ## 下载
 
-当前版本：[拓元 1.0.4](https://github.com/AROLLCHEN/LCSC2AD/releases/tag/v1.0.4)
+当前版本：[CRDITO 1.0.4](https://github.com/AROLLCHEN/LCSC2AD/releases/tag/v1.0.4)
 
-直接下载：[LCSC2AD-Setup-1.0.4-win-x64.exe](https://github.com/AROLLCHEN/LCSC2AD/releases/download/v1.0.4/LCSC2AD-Setup-1.0.4-win-x64.exe)
+现有 1.0.4 安装包：[LCSC2AD-Setup-1.0.4-win-x64.exe](https://github.com/AROLLCHEN/LCSC2AD/releases/download/v1.0.4/LCSC2AD-Setup-1.0.4-win-x64.exe)
 
 安装包适用于 Windows 10/11 x64，已包含 .NET、NPNP、OCC、VC++ 运行库和 AD 扩展。安装时可自由选择目录，需要管理员权限。Altium Designer 本体不包含在安装包中。
 
