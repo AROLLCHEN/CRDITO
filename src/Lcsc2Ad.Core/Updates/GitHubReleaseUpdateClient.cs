@@ -20,7 +20,7 @@ public sealed class GitHubReleaseUpdateClient
     public GitHubReleaseUpdateClient(
         HttpClient httpClient,
         string owner = "AROLLCHEN",
-        string repository = "LCSC2AD")
+        string repository = "CRDITO")
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _owner = string.IsNullOrWhiteSpace(owner) ? throw new ArgumentException("GitHub 所有者不能为空。", nameof(owner)) : owner;
