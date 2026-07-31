@@ -31,7 +31,7 @@ public partial class MainWindow : Window
 {
     private static readonly BlurEffect LoadingBlurEffect = CreateLoadingBlurEffect();
     private static readonly Version CurrentApplicationVersion =
-        typeof(MainWindow).Assembly.GetName().Version ?? new Version(1, 0, 4, 0);
+        typeof(MainWindow).Assembly.GetName().Version ?? new Version(1, 0, 5, 0);
     private readonly MainViewModel _viewModel = new();
     private readonly AppDataPaths _paths = new();
     private readonly HttpClient _productPhotoClient = new() { Timeout = TimeSpan.FromSeconds(20) };

@@ -9,7 +9,7 @@
 [Setup]
 AppId={{A9DA8DF5-26E1-4BB0-91E8-2F3F452A78AC}
 AppName=CRDITO
-AppVersion=1.0.4
+AppVersion=1.0.5
 AppPublisher=CRDITO
 DefaultDirName={autopf}\CRDITO
 ; Always show the directory page so the user can select any writable install path.
@@ -17,7 +17,7 @@ DisableDirPage=no
 DefaultGroupName=CRDITO
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=CRDITO-Setup-1.0.4-win-x64
+OutputBaseFilename=CRDITO-Setup-1.0.5-win-x64
 Compression=lzma2/max
 SolidCompression=yes
 PrivilegesRequired=admin

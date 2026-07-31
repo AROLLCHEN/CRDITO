@@ -212,7 +212,7 @@ public static class AltiumExtensionInstaller
             ["LongDescription"] = "Resident local bridge for validated library generation and native schematic placement.",
             ["SmallImage"] = string.Empty,
             ["LargeImage"] = string.Empty,
-            ["Version"] = "1.0.4.0",
+            ["Version"] = "1.0.5.0",
             ["VersionGuid"] = "387AFD73-E269-4549-A816-97B355A31864",
             ["ReleasedDate"] = now,
             ["ReleaseNotes"] = string.Empty,
