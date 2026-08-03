@@ -3,11 +3,11 @@ use std::collections::HashMap;
 
 use crate::error::{AppError, Result};
 use crate::pcblib::{
-    CoordPoint, LAYER_BOTTOM, LAYER_BOTTOM_OVERLAY, LAYER_MECHANICAL_1, LAYER_MECHANICAL_2,
-    LAYER_MECHANICAL_5, LAYER_MECHANICAL_6, LAYER_MECHANICAL_9, LAYER_MULTI, LAYER_TOP,
-    LAYER_TOP_OVERLAY, PAD_HOLE_ROUND, PAD_HOLE_SLOT, PAD_HOLE_SQUARE, PAD_SHAPE_OCTAGONAL,
-    PAD_SHAPE_RECTANGULAR, PAD_SHAPE_ROUND, PAD_SHAPE_ROUNDED_RECTANGLE, PcbArc, PcbComponent,
-    PcbComponentBody, PcbExtendedPrimitiveInfo, PcbLibrary, PcbModel, PcbPad, PcbRegion, PcbTrack,
+    CoordPoint, LAYER_BOTTOM, LAYER_BOTTOM_OVERLAY, LAYER_BOTTOM_SOLDER, LAYER_MECHANICAL_1,
+    LAYER_MECHANICAL_2, LAYER_MECHANICAL_5, LAYER_MECHANICAL_6, LAYER_MECHANICAL_9, LAYER_MULTI,
+    LAYER_TOP, LAYER_TOP_OVERLAY, LAYER_TOP_SOLDER, PAD_HOLE_ROUND, PAD_HOLE_SLOT, PAD_HOLE_SQUARE,
+    PAD_SHAPE_OCTAGONAL, PAD_SHAPE_RECTANGULAR, PAD_SHAPE_ROUND, PAD_SHAPE_ROUNDED_RECTANGLE,
+    PcbArc, PcbComponent, PcbComponentBody, PcbLibrary, PcbModel, PcbPad, PcbRegion, PcbTrack,
     stable_guid,
 };
 use crate::util::{nested_string, sanitize_filename, value_to_string};
@@ -19,6 +19,9 @@ const CIRCLE_SEGMENTS: usize = 32;
 const PATH_ARC_SEGMENT_DEGREES: f64 = 10.0;
 const ROUNDED_RECT_CORNER_SEGMENTS: usize = 8;
 const RECT_EDGE_TOLERANCE_UNITS: f64 = 0.01;
+const CUSTOM_PAD_SYMMETRY_TOLERANCE_UNITS: f64 = 0.1;
+const CUSTOM_PAD_EDGE_APPROXIMATION_UNITS: f64 = 0.25;
+const CUSTOM_PAD_MAX_BAND_SUBDIVISIONS: usize = 64;
 const DEFAULT_CORNER_RADIUS_PERCENTAGE: u8 = 25;
 const MIN_COMPONENT_BODY_HEIGHT_MM: f64 = 0.2;
 const CUSTOM_PAD_HOTSPOT_UNITS: f64 = 2.3792;
@@ -54,13 +57,11 @@ pub fn build_pcblib_from_payload(
                 }
                 let mut x = row_f64(row, 6, 0.0);
                 let mut y = row_f64(row, 7, 0.0);
-                let explicit_placement_rotation = normalize_angle(row_f64(row, 8, 0.0));
-                let has_explicit_placement_rotation = explicit_placement_rotation != 0.0;
-                let rotation = if has_explicit_placement_rotation {
-                    explicit_placement_rotation
-                } else {
-                    normalize_angle(row_f64(row, 14, 0.0))
-                };
+                // Item 8 is always the copper-pad orientation. Item 14 is the
+                // drill direction relative to that pad. Zero is a valid pad
+                // angle, not a marker for an alternate record layout.
+                let rotation = normalize_angle(row_f64(row, 8, 0.0));
+                let drill_direction = normalize_angle(row_f64(row, 14, 0.0));
                 let (hole, hole_slot, hole_shape) = parse_pad_hole(row.get(11))
                     .or_else(|| parse_pad_hole(row.get(9)))
                     .unwrap_or_else(|| (0.0, 0.0, "ROUND".to_string()));
@@ -100,12 +101,6 @@ pub fn build_pcblib_from_payload(
                 if height <= 0.0 {
                     height = width;
                 }
-                // EasyEDA Pro uses two PAD layouts. Legacy rows keep item 8 at zero,
-                // store the effective angle in item 14, and provide page-aligned sizes.
-                // Newer rows put the placement angle in item 8 and keep local sizes.
-                if !has_explicit_placement_rotation && is_quarter_turn(rotation) {
-                    std::mem::swap(&mut width, &mut height);
-                }
                 pads.push(PadRaw {
                     designator,
                     x,
@@ -116,6 +111,7 @@ pub fn build_pcblib_from_payload(
                     hole_slot: hole_slot.max(hole),
                     hole_shape,
                     rotation,
+                    drill_direction,
                     layer_code,
                     shape,
                     polygon_points,
@@ -397,13 +393,19 @@ pub fn build_pcblib_from_payload(
 
     let mut pad_shape_regions = Vec::new();
     let mut custom_mask_regions = Vec::new();
-    let mut custom_mask_expansions = Vec::new();
 
     for pad_raw in pads {
         let hole_mm = easy_units_to_mm(pad_raw.hole);
         let is_custom_poly = hole_mm <= 0.000_001
             && pad_raw.shape.eq_ignore_ascii_case("POLY")
             && pad_raw.polygon_points.is_some();
+        let custom_pad_parts = if is_custom_poly {
+            capsule_tail_pad_parts(&pad_raw)
+                .map(Vec::from)
+                .or_else(|| polygon_pad_parts(&pad_raw))
+        } else {
+            None
+        };
         let (shape, width, height, rotation) = if is_custom_poly {
             (
                 PAD_SHAPE_ROUND,
@@ -416,48 +418,70 @@ pub fn build_pcblib_from_payload(
                 map_pad_shape(&pad_raw.shape, pad_raw.width, pad_raw.height),
                 pad_raw.width,
                 pad_raw.height,
-                normalize_angle(pad_raw.rotation),
+                normalize_symmetric_angle(pad_raw.rotation),
             )
         };
-        push_pad(
-            &mut component,
-            &pad_raw,
-            pad_raw.x,
-            pad_raw.y,
-            width,
-            height,
-            rotation,
-            shape,
-            if is_custom_poly {
-                0
-            } else {
-                raw_from_mils(DEFAULT_PAD_SOLDER_MASK_EXPANSION_MIL)
-            },
-        );
-
-        if let Some(region_outline) = pad_outline_region(&pad_raw) {
-            pad_shape_regions.push(PcbRegion {
-                layer: LAYER_MECHANICAL_9,
-                outline: region_outline.clone(),
-                kind: 0,
-                net: None,
-                unique_id: None,
-                name: Some(" ".to_string()),
-                is_locked: false,
-                is_tenting_top: false,
-                is_tenting_bottom: false,
-                is_keepout: false,
-                additional_params: pad_shape_region_params("MECHANICAL9"),
-            });
-            let mask_expansion = if is_custom_poly {
+        if let Some(parts) = &custom_pad_parts {
+            let mask_expansion_raw = raw_from_mils(
                 pad_raw
                     .custom_mask_expansion_units
-                    .unwrap_or(CUSTOM_PAD_HOTSPOT_UNITS)
-            } else {
-                0.0
-            };
-            if is_custom_poly {
-                for (mask_layer, v7_layer_name) in mask_region_layers(pad_raw.layer_code, hole_mm) {
+                    .unwrap_or(DEFAULT_PAD_SOLDER_MASK_EXPANSION_MIL),
+            );
+            for part in parts {
+                push_pad(
+                    &mut component,
+                    &pad_raw,
+                    part.x,
+                    part.y,
+                    part.width,
+                    part.height,
+                    0.0,
+                    part.shape,
+                    mask_expansion_raw,
+                );
+                if let Some(pad) = component.pads.last_mut() {
+                    pad.corner_radius_percentage = part.corner_radius_percentage;
+                }
+            }
+        } else {
+            push_pad(
+                &mut component,
+                &pad_raw,
+                pad_raw.x,
+                pad_raw.y,
+                width,
+                height,
+                rotation,
+                shape,
+                if is_custom_poly {
+                    0
+                } else {
+                    raw_from_mils(DEFAULT_PAD_SOLDER_MASK_EXPANSION_MIL)
+                },
+            );
+        }
+
+        if let Some(region_outline) = pad_outline_region(&pad_raw) {
+            if custom_pad_parts.is_some() {
+                // The connected pads own both copper and mask. Adding an
+                // overlapping copper Region here would create a No Net object.
+            } else if is_custom_poly {
+                pad_shape_regions.push(PcbRegion {
+                    layer: LAYER_MECHANICAL_9,
+                    outline: region_outline.clone(),
+                    kind: 0,
+                    net: None,
+                    unique_id: None,
+                    name: Some(" ".to_string()),
+                    is_locked: false,
+                    is_tenting_top: false,
+                    is_tenting_bottom: false,
+                    is_keepout: false,
+                    additional_params: pad_shape_region_params("MECHANICAL9"),
+                });
+                for (mask_layer, v7_layer_name) in
+                    solder_mask_region_layers(pad_raw.layer_code, hole_mm)
+                {
                     custom_mask_regions.push(PcbRegion {
                         layer: mask_layer,
                         outline: region_outline.clone(),
@@ -471,8 +495,21 @@ pub fn build_pcblib_from_payload(
                         is_keepout: false,
                         additional_params: pad_shape_region_params(v7_layer_name),
                     });
-                    custom_mask_expansions.push(mask_expansion);
                 }
+            } else {
+                pad_shape_regions.push(PcbRegion {
+                    layer: LAYER_MECHANICAL_9,
+                    outline: region_outline,
+                    kind: 0,
+                    net: None,
+                    unique_id: None,
+                    name: Some(" ".to_string()),
+                    is_locked: false,
+                    is_tenting_top: false,
+                    is_tenting_bottom: false,
+                    is_keepout: false,
+                    additional_params: pad_shape_region_params("MECHANICAL9"),
+                });
             }
         }
     }
@@ -559,30 +596,8 @@ pub fn build_pcblib_from_payload(
             });
         }
     }
-    let mask_region_start = component.pads.len()
-        + component.tracks.len()
-        + component.arcs.len()
-        + component.regions.len()
-        + pad_shape_regions.len();
     component.regions.extend(pad_shape_regions);
     component.regions.extend(custom_mask_regions);
-    for (offset, expansion_units) in custom_mask_expansions.into_iter().enumerate() {
-        component
-            .extended_primitive_information
-            .push(PcbExtendedPrimitiveInfo {
-                primitive_index: mask_region_start + offset,
-                object_name: "Region".to_string(),
-                params: vec![
-                    ("TYPE".to_string(), "Mask".to_string()),
-                    ("SOLDERMASKEXPANSIONMODE".to_string(), "Manual".to_string()),
-                    (
-                        "SOLDERMASKEXPANSION_MANUAL".to_string(),
-                        format!("{expansion_units:.3}mil"),
-                    ),
-                    ("PASTEMASKEXPANSIONMODE".to_string(), "None".to_string()),
-                ],
-            });
-    }
 
     let mut library = PcbLibrary::default();
     let body_extents = body_bounds.finish().or_else(|| bounds.finish());
@@ -615,42 +630,68 @@ pub fn build_pcblib_from_payload(
                 )
             })
             .unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
-        let altium_rotation_x = normalize_angle(rotation_x);
-        let altium_rotation_y = normalize_angle(rotation_y);
-        let altium_rotation_z = normalize_angle(rotation_z);
-        // JLC positions the centre of the STEP bounds, while Altium's MODEL.2D
-        // fields position the STEP file's own origin. Most IC models are already
-        // centred, but asymmetric power packages commonly start at one edge.
-        // Compensate the rotated bounds centre or those models land one half-span
-        // away from their pads.
-        let (center_x_mil, center_y_mil) = model_3d
+        // EasyEDA applies the angles in Z -> X -> Y order, while Altium's
+        // generic STEP body evaluates its Rotation X/Y/Z fields in X -> Y -> Z
+        // order. Copying the three angle values verbatim is only correct when
+        // at most one axis is non-zero. Convert through a rotation matrix so
+        // mixed-axis models (notably board-edge RF connectors) keep the same
+        // physical orientation as the EasyEDA source.
+        let (altium_rotation_x, altium_rotation_y, altium_rotation_z) =
+            easyeda_zxy_to_altium_xyz(rotation_x, rotation_y, rotation_z);
+        // EasyEDA Pro defines the model transform as:
+        // OFFSET * ROT(ZXY) * SCALE * ORIGIN, where ORIGIN translates the raw
+        // STEP by (-centre_x, -centre_y, -minimum_z). Altium stores the raw STEP,
+        // rotations and translation separately, so fold that origin translation
+        // into MODEL.2D.X/Y and MODEL.3D.DZ. Using the rotated bounds centre or
+        // rotated lower plane is incorrect for edge-mounted parts that are meant
+        // to straddle the PCB (for example top+bottom SMD coax connectors).
+        let validated_origin = model_3d
             .as_ref()
-            .and_then(|model| validated_step_planar_center_mil(step_data, model))
-            .unwrap_or((0.0, 0.0));
-        let rotation_z_radians = altium_rotation_z.to_radians();
-        let rotated_center_x =
-            center_x_mil * rotation_z_radians.cos() - center_y_mil * rotation_z_radians.sin();
-        let rotated_center_y =
-            center_x_mil * rotation_z_radians.sin() + center_y_mil * rotation_z_radians.cos();
-        let altium_offset_x = offset_x - rotated_center_x;
-        let altium_offset_y = offset_y - rotated_center_y;
-        // JLC applies offset Z after normalizing the STEP model's rotated lower
-        // plane to zero. Altium applies MODEL.3D.DZ to the STEP file's own
-        // origin, so restore that lower-plane term. Without it, radial THT
-        // bodies whose leads extend below Z=0 float one lead-length above the
-        // board. Keep the legacy sign conversion only for malformed STEP data
-        // whose vertex bounds cannot be recovered.
-        let altium_offset_z = rotated_step_min_z_mil(step_data, rotation_x, rotation_y, rotation_z)
-            .map(|minimum_z_mil| {
-                let translated = offset_z - minimum_z_mil;
-                if translated.abs() <= 0.001 {
-                    0.0
-                } else {
-                    translated
-                }
-            })
-            .unwrap_or(-offset_z);
-        let model_id = stable_guid(&format!("{}|{}", component_name, model_key));
+            .and_then(|model| validated_step_origin_mil(step_data, model));
+        let (altium_offset_x, altium_offset_y, altium_offset_z_raw) =
+            if let Some((origin_x_mil, origin_y_mil, origin_z_mil)) = validated_origin {
+                let (rotated_origin_x, rotated_origin_y, rotated_origin_z) = rotate_step_point_zxy(
+                    origin_x_mil,
+                    origin_y_mil,
+                    origin_z_mil,
+                    rotation_x,
+                    rotation_y,
+                    rotation_z,
+                );
+                (
+                    offset_x - rotated_origin_x,
+                    offset_y - rotated_origin_y,
+                    offset_z - rotated_origin_z,
+                )
+            } else {
+                // Preserve compatibility for malformed or synthetic STEP data
+                // whose source bounds cannot be validated against the JLC span.
+                let fallback_z =
+                    rotated_step_min_z_mil(step_data, rotation_x, rotation_y, rotation_z)
+                        .map(|minimum_z_mil| offset_z - minimum_z_mil)
+                        .unwrap_or(-offset_z);
+                (offset_x, offset_y, fallback_z)
+            };
+        let altium_offset_z = if altium_offset_z_raw.abs() <= 0.001 {
+            0.0
+        } else {
+            altium_offset_z_raw
+        };
+        // Altium caches embedded STEP definitions by MODELID for the lifetime
+        // of the process. Include the effective placement transform in the ID;
+        // otherwise a corrected library can keep displaying the old orientation
+        // until Altium is restarted even though the PcbLib fields changed.
+        let model_id = stable_guid(&format!(
+            "{}|{}|{:.9}|{:.9}|{:.9}|{:.9}|{:.9}|{:.9}",
+            component_name,
+            model_key,
+            altium_rotation_x,
+            altium_rotation_y,
+            altium_rotation_z,
+            altium_offset_x,
+            altium_offset_y,
+            altium_offset_z,
+        ));
         let model_name = choose_step_model_name(component_name, model_title);
         component.bodies.push(PcbComponentBody {
             layer_name: "MECHANICAL1".to_string(),
@@ -722,7 +763,7 @@ fn push_pad(
     let hole_type = map_pad_hole_type(&pad_raw.hole_shape);
     let hole_slot_length_raw = raw_from_mm(easy_units_to_mm(pad_raw.hole_slot));
     let hole_rotation = if hole_type == PAD_HOLE_SLOT {
-        slot_hole_rotation(rotation)
+        slot_hole_rotation(pad_raw.drill_direction)
     } else {
         rotation
     };
@@ -843,7 +884,7 @@ fn parse_footprint_3d_model(payload: &Value) -> Option<Model3dRaw> {
     Some(result)
 }
 
-fn validated_step_planar_center_mil(step_data: &[u8], model: &Model3dRaw) -> Option<(f64, f64)> {
+fn validated_step_origin_mil(step_data: &[u8], model: &Model3dRaw) -> Option<(f64, f64, f64)> {
     let bounds = parse_step_cartesian_bounds_mm(step_data)?;
     let expected_width_mm = model.span_x_mil.abs() * FOOTPRINT_UNIT_TO_MM;
     let expected_height_mm = model.span_y_mil.abs() * FOOTPRINT_UNIT_TO_MM;
@@ -862,7 +903,71 @@ fn validated_step_planar_center_mil(step_data: &[u8], model: &Model3dRaw) -> Opt
     Some((
         bounds.center_x_mm() / FOOTPRINT_UNIT_TO_MM,
         bounds.center_y_mm() / FOOTPRINT_UNIT_TO_MM,
+        bounds.minimum_z_mm() / FOOTPRINT_UNIT_TO_MM,
     ))
+}
+
+fn rotate_step_point_zxy(
+    x: f64,
+    y: f64,
+    z: f64,
+    rotation_x_degrees: f64,
+    rotation_y_degrees: f64,
+    rotation_z_degrees: f64,
+) -> (f64, f64, f64) {
+    let (sin_z, cos_z) = normalize_angle(rotation_z_degrees).to_radians().sin_cos();
+    let (sin_x, cos_x) = normalize_angle(rotation_x_degrees).to_radians().sin_cos();
+    let (sin_y, cos_y) = normalize_angle(rotation_y_degrees).to_radians().sin_cos();
+
+    let rotated_z_x = x * cos_z - y * sin_z;
+    let rotated_z_y = x * sin_z + y * cos_z;
+    let rotated_z_z = z;
+    let rotated_x_x = rotated_z_x;
+    let rotated_x_y = rotated_z_y * cos_x - rotated_z_z * sin_x;
+    let rotated_x_z = rotated_z_y * sin_x + rotated_z_z * cos_x;
+    (
+        rotated_x_x * cos_y + rotated_x_z * sin_y,
+        rotated_x_y,
+        -rotated_x_x * sin_y + rotated_x_z * cos_y,
+    )
+}
+
+fn easyeda_zxy_to_altium_xyz(
+    rotation_x_degrees: f64,
+    rotation_y_degrees: f64,
+    rotation_z_degrees: f64,
+) -> (f64, f64, f64) {
+    let (sin_z, cos_z) = normalize_angle(rotation_z_degrees).to_radians().sin_cos();
+    let (sin_x, cos_x) = normalize_angle(rotation_x_degrees).to_radians().sin_cos();
+    let (sin_y, cos_y) = normalize_angle(rotation_y_degrees).to_radians().sin_cos();
+
+    // EasyEDA matrix: Ry * Rx * Rz (column vectors).
+    let m00 = cos_y * cos_z + sin_y * sin_x * sin_z;
+    let m01 = -cos_y * sin_z + sin_y * sin_x * cos_z;
+    let m10 = cos_x * sin_z;
+    let m11 = cos_x * cos_z;
+    let m20 = -sin_y * cos_z + cos_y * sin_x * sin_z;
+    let m21 = sin_y * sin_z + cos_y * sin_x * cos_z;
+    let m22 = cos_y * cos_x;
+
+    // Decompose as Altium's Rz * Ry * Rx matrix. At the +/-90-degree
+    // singularity, choose X=0 and solve Z; this yields stable, minimal fields
+    // such as (0, 270, 180) for C496550 instead of an equivalent noisy triple.
+    let clamped = (-m20).clamp(-1.0, 1.0);
+    let altium_y = clamped.asin();
+    let cos_altium_y = altium_y.cos();
+    let (altium_x, altium_z) = if cos_altium_y.abs() > 1.0e-10 {
+        (m21.atan2(m22), m10.atan2(m00))
+    } else {
+        (0.0, (-m01).atan2(m11))
+    };
+
+    let to_degrees = 180.0 / std::f64::consts::PI;
+    (
+        normalize_angle(altium_x * to_degrees),
+        normalize_angle(altium_y * to_degrees),
+        normalize_angle(altium_z * to_degrees),
+    )
 }
 
 fn rotated_step_min_z_mil(
@@ -872,17 +977,18 @@ fn rotated_step_min_z_mil(
     rotation_z_degrees: f64,
 ) -> Option<f64> {
     let points = parse_step_vertex_points_mm(step_data)?;
-    let (sin_z, cos_z) = normalize_angle(rotation_z_degrees).to_radians().sin_cos();
-    let (sin_x, cos_x) = normalize_angle(rotation_x_degrees).to_radians().sin_cos();
-    let (sin_y, cos_y) = normalize_angle(rotation_y_degrees).to_radians().sin_cos();
     let mut minimum_z = f64::INFINITY;
 
     for (x, y, z) in points {
-        let rotated_z_x = x * cos_z - y * sin_z;
-        let rotated_z_y = x * sin_z + y * cos_z;
-        let rotated_x_z = rotated_z_y * sin_x + z * cos_x;
-        let rotated_y_z = -rotated_z_x * sin_y + rotated_x_z * cos_y;
-        minimum_z = minimum_z.min(rotated_y_z);
+        let (_, _, rotated_z) = rotate_step_point_zxy(
+            x,
+            y,
+            z,
+            rotation_x_degrees,
+            rotation_y_degrees,
+            rotation_z_degrees,
+        );
+        minimum_z = minimum_z.min(rotated_z);
     }
 
     minimum_z
@@ -893,8 +999,8 @@ fn rotated_step_min_z_mil(
 fn parse_step_cartesian_bounds_mm(step_data: &[u8]) -> Option<StepPlanarBounds> {
     let points = parse_step_vertex_points_mm(step_data)?;
     let mut bounds = StepPlanarBounds::default();
-    for (x, y, _) in points {
-        bounds.include(x, y);
+    for (x, y, z) in points {
+        bounds.include(x, y, z);
     }
 
     bounds.is_valid().then_some(bounds)
@@ -1206,11 +1312,6 @@ fn normalize_angle(value: f64) -> f64 {
     angle
 }
 
-fn is_quarter_turn(value: f64) -> bool {
-    let angle = normalize_angle(value);
-    (angle - 90.0).abs() <= 1e-6 || (angle - 270.0).abs() <= 1e-6
-}
-
 fn parse_pad_hole(value: Option<&Value>) -> Option<(f64, f64, String)> {
     match value? {
         Value::Array(values) if values.len() >= 2 => {
@@ -1296,11 +1397,21 @@ fn push_alignment_circle_tracks(component: &mut PcbComponent, layer: u8, circle:
     }
 }
 
-fn slot_hole_rotation(pad_rotation: f64) -> f64 {
-    // EasyEDA's SLOT tuple stores length followed by width, so its long axis is
-    // already defined in pad-local coordinates. Only the pad placement angle
-    // determines the physical drill direction; the copper shape dimensions do not.
-    normalize_angle(pad_rotation)
+fn slot_hole_rotation(drill_direction: f64) -> f64 {
+    // EasyEDA Pro drillDirection is local to the pad (0 = X, 90 = Y).
+    // Altium uses the same local basis: zero is horizontal and 90 is vertical.
+    // Pad rotation is applied by AD separately and must not be added here.
+    normalize_slot_angle(drill_direction)
+}
+
+fn normalize_symmetric_angle(value: f64) -> f64 {
+    let angle = normalize_angle(value);
+    if angle >= 180.0 { angle - 180.0 } else { angle }
+}
+
+fn normalize_slot_angle(value: f64) -> f64 {
+    let angle = normalize_angle(value);
+    if angle >= 180.0 { angle - 180.0 } else { angle }
 }
 
 fn row_f64(row: &[Value], index: usize, default: f64) -> f64 {
@@ -1611,6 +1722,7 @@ struct PadRaw {
     hole_slot: f64,
     hole_shape: String,
     rotation: f64,
+    drill_direction: f64,
     layer_code: i32,
     shape: String,
     polygon_points: Option<Vec<RawPoint>>,
@@ -1650,6 +1762,24 @@ struct RawPoint {
     x: f64,
     y: f64,
 }
+
+#[derive(Debug, Clone, Copy)]
+struct CustomPadPart {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    shape: u8,
+    corner_radius_percentage: u8,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RectanglePart {
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
 #[derive(Debug, Clone, Copy)]
 struct CircleShape {
     cx: f64,
@@ -1684,20 +1814,24 @@ struct StepPlanarBounds {
     max_x: Option<f64>,
     min_y: Option<f64>,
     max_y: Option<f64>,
+    min_z: Option<f64>,
+    max_z: Option<f64>,
 }
 
 impl StepPlanarBounds {
-    fn include(&mut self, x: f64, y: f64) {
+    fn include(&mut self, x: f64, y: f64, z: f64) {
         self.min_x = Some(self.min_x.map_or(x, |value| value.min(x)));
         self.max_x = Some(self.max_x.map_or(x, |value| value.max(x)));
         self.min_y = Some(self.min_y.map_or(y, |value| value.min(y)));
         self.max_y = Some(self.max_y.map_or(y, |value| value.max(y)));
+        self.min_z = Some(self.min_z.map_or(z, |value| value.min(z)));
+        self.max_z = Some(self.max_z.map_or(z, |value| value.max(z)));
     }
 
     fn is_valid(self) -> bool {
-        matches!((self.min_x, self.max_x, self.min_y, self.max_y),
-            (Some(min_x), Some(max_x), Some(min_y), Some(max_y))
-                if max_x > min_x && max_y > min_y)
+        matches!((self.min_x, self.max_x, self.min_y, self.max_y, self.min_z, self.max_z),
+            (Some(min_x), Some(max_x), Some(min_y), Some(max_y), Some(min_z), Some(max_z))
+                if max_x > min_x && max_y > min_y && max_z >= min_z)
     }
 
     fn width_mm(self) -> f64 {
@@ -1714,6 +1848,10 @@ impl StepPlanarBounds {
 
     fn center_y_mm(self) -> f64 {
         (self.min_y.unwrap_or_default() + self.max_y.unwrap_or_default()) / 2.0
+    }
+
+    fn minimum_z_mm(self) -> f64 {
+        self.min_z.unwrap_or_default()
     }
 }
 #[derive(Debug, Clone, Copy)]
@@ -1785,6 +1923,304 @@ fn pad_outline_region(pad: &PadRaw) -> Option<Vec<CoordPoint>> {
         return (outline.len() >= 4).then_some(outline);
     }
     rectangular_pad_outline(pad.x, pad.y, pad.width, pad.height, pad.rotation)
+}
+
+fn capsule_tail_pad_parts(pad: &PadRaw) -> Option<[CustomPadPart; 2]> {
+    let points = pad.polygon_points.as_deref()?;
+    let bounds = Bounds::from_raw_points(points)?;
+    let horizontal = (bounds.max_x - bounds.min_x) >= (bounds.max_y - bounds.min_y);
+    let to_uv = |point: RawPoint| {
+        if horizontal {
+            (point.x, point.y)
+        } else {
+            (point.y, point.x)
+        }
+    };
+    let (min_u, max_u, min_v, max_v) = if horizontal {
+        (bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y)
+    } else {
+        (bounds.min_y, bounds.max_y, bounds.min_x, bounds.max_x)
+    };
+    let full_span = max_v - min_v;
+    let long_span = max_u - min_u;
+    if full_span <= 0.000_001 || long_span < full_span * 1.2 {
+        return None;
+    }
+
+    let center_v = (min_v + max_v) / 2.0;
+    if points.iter().any(|point| {
+        let (u, v) = to_uv(*point);
+        !points.iter().any(|candidate| {
+            let (candidate_u, candidate_v) = to_uv(*candidate);
+            (candidate_u - u).abs() <= CUSTOM_PAD_SYMMETRY_TOLERANCE_UNITS
+                && (candidate_v - (2.0 * center_v - v)).abs() <= CUSTOM_PAD_SYMMETRY_TOLERANCE_UNITS
+        })
+    }) {
+        return None;
+    }
+
+    let extreme_span = |extreme_u: f64| -> Option<(f64, f64)> {
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        for point in points {
+            let (u, v) = to_uv(*point);
+            if (u - extreme_u).abs() <= CUSTOM_PAD_SYMMETRY_TOLERANCE_UNITS {
+                low = low.min(v);
+                high = high.max(v);
+            }
+        }
+        (low.is_finite() && high.is_finite()).then_some((low, high))
+    };
+    let min_tip = extreme_span(min_u)?;
+    let max_tip = extreme_span(max_u)?;
+    let min_tip_span = min_tip.1 - min_tip.0;
+    let max_tip_span = max_tip.1 - max_tip.0;
+    let tail_positive = max_tip_span > min_tip_span;
+    let (tip_u, tip_low, tip_high, rounded_u) = if tail_positive {
+        (max_u, max_tip.0, max_tip.1, min_u)
+    } else {
+        (min_u, min_tip.0, min_tip.1, max_u)
+    };
+    let tip_span = tip_high - tip_low;
+    if tip_span < full_span * 0.15
+        || tip_span > full_span * 0.75
+        || (tip_low + tip_high - 2.0 * center_v).abs() > CUSTOM_PAD_SYMMETRY_TOLERANCE_UNITS * 2.0
+    {
+        return None;
+    }
+
+    let mut join_u: Option<f64> = None;
+    for point in points {
+        let (u, v) = to_uv(*point);
+        if (u - tip_u).abs() <= CUSTOM_PAD_SYMMETRY_TOLERANCE_UNITS {
+            continue;
+        }
+        let on_tail_edge = (v - tip_low).abs() <= CUSTOM_PAD_SYMMETRY_TOLERANCE_UNITS
+            || (v - tip_high).abs() <= CUSTOM_PAD_SYMMETRY_TOLERANCE_UNITS;
+        if on_tail_edge {
+            join_u = Some(join_u.map_or(u, |current| {
+                if tail_positive {
+                    current.max(u)
+                } else {
+                    current.min(u)
+                }
+            }));
+        }
+    }
+    let join_u = join_u?;
+    let capsule_width = (join_u - rounded_u).abs();
+    if capsule_width < full_span * 1.1 {
+        return None;
+    }
+    let geometric_capsule_center_u = (rounded_u + join_u) / 2.0;
+    let (source_center_u, source_center_v) = if horizontal {
+        (pad.x, pad.y)
+    } else {
+        (pad.y, pad.x)
+    };
+    if (source_center_u - geometric_capsule_center_u).abs() > full_span * 0.1
+        || (source_center_v - center_v).abs() > full_span * 0.1
+    {
+        return None;
+    }
+    let cap_center_u = join_u + (if tail_positive { -1.0 } else { 1.0 }) * full_span / 2.0;
+    let tail_width = (tip_u - cap_center_u).abs();
+    if tail_width <= 0.000_001 {
+        return None;
+    }
+    let tail_center_u = (tip_u + cap_center_u) / 2.0;
+
+    let make_part = |center_u: f64,
+                     center_v_value: f64,
+                     size_u: f64,
+                     size_v: f64,
+                     shape: u8,
+                     corner_radius_percentage: u8| {
+        if horizontal {
+            CustomPadPart {
+                x: center_u,
+                y: center_v_value,
+                width: size_u,
+                height: size_v,
+                shape,
+                corner_radius_percentage,
+            }
+        } else {
+            CustomPadPart {
+                x: center_v_value,
+                y: center_u,
+                width: size_v,
+                height: size_u,
+                shape,
+                corner_radius_percentage,
+            }
+        }
+    };
+
+    Some([
+        make_part(
+            source_center_u,
+            source_center_v,
+            capsule_width,
+            full_span,
+            PAD_SHAPE_ROUNDED_RECTANGLE,
+            100,
+        ),
+        make_part(
+            tail_center_u,
+            source_center_v,
+            tail_width,
+            tip_span,
+            PAD_SHAPE_RECTANGULAR,
+            0,
+        ),
+    ])
+}
+
+fn polygon_pad_parts(pad: &PadRaw) -> Option<Vec<CustomPadPart>> {
+    let points = normalized_polygon_points(pad.polygon_points.as_deref()?);
+    if points.len() < 3 {
+        return None;
+    }
+
+    let mut y_levels: Vec<f64> = points.iter().map(|point| point.y).collect();
+    y_levels.sort_by(f64::total_cmp);
+    y_levels.dedup_by(|left, right| (*left - *right).abs() <= RECT_EDGE_TOLERANCE_UNITS);
+    if y_levels.len() < 2 {
+        return None;
+    }
+
+    let mut rectangles: Vec<RectanglePart> = Vec::new();
+    for levels in y_levels.windows(2) {
+        let y0 = levels[0];
+        let y1 = levels[1];
+        let band_height = y1 - y0;
+        if band_height <= RECT_EDGE_TOLERANCE_UNITS {
+            continue;
+        }
+
+        let inset = (band_height * 1.0e-3).max(1.0e-9);
+        let lower_intervals = polygon_scan_intervals(&points, y0 + inset)?;
+        let upper_intervals = polygon_scan_intervals(&points, y1 - inset)?;
+        let midpoint_intervals = polygon_scan_intervals(&points, (y0 + y1) / 2.0)?;
+        if midpoint_intervals.is_empty() {
+            continue;
+        }
+
+        let max_boundary_shift =
+            if lower_intervals.len() == upper_intervals.len() && !lower_intervals.is_empty() {
+                lower_intervals
+                    .iter()
+                    .zip(&upper_intervals)
+                    .map(|(lower, upper)| (lower.0 - upper.0).abs().max((lower.1 - upper.1).abs()))
+                    .fold(0.0, f64::max)
+            } else {
+                midpoint_intervals
+                    .iter()
+                    .map(|interval| interval.1 - interval.0)
+                    .fold(0.0, f64::max)
+            };
+        let subdivisions = ((max_boundary_shift / CUSTOM_PAD_EDGE_APPROXIMATION_UNITS).ceil()
+            as usize)
+            .clamp(1, CUSTOM_PAD_MAX_BAND_SUBDIVISIONS);
+
+        for subdivision in 0..subdivisions {
+            let sub_y0 = y0 + band_height * subdivision as f64 / subdivisions as f64;
+            let sub_y1 = y0 + band_height * (subdivision + 1) as f64 / subdivisions as f64;
+            let scan_y = (sub_y0 + sub_y1) / 2.0;
+            for (min_x, max_x) in polygon_scan_intervals(&points, scan_y)? {
+                if max_x - min_x <= RECT_EDGE_TOLERANCE_UNITS {
+                    continue;
+                }
+                merge_or_push_rectangle(
+                    &mut rectangles,
+                    RectanglePart {
+                        min_x,
+                        max_x,
+                        min_y: sub_y0,
+                        max_y: sub_y1,
+                    },
+                );
+            }
+        }
+    }
+
+    (!rectangles.is_empty()).then(|| {
+        rectangles
+            .into_iter()
+            .map(|rectangle| CustomPadPart {
+                x: (rectangle.min_x + rectangle.max_x) / 2.0,
+                y: (rectangle.min_y + rectangle.max_y) / 2.0,
+                width: rectangle.max_x - rectangle.min_x,
+                height: rectangle.max_y - rectangle.min_y,
+                shape: PAD_SHAPE_RECTANGULAR,
+                corner_radius_percentage: 0,
+            })
+            .collect()
+    })
+}
+
+fn normalized_polygon_points(points: &[RawPoint]) -> Vec<RawPoint> {
+    let mut normalized = Vec::with_capacity(points.len());
+    for point in points {
+        if normalized.last().is_none_or(|previous: &RawPoint| {
+            (previous.x - point.x).abs() > RECT_EDGE_TOLERANCE_UNITS
+                || (previous.y - point.y).abs() > RECT_EDGE_TOLERANCE_UNITS
+        }) {
+            normalized.push(*point);
+        }
+    }
+    if normalized.len() > 1 {
+        let first = normalized[0];
+        let last = normalized[normalized.len() - 1];
+        if (first.x - last.x).abs() <= RECT_EDGE_TOLERANCE_UNITS
+            && (first.y - last.y).abs() <= RECT_EDGE_TOLERANCE_UNITS
+        {
+            normalized.pop();
+        }
+    }
+    normalized
+}
+
+fn polygon_scan_intervals(points: &[RawPoint], scan_y: f64) -> Option<Vec<(f64, f64)>> {
+    let mut intersections = Vec::new();
+    for index in 0..points.len() {
+        let start = points[index];
+        let end = points[(index + 1) % points.len()];
+        let min_y = start.y.min(end.y);
+        let max_y = start.y.max(end.y);
+        if max_y - min_y <= 1.0e-9 || scan_y < min_y || scan_y >= max_y {
+            continue;
+        }
+        let ratio = (scan_y - start.y) / (end.y - start.y);
+        intersections.push(start.x + (end.x - start.x) * ratio);
+    }
+    intersections.sort_by(f64::total_cmp);
+    if intersections.len() % 2 != 0 {
+        return None;
+    }
+
+    let intervals: Vec<(f64, f64)> = intersections
+        .chunks_exact(2)
+        .filter_map(|pair| {
+            let min_x = pair[0];
+            let max_x = pair[1];
+            (max_x - min_x > RECT_EDGE_TOLERANCE_UNITS).then_some((min_x, max_x))
+        })
+        .collect();
+    Some(intervals)
+}
+
+fn merge_or_push_rectangle(rectangles: &mut Vec<RectanglePart>, candidate: RectanglePart) {
+    if let Some(existing) = rectangles.iter_mut().rev().find(|existing| {
+        (existing.min_x - candidate.min_x).abs() <= RECT_EDGE_TOLERANCE_UNITS
+            && (existing.max_x - candidate.max_x).abs() <= RECT_EDGE_TOLERANCE_UNITS
+            && (existing.max_y - candidate.min_y).abs() <= RECT_EDGE_TOLERANCE_UNITS
+    }) {
+        existing.max_y = candidate.max_y;
+    } else {
+        rectangles.push(candidate);
+    }
 }
 
 fn axis_aligned_rect_from_points(points: &[RawPoint]) -> Option<AxisAlignedRect> {
@@ -1965,27 +2401,105 @@ fn pad_shape_region_params(v7_layer: &str) -> Vec<(String, String)> {
     ]
 }
 
-fn mask_region_layers(layer_code: i32, hole_mm: f64) -> Vec<(u8, &'static str)> {
+fn solder_mask_region_layers(layer_code: i32, hole_mm: f64) -> Vec<(u8, &'static str)> {
     if layer_code == 2 {
-        vec![(LAYER_BOTTOM, "BOTTOM")]
+        vec![(LAYER_BOTTOM_SOLDER, "BOTTOMSOLDER")]
     } else if layer_code == 12 || hole_mm > 0.000_001 {
-        vec![(LAYER_TOP, "TOP"), (LAYER_BOTTOM, "BOTTOM")]
+        vec![
+            (LAYER_TOP_SOLDER, "TOPSOLDER"),
+            (LAYER_BOTTOM_SOLDER, "BOTTOMSOLDER"),
+        ]
     } else {
-        vec![(LAYER_TOP, "TOP")]
+        vec![(LAYER_TOP_SOLDER, "TOPSOLDER")]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        FOOTPRINT_UNIT_TO_MM, RawPoint, build_pcblib_from_payload, normalize_footprint_description,
-        parse_path_raw_points, raw_from_mils, rectangular_pad_outline,
+        FOOTPRINT_UNIT_TO_MM, RawPoint, build_pcblib_from_payload, easyeda_zxy_to_altium_xyz,
+        normalize_footprint_description, parse_path_raw_points, raw_from_mils,
+        rectangular_pad_outline, rotate_step_point_zxy,
     };
     use crate::pcblib::{
-        LAYER_MECHANICAL_2, LAYER_MECHANICAL_9, LAYER_MULTI, LAYER_TOP_OVERLAY, PAD_HOLE_ROUND,
-        PAD_HOLE_SLOT, PAD_SHAPE_RECTANGULAR, PAD_SHAPE_ROUND,
+        LAYER_BOTTOM, LAYER_MECHANICAL_2, LAYER_MECHANICAL_9, LAYER_MULTI, LAYER_TOP,
+        LAYER_TOP_OVERLAY, PAD_HOLE_ROUND, PAD_HOLE_SLOT, PAD_SHAPE_RECTANGULAR,
+        PAD_SHAPE_ROUNDED_RECTANGLE,
     };
     use serde_json::json;
+
+    #[test]
+    fn converts_easyeda_zxy_rotation_to_equivalent_altium_xyz_rotation() {
+        let samples = [
+            (0.0, 0.0, 90.0),
+            (10.0, 20.0, 90.0),
+            (0.0, 90.0, 180.0),
+            (35.0, 275.0, 123.0),
+        ];
+        let points = [(1.0, 2.0, 3.0), (-4.0, 0.5, 7.0), (0.0, -2.0, 1.0)];
+
+        for (easy_x, easy_y, easy_z) in samples {
+            let (altium_x, altium_y, altium_z) = easyeda_zxy_to_altium_xyz(easy_x, easy_y, easy_z);
+            for (x, y, z) in points {
+                let expected = rotate_step_point_zxy(x, y, z, easy_x, easy_y, easy_z);
+                let actual = rotate_point_altium_xyz(x, y, z, altium_x, altium_y, altium_z);
+                assert!((expected.0 - actual.0).abs() < 1.0e-9);
+                assert!((expected.1 - actual.1).abs() < 1.0e-9);
+                assert!((expected.2 - actual.2).abs() < 1.0e-9);
+            }
+        }
+
+        assert_eq!(
+            easyeda_zxy_to_altium_xyz(0.0, 90.0, 180.0),
+            (0.0, 270.0, 180.0)
+        );
+    }
+
+    #[test]
+    fn changes_embedded_model_id_when_placement_transform_changes() {
+        let source = r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e1",0,"",1,"1",0,0,0,null,["RECT",10,20],[],0,0,0,1]"#;
+        let first = json!({"result": {"dataStr": source, "model_3d": {
+            "title":"EDGE", "uri":"same-model", "transform":"100,100,0,180,0,90,0,0,0"
+        }}});
+        let second = json!({"result": {"dataStr": source, "model_3d": {
+            "title":"EDGE", "uri":"same-model", "transform":"100,100,0,180,0,270,0,0,0"
+        }}});
+        let step = b"ISO-10303-21;END-ISO-10303-21;";
+
+        let first_library = build_pcblib_from_payload(&first, "EDGE", Some(step)).unwrap();
+        let second_library = build_pcblib_from_payload(&second, "EDGE", Some(step)).unwrap();
+
+        assert_ne!(first_library.models[0].id, second_library.models[0].id);
+        assert_eq!(
+            first_library.models[0].id,
+            first_library.components[0].bodies[0].model_id
+        );
+        assert_eq!(
+            second_library.models[0].id,
+            second_library.components[0].bodies[0].model_id
+        );
+    }
+
+    fn rotate_point_altium_xyz(
+        x: f64,
+        y: f64,
+        z: f64,
+        rotation_x_degrees: f64,
+        rotation_y_degrees: f64,
+        rotation_z_degrees: f64,
+    ) -> (f64, f64, f64) {
+        let (sin_x, cos_x) = rotation_x_degrees.to_radians().sin_cos();
+        let (sin_y, cos_y) = rotation_y_degrees.to_radians().sin_cos();
+        let (sin_z, cos_z) = rotation_z_degrees.to_radians().sin_cos();
+        let x1 = x;
+        let y1 = y * cos_x - z * sin_x;
+        let z1 = y * sin_x + z * cos_x;
+        let x2 = x1 * cos_y + z1 * sin_y;
+        let y2 = y1;
+        let z2 = -x1 * sin_y + z1 * cos_y;
+        (x2 * cos_z - y2 * sin_z, x2 * sin_z + y2 * cos_z, z2)
+    }
 
     #[test]
     fn builds_pcblib_primitives_from_easyeda_footprint() {
@@ -2010,15 +2524,16 @@ mod tests {
         );
         assert_eq!(component.bodies.len(), 1);
         assert_eq!(library.models.len(), 1);
-        assert_eq!(component.bodies[0].model_3d_rot_x, 10.0);
-        assert_eq!(component.bodies[0].model_3d_rot_y, 20.0);
-        assert_eq!(component.bodies[0].model_3d_rot_z, 90.0);
+        let expected_rotation = easyeda_zxy_to_altium_xyz(10.0, 20.0, 90.0);
+        assert_eq!(component.bodies[0].model_3d_rot_x, expected_rotation.0);
+        assert_eq!(component.bodies[0].model_3d_rot_y, expected_rotation.1);
+        assert_eq!(component.bodies[0].model_3d_rot_z, expected_rotation.2);
         assert_eq!(component.bodies[0].model_2d_location.x, 15_000);
         assert_eq!(component.bodies[0].model_2d_location.y, -20_000);
         assert_eq!(component.bodies[0].model_3d_dz_raw, -30_000);
-        assert_eq!(library.models[0].rotation_x, 10.0);
-        assert_eq!(library.models[0].rotation_y, 20.0);
-        assert_eq!(library.models[0].rotation_z, 90.0);
+        assert_eq!(library.models[0].rotation_x, expected_rotation.0);
+        assert_eq!(library.models[0].rotation_y, expected_rotation.1);
+        assert_eq!(library.models[0].rotation_z, expected_rotation.2);
         assert_eq!(library.models[0].dz_raw, -30_000);
     }
 
@@ -2096,6 +2611,32 @@ END-ISO-10303-21;"#;
     }
 
     #[test]
+    fn applies_easyeda_origin_before_side_mount_rotation() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","top",0,"",1,"1",0,0,0,null,["RECT",40,80],[],0,0,0,1]
+["PAD","bottom",0,"",2,"2",100,0,0,null,["RECT",40,80],[],0,0,0,1]"#, "model_3d": {"title":"SMA-SMD", "uri":"sma-model", "transform":"255.905,255.905,0,180,0,90,-23.62,0,17.717"}}});
+        let step = br#"ISO-10303-21;
+#1=CARTESIAN_POINT('',(-3.25,-3.25,-4.0));
+#2=CARTESIAN_POINT('',(3.25,3.251,9.5));
+#3=VERTEX_POINT('',#1);
+#4=VERTEX_POINT('',#2);
+END-ISO-10303-21;"#;
+
+        let library = build_pcblib_from_payload(&payload, "SMA-SMD", Some(step)).unwrap();
+        let body = &library.components[0].bodies[0];
+        let expected_x_mil = -23.62 + 4.0 / FOOTPRINT_UNIT_TO_MM;
+        let expected_y_mil = 0.0005 / FOOTPRINT_UNIT_TO_MM;
+        let expected_z_mil = 17.717;
+
+        assert_eq!(body.model_3d_rot_x, 0.0);
+        assert_eq!(body.model_3d_rot_y, 270.0);
+        assert_eq!(body.model_3d_rot_z, 180.0);
+        assert_eq!(body.model_2d_location.x, raw_from_mils(expected_x_mil));
+        assert_eq!(body.model_2d_location.y, raw_from_mils(expected_y_mil));
+        assert_eq!(body.model_3d_dz_raw, raw_from_mils(expected_z_mil));
+    }
+
+    #[test]
     fn converts_negative_through_hole_model_z_offset_to_altium_axis() {
         let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
 ["PAD","e1",0,"",1,"1",0,0,0,null,["ELLIPSE",60,60],[],40,0,0,1]
@@ -2149,15 +2690,15 @@ END-ISO-10303-21;"#;
     }
 
     #[test]
-    fn normalizes_legacy_page_aligned_pad_dimensions() {
+    fn keeps_copper_rotation_separate_from_drill_direction() {
         let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
 ["PAD","e106",0,"",1,"1",-108.27,-167.32,0,null,["OVAL",10.63,59.055],[],0,0,90,1]"#}});
         let library = build_pcblib_from_payload(&payload, "LQFP-48", None).unwrap();
         let pad = &library.components[0].pads[0];
 
-        assert_eq!(pad.size_top.x, 590_550);
-        assert_eq!(pad.size_top.y, 106_300);
-        assert_eq!(pad.rotation, 90.0);
+        assert_eq!(pad.size_top.x, 106_300);
+        assert_eq!(pad.size_top.y, 590_550);
+        assert_eq!(pad.rotation, 0.0);
         assert_eq!(pad.corner_radius_percentage, 100);
     }
 
@@ -2203,22 +2744,89 @@ END-ISO-10303-21;"#;
     }
 
     #[test]
-    fn exports_poly_pad_as_hotspot_with_shape_regions() {
+    fn exports_poly_pad_as_connected_electrical_rectangles() {
         let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
 ["PAD","e1",0,"",1,"20",-39.37,61.39,0,null,["POLY",[-45.315,76.467,"L",-45.315,51.985,-37.945,44.948,-33.474,44.863,-33.419,76.471,-45.315,76.467]],[],0.003,-0.003,90,1,0,1.9689999999999999,1.9689999999999999,0,0,0]"#}});
         let library =
             build_pcblib_from_payload(&payload, "UFQFPN-20_L3.0-W3.0-P0.50-TL", None).unwrap();
         let component = &library.components[0];
-        assert_eq!(component.pads.len(), 1);
-        assert_eq!(component.pads[0].shape_top, PAD_SHAPE_ROUND);
-        assert_eq!(component.regions.len(), 2);
+        assert!(component.pads.len() > 1);
+        assert!(component.pads.iter().all(|pad| pad.designator == "20"));
+        assert!(
+            component
+                .pads
+                .iter()
+                .all(|pad| pad.shape_top == PAD_SHAPE_RECTANGULAR && pad.layer == LAYER_TOP)
+        );
+        assert!(component.regions.is_empty());
+        assert!(
+            component
+                .pads
+                .iter()
+                .all(|pad| pad.solder_mask_expansion_raw == 19_690)
+        );
+        assert_eq!(component.extended_primitive_information.len(), 0);
+    }
+
+    #[test]
+    fn exports_sot89_capsule_tail_as_connected_electrical_pads() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e12",0,"",1,"2",-53.395,-0.005,90,["ROUND",0,0],["POLY",[-89.89,37.395,"L",-16.89,37.395,10,30,17.58,12.986,84.404,12.986,84.404,-12.998,17.58,-12.998,10,-30,-16.89,-37.409,-89.89,-37.409,-116,-28,-127.281,-0.884,-127.281,0.87,-116,28,-89.89,37.395]],[],0,0,90,1,0,1.969,1.969,0,0,0]"#}});
+        let library =
+            build_pcblib_from_payload(&payload, "SOT-89-3_L4.5-W2.5-P1.50-LS4.2-BR", None).unwrap();
+        let component = &library.components[0];
+
+        assert_eq!(component.pads.len(), 2);
+        assert!(component.pads.iter().all(|pad| pad.designator == "2"));
+        assert_eq!(component.pads[0].shape_top, PAD_SHAPE_ROUNDED_RECTANGLE);
+        assert_eq!(component.pads[0].corner_radius_percentage, 100);
+        assert_eq!(component.pads[1].shape_top, PAD_SHAPE_RECTANGULAR);
+        assert!(component.pads[0].size_top.x > 1_400_000);
+        assert!(component.pads[0].size_top.y > 700_000);
+        assert!(component.pads[1].size_top.x > 1_000_000);
+        assert!(component.pads[1].size_top.y > 200_000);
+        assert!(component.regions.is_empty());
+        assert_eq!(component.pads[0].solder_mask_expansion_raw, 19_690);
+        assert_eq!(component.pads[1].solder_mask_expansion_raw, 19_690);
+    }
+
+    #[test]
+    fn exports_inn100fq016a_comb_pads_as_exact_connected_rectangles() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e12",0,"",1,"12",9.845,109.25,0,null,["POLY",[-54.681,94.174,"L",-54.681,75.674,79.32,75.674,79.32,94.174,58.06,94.174,58.06,106.174,43.06,106.174,43.06,94.174,32.47,94.174,32.47,106.174,17.47,106.174,17.47,94.174,6.88,94.174,6.88,106.174,-8.12,106.174,-8.12,94.174,-18.71,94.174,-18.71,106.174,-33.71,106.174,-33.71,94.174,-54.681,94.174]],[],0.001,-0.001,0,1,0,1.9685,1.9685,0,0,0]
+["PAD","e13",0,"",1,"11",9.845,63.19,0,null,["RECT",181.102,9.842,0],[],0,0,0,1,0,null,null,null,null,0]
+["PAD","e14",0,"",1,"10",9.845,21.06,0,null,["RECT",181.102,9.842,0],[],0,0,0,1,0,null,null,null,null,0]
+["PAD","e15",0,"",1,"9",9.845,-21.06,0,null,["RECT",181.102,9.842,0],[],0,0,0,1,0,null,null,null,null,0]
+["PAD","e16",0,"",1,"8",9.845,-63.19,0,null,["RECT",181.102,9.842,0],[],0,0,0,1,0,null,null,null,null,0]
+["PAD","e17",0,"",1,"2",37.679,-84.925,0,null,["POLY",[79.179,-94.425,"L",57.919,-94.425,57.919,-106.425,42.919,-106.425,42.919,-94.425,32.329,-94.425,32.329,-106.425,17.329,-106.425,17.329,-94.425,11.499,-94.425,11.499,-106.425,-3.501,-106.425,-3.821,-75.425,79.179,-75.425,79.179,-94.425]],[],0,-0.001,0,1,0,1.9685,1.9685,0,0,0]
+["PAD","e18",0,"",1,"1",-37.68,-84.923,0,null,["POLY",[-20.68,-106.423,"L",-35.68,-106.423,-35.68,-94.423,-54.68,-94.423,-54.68,-75.423,-20.68,-75.423,-20.68,-106.423]],[],0,-0.001,0,1,0,1.9685,1.9685,0,0,0]"#}});
+        let library =
+            build_pcblib_from_payload(&payload, "DFN-25_L6.0-W4.0_INN100FQ016A", None).unwrap();
+        let component = &library.components[0];
+        let count = |designator: &str| {
+            component
+                .pads
+                .iter()
+                .filter(|pad| pad.designator == designator)
+                .count()
+        };
+
+        assert_eq!(count("12"), 5);
+        assert_eq!(count("2"), 4);
+        assert_eq!(count("1"), 2);
+        assert_eq!(count("11"), 1);
+        assert_eq!(count("10"), 1);
+        assert_eq!(count("9"), 1);
+        assert_eq!(count("8"), 1);
+        assert_eq!(component.pads.len(), 15);
+        assert!(component.pads.iter().all(|pad| pad.layer == LAYER_TOP));
         assert!(
             component
                 .regions
                 .iter()
-                .any(|region| region.layer == LAYER_MECHANICAL_9 && region.outline.len() == 6)
+                .all(|region| region.layer == LAYER_MECHANICAL_9)
         );
-        assert_eq!(component.extended_primitive_information.len(), 1);
+        assert_eq!(component.regions.len(), 4);
     }
 
     #[test]
@@ -2260,9 +2868,9 @@ END-ISO-10303-21;"#;
         let pad = &component.pads[0];
 
         assert_eq!(pad.shape_top, PAD_SHAPE_RECTANGULAR);
-        assert_eq!(pad.size_top.x, 511_880);
-        assert_eq!(pad.size_top.y, 236_210);
-        assert_eq!(pad.rotation, 90.0);
+        assert_eq!(pad.size_top.x, 236_210);
+        assert_eq!(pad.size_top.y, 511_880);
+        assert_eq!(pad.rotation, 0.0);
         assert_eq!(component.extended_primitive_information.len(), 0);
     }
 
@@ -2281,6 +2889,21 @@ END-ISO-10303-21;"#;
     }
 
     #[test]
+    fn preserves_mixed_top_and_bottom_smd_layers() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e1",0,"",2,"3",0.004,100.395,0,null,["RECT",188.976,47.244,0],[],-0.002,0.005,0,1,0,null,null,null,null,0]
+["PAD","e30",0,"",1,"1",0.004,-100.385,0,null,["RECT",188.976,47.244,0],[],-0.002,-0.005,0,1,0,null,null,null,null,0]"#}});
+        let library = build_pcblib_from_payload(&payload, "SMA-SMD", None).unwrap();
+        let pads = &library.components[0].pads;
+
+        assert_eq!(pads.len(), 2);
+        assert_eq!(pads[0].designator, "3");
+        assert_eq!(pads[0].layer, LAYER_BOTTOM);
+        assert_eq!(pads[1].designator, "1");
+        assert_eq!(pads[1].layer, LAYER_TOP);
+    }
+
+    #[test]
     fn keeps_explicitly_rotated_slot_aligned_with_c42395344_source() {
         let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
 ["PAD","e12",0,"",12,"1",-249.015,0,90,["SLOT",94.488,31.496],["OVAL",55.118,118.11],[],0,0,90,1,0,1.969,1.969,0,0,0]"#}});
@@ -2294,6 +2917,44 @@ END-ISO-10303-21;"#;
         assert_eq!(pad.hole_size_raw, 314_960);
         assert_eq!(pad.hole_slot_length_raw, 944_880);
         assert_eq!(pad.hole_rotation, 90.0);
+    }
+
+    #[test]
+    fn keeps_dc005_slot_drills_inside_their_rotated_copper() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e17",0,"",12,"1",122.04,92.515,0,["SLOT",145.67,47.244],["OVAL",78.74,181.102],[],0,0,90,1,0,null,null,null,null,0]
+["PAD","e18",0,"",12,"2",-122.04,92.525,180,["SLOT",145.67,47.244],["OVAL",78.74,181.102],[],0,0,90,1,0,null,null,null,null,0]
+["PAD","e19",0,"",12,"3",3.94,-92.525,0,["SLOT",145.67,47.244],["OVAL",181.102,78.74],[],0,0,0,1,0,null,null,null,null,0]"#}});
+        let library = build_pcblib_from_payload(&payload, "DC005", None).unwrap();
+        let pads = &library.components[0].pads;
+
+        assert_eq!(pads.len(), 3);
+        assert_eq!(pads[0].rotation, 0.0);
+        assert_eq!(pads[0].hole_rotation, 90.0);
+        assert_eq!(pads[1].rotation, 0.0);
+        assert_eq!(pads[1].hole_rotation, 90.0);
+        assert_eq!(pads[2].rotation, 0.0);
+        assert_eq!(pads[2].hole_rotation, 0.0);
+    }
+
+    #[test]
+    fn exports_all_dc005_a200_slots_with_canonical_altium_angles() {
+        let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e15",0,"",12,"1",118.115,91.55,0,["SLOT",122.054,35.434],["OVAL",59.055,149.606],[],0.034,0.004,90,1,0,null,null,null,null,0]
+["PAD","e16",0,"",12,"2",-118.115,91.55,180,["SLOT",122.054,35.434],["OVAL",59.055,149.606],[],-0.014,-0.004,90,1,0,null,null,null,null,0]
+["PAD","e17",0,"",12,"3",19.685,-91.55,270,["SLOT",102.354,35.434],["OVAL",59.055,133.858],[],-0.034,0.004,90,1,0,null,null,null,null,0]"#}});
+        let library = build_pcblib_from_payload(&payload, "DC-005-A200", None).unwrap();
+        let pads = &library.components[0].pads;
+
+        assert_eq!(pads.len(), 3);
+        assert_eq!((pads[0].rotation, pads[0].hole_rotation), (0.0, 90.0));
+        assert_eq!((pads[1].rotation, pads[1].hole_rotation), (0.0, 90.0));
+        assert_eq!((pads[2].rotation, pads[2].hole_rotation), (90.0, 90.0));
+        assert!(pads.iter().all(|pad| pad.hole_type == PAD_HOLE_SLOT));
+        assert!(
+            pads.iter()
+                .all(|pad| pad.hole_size_raw > 0 && pad.hole_slot_length_raw > 0)
+        );
     }
 
     #[test]

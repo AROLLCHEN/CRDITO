@@ -3,6 +3,7 @@ using Lcsc2Ad.Core.Models;
 using Lcsc2Ad.Providers.Models;
 using OriginalCircuit.Altium.Models.Sch;
 using OriginalCircuit.Altium.Serialization.Readers;
+using OriginalCircuit.Eda.Primitives;
 using AltiumPinOrientation = OriginalCircuit.Eda.Enums.PinOrientation;
 using AltiumPcbPad = OriginalCircuit.Altium.Models.Pcb.PcbPad;
 using CorePinElectricalType = Lcsc2Ad.Core.Models.PinElectricalType;
@@ -186,7 +187,7 @@ public sealed class AltiumLibraryExporterTests
     }
 
     [Fact]
-    public void Export_RotatesSlotWithTheSourcePad()
+    public void Export_WritesSlotRotationRelativeToTheSourcePad()
     {
         var directory = Path.Combine(Path.GetTempPath(), $"lcsc2ad-slot-orientation-{Guid.NewGuid():N}");
         try
@@ -212,7 +213,7 @@ public sealed class AltiumLibraryExporterTests
             var slot = report.RootElement.GetProperty("footprint").GetProperty("pads")
                 .EnumerateArray().Single(pad => pad.GetProperty("designator").GetString() == "2")
                 .GetProperty("hole");
-            Assert.Equal(90, slot.GetProperty("rotationDegrees").GetDouble());
+            Assert.Equal(0, slot.GetProperty("rotationDegrees").GetDouble());
         }
         finally
         {
@@ -251,12 +252,12 @@ public sealed class AltiumLibraryExporterTests
             Assert.True(File.Exists(result.PcbLibraryPath));
             using var pcbInput = File.OpenRead(result.PcbLibraryPath);
             var writtenPad = Assert.IsType<AltiumPcbPad>(new PcbLibReader().Read(pcbInput).Components.Single().Pads.Single(pad => pad.Designator == "2"));
-            Assert.Equal(90, writtenPad.HoleRotation);
+            Assert.Equal(0, writtenPad.HoleRotation);
             using var report = JsonDocument.Parse(File.ReadAllText(result.ValidationReportPath));
             var slot = report.RootElement.GetProperty("footprint").GetProperty("pads")
                 .EnumerateArray().Single(pad => pad.GetProperty("designator").GetString() == "2")
                 .GetProperty("hole");
-            Assert.Equal(90, slot.GetProperty("rotationDegrees").GetDouble());
+            Assert.Equal(0, slot.GetProperty("rotationDegrees").GetDouble());
         }
         finally
         {
@@ -265,6 +266,79 @@ public sealed class AltiumLibraryExporterTests
                 Directory.Delete(directory, true);
             }
         }
+    }
+
+    [Fact]
+    public void Export_ValidatesMultiplePhysicalPadsSharingOneDesignator()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"lcsc2ad-repeated-pad-{Guid.NewGuid():N}");
+        try
+        {
+            var source = CreateComponent();
+            var sharedPad = source.Footprint!.Pads.Single(pad => pad.Number == "2");
+            var component = source with
+            {
+                Footprint = source.Footprint with
+                {
+                    Pads = source.Footprint.Pads.Append(sharedPad with
+                    {
+                        Center = sharedPad.Center with { X = sharedPad.Center.X + 2_000 }
+                    }).ToArray()
+                }
+            };
+
+            var result = AltiumLibraryExporter.Export(component, directory);
+
+            using var input = File.OpenRead(result.PcbLibraryPath);
+            var written = new PcbLibReader().Read(input).Components.Single().Pads
+                .Where(pad => pad.Designator == "2")
+                .ToArray();
+            Assert.Equal(2, written.Length);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ValidatePads_AllowsMultipleElectricalPrimitivesForCustomGeometry()
+    {
+        var expected = new FootprintModel(
+            [
+                new PadModel(
+                    "2",
+                    new PointUm(-1_337, 0),
+                    new SizeUm(3_679, 1_900),
+                    PadKind.SurfaceMount,
+                    PadShape.Rectangle,
+                    HasCustomGeometry: true)
+            ],
+            [],
+            new BoundingBoxUm(-3_200, -950, 2_200, 950),
+            new PointUm(0, 0));
+        var actual = new[]
+        {
+            new AltiumPcbPad
+            {
+                Designator = "2",
+                Location = new CoordPoint(Coord.FromMm(-2.4), Coord.FromMm(-0.35)),
+                Layer = 1,
+                IsPlated = false
+            },
+            new AltiumPcbPad
+            {
+                Designator = "2",
+                Location = new CoordPoint(Coord.FromMm(0.82), Coord.FromMm(0.35)),
+                Layer = 1,
+                IsPlated = false
+            }
+        };
+
+        AltiumLibraryExporter.ValidatePads(expected, actual);
     }
 
     private static ComponentRecord CreateComponent() => new()

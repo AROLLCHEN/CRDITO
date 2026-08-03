@@ -21,6 +21,13 @@ public sealed record SymbolModel(
     BoundingBoxUm BoundingBox,
     int UnitCount = 1);
 
+public enum PadCopperLayer
+{
+    Top,
+    Bottom,
+    MultiLayer
+}
+
 public sealed record PadModel(
     string Number,
     PointUm Center,
@@ -30,7 +37,9 @@ public sealed record PadModel(
     long RotationDegrees = 0,
     SizeUm? HoleSize = null,
     bool IsMechanical = false,
-    bool HasCustomGeometry = false);
+    bool HasCustomGeometry = false,
+    long? HoleRotationDegrees = null,
+    PadCopperLayer CopperLayer = PadCopperLayer.Top);
 
 public sealed record FootprintModel(
     IReadOnlyList<PadModel> Pads,

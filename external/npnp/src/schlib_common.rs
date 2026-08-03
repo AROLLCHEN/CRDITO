@@ -754,8 +754,7 @@ fn encode_ansi_lossy(text: &str) -> Vec<u8> {
 }
 
 fn requires_utf8_parameter(text: &str) -> bool {
-    let (_, _, had_errors) = WINDOWS_1252.encode(text);
-    had_errors
+    !text.is_ascii()
 }
 
 fn encode_utf8_parameter_value(text: &str) -> String {
@@ -777,6 +776,19 @@ fn ascii_section_key_from_name(name: &str) -> String {
         }
     }
     if key.is_empty() { "_".to_string() } else { key }
+}
+
+fn encode_legacy_short_string(text: &str) -> Vec<u8> {
+    let sanitized = text.replace('\0', "?");
+    let (windows_bytes, _, windows_had_errors) = WINDOWS_1252.encode(&sanitized);
+    if !windows_had_errors {
+        return windows_bytes.into_owned();
+    }
+    let (gbk_bytes, _, gbk_had_errors) = GBK.encode(&sanitized);
+    if !gbk_had_errors {
+        return gbk_bytes.into_owned();
+    }
+    windows_bytes.into_owned()
 }
 
 #[derive(Debug, Clone)]
@@ -953,15 +965,15 @@ impl Params {
         let mut text = String::new();
         for (key, value) in &self.0 {
             text.push('|');
-            text.push_str(key);
-            text.push('=');
-            text.push_str(value);
             if requires_utf8_parameter(value) {
-                text.push('|');
                 text.push_str("%UTF8%");
                 text.push_str(key);
                 text.push('=');
                 text.push_str(&encode_utf8_parameter_value(value));
+            } else {
+                text.push_str(key);
+                text.push('=');
+                text.push_str(value);
             }
         }
         text
@@ -984,28 +996,20 @@ impl BinaryWriter {
     pub(super) fn write_i32(&mut self, value: i32) {
         self.data.extend_from_slice(&value.to_le_bytes());
     }
+    pub(super) fn write_bytes(&mut self, value: &[u8]) {
+        self.data.extend_from_slice(value);
+    }
     fn write_u32(&mut self, value: u32) {
         self.data.extend_from_slice(&value.to_le_bytes());
     }
     pub(super) fn write_pascal_short_string(&mut self, value: &str) {
-        let bytes = encode_ansi_lossy(value);
+        let bytes = encode_legacy_short_string(value);
         let byte_count = bytes.len().min(255);
         self.write_u8(byte_count as u8);
         self.data.extend_from_slice(&bytes[..byte_count]);
     }
     pub(super) fn write_pin_short_string(&mut self, value: &str) {
-        let sanitized = value.replace('\0', "?");
-        let (windows_bytes, _, windows_had_errors) = WINDOWS_1252.encode(&sanitized);
-        let bytes = if windows_had_errors {
-            let (gbk_bytes, _, gbk_had_errors) = GBK.encode(&sanitized);
-            if gbk_had_errors {
-                windows_bytes
-            } else {
-                gbk_bytes
-            }
-        } else {
-            windows_bytes
-        };
+        let bytes = encode_legacy_short_string(value);
         let byte_count = bytes.len().min(255);
         self.write_u8(byte_count as u8);
         self.data.extend_from_slice(&bytes[..byte_count]);
@@ -1125,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_utf8_companion_for_chinese_parameters() {
+    fn writes_native_utf8_field_for_chinese_parameters() {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1149,8 +1153,9 @@ mod tests {
         data_stream.read_to_end(&mut data).unwrap();
 
         assert!(
-            data.windows(b"|TEXT=DORABO(&#22320;&#21338;&#30005;&#27668;)".len())
-                .any(|window| window == b"|TEXT=DORABO(&#22320;&#21338;&#30005;&#27668;)")
+            !data
+                .windows(b"|TEXT=DORABO(".len())
+                .any(|window| window == b"|TEXT=DORABO(")
         );
 
         let mut utf8_field = b"|%UTF8%TEXT=".to_vec();

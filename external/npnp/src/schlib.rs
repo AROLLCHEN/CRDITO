@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::error::Result;
-use crate::util::{nested_string, normalize_pin_name};
+use crate::util::{nested_string, normalize_pin_name, zlib_store};
 
 const WHITE_BGR: i32 = 0xFFFFFF;
 const BODY_LINE_WIDTH_INDEX: i32 = 1;
@@ -437,16 +437,23 @@ fn build_component(
         .cloned()
         .collect();
     let symbol_bounds = global_bounds.finish();
-    let designator_location = symbol_bounds
-        .map(|bounds| {
-            common::CoordPoint::from_symbol_units(
-                bounds.min_x_units,
-                bounds.max_y_units + DESIGNATOR_MARGIN_UNITS,
-            )
-        })
-        .unwrap_or_else(|| common::CoordPoint::from_symbol_units(0.0, DESIGNATOR_MARGIN_UNITS));
-    let comment_location = comment_location_for_bounds(symbol_bounds, &comment_text);
-
+    let designator_location = if parts.len() > 1 {
+        multipart_designator_location_for_bounds(symbol_bounds)
+    } else {
+        symbol_bounds
+            .map(|bounds| {
+                common::CoordPoint::from_symbol_units(
+                    bounds.min_x_units,
+                    bounds.max_y_units + DESIGNATOR_MARGIN_UNITS,
+                )
+            })
+            .unwrap_or_else(|| common::CoordPoint::from_symbol_units(0.0, DESIGNATOR_MARGIN_UNITS))
+    };
+    let comment_location = if parts.len() > 1 {
+        multipart_comment_location_above_designator(symbol_bounds)
+    } else {
+        comment_location_for_bounds(symbol_bounds, &comment_text)
+    };
     let mut component = Component {
         name: normalize_component_name(component_name),
         description,
@@ -468,12 +475,33 @@ fn build_component(
     };
     let mut has_any_body = false;
     for part in &parts {
+        // SchLib stores one component-level Designator for every part. Align
+        // every multipart body to the common top-left corner so that native
+        // designator stays immediately above A, B, ... even when their source
+        // heights differ. All graphics and pins receive the same translation.
+        let (part_offset_x_units, part_offset_y_units) = if parts.len() > 1 {
+            match (symbol_bounds, part.bounds.finish()) {
+                (Some(target), Some(bounds)) => (
+                    target.min_x_units - bounds.min_x_units,
+                    target.max_y_units - bounds.max_y_units,
+                ),
+                _ => (0.0, 0.0),
+            }
+        } else {
+            (0.0, 0.0)
+        };
         let complex = part.has_complex_body();
         if !part.rectangles.is_empty() {
             for rect in &part.rectangles {
                 component.rectangles.push(Rectangle {
-                    corner1: common::CoordPoint::from_symbol_units(rect.x1_units, rect.y1_units),
-                    corner2: common::CoordPoint::from_symbol_units(rect.x2_units, rect.y2_units),
+                    corner1: common::CoordPoint::from_symbol_units(
+                        rect.x1_units + part_offset_x_units,
+                        rect.y1_units + part_offset_y_units,
+                    ),
+                    corner2: common::CoordPoint::from_symbol_units(
+                        rect.x2_units + part_offset_x_units,
+                        rect.y2_units + part_offset_y_units,
+                    ),
                     color_bgr: common::BORDER_BGR,
                     fill_color_bgr: if complex { WHITE_BGR } else { common::FILL_BGR },
                     is_filled: !complex,
@@ -487,12 +515,12 @@ fn build_component(
             if !part.pins.is_empty() && !part.has_graphics() {
                 component.rectangles.push(Rectangle {
                     corner1: common::CoordPoint::from_symbol_units(
-                        bounds.min_x_units,
-                        bounds.min_y_units,
+                        bounds.min_x_units + part_offset_x_units,
+                        bounds.min_y_units + part_offset_y_units,
                     ),
                     corner2: common::CoordPoint::from_symbol_units(
-                        bounds.max_x_units,
-                        bounds.max_y_units,
+                        bounds.max_x_units + part_offset_x_units,
+                        bounds.max_y_units + part_offset_y_units,
                     ),
                     color_bgr: common::BORDER_BGR,
                     fill_color_bgr: if complex { WHITE_BGR } else { common::FILL_BGR },
@@ -510,7 +538,10 @@ fn build_component(
                     .points
                     .iter()
                     .map(|point| {
-                        common::CoordPoint::from_symbol_units(point.x_units, point.y_units)
+                        common::CoordPoint::from_symbol_units(
+                            point.x_units + part_offset_x_units,
+                            point.y_units + part_offset_y_units,
+                        )
                     })
                     .collect(),
                 color_bgr: common::SYMBOL_BGR,
@@ -520,14 +551,25 @@ fn build_component(
             has_any_body = true;
         }
         for arc in &part.arcs {
-            if let Some(converted) = arc_from_raw(arc) {
+            if let Some(mut converted) = arc_from_raw(arc) {
+                converted.center.x_raw += common::raw_from_symbol_units(part_offset_x_units);
+                converted.center.y_raw += common::raw_from_symbol_units(part_offset_y_units);
                 component.arcs.push(converted);
             } else {
                 component.polylines.push(Polyline {
                     points: vec![
-                        common::CoordPoint::from_symbol_units(arc.start.x_units, arc.start.y_units),
-                        common::CoordPoint::from_symbol_units(arc.mid.x_units, arc.mid.y_units),
-                        common::CoordPoint::from_symbol_units(arc.end.x_units, arc.end.y_units),
+                        common::CoordPoint::from_symbol_units(
+                            arc.start.x_units + part_offset_x_units,
+                            arc.start.y_units + part_offset_y_units,
+                        ),
+                        common::CoordPoint::from_symbol_units(
+                            arc.mid.x_units + part_offset_x_units,
+                            arc.mid.y_units + part_offset_y_units,
+                        ),
+                        common::CoordPoint::from_symbol_units(
+                            arc.end.x_units + part_offset_x_units,
+                            arc.end.y_units + part_offset_y_units,
+                        ),
                     ],
                     color_bgr: common::SYMBOL_BGR,
                     line_width_index: GRAPHIC_LINE_WIDTH_INDEX,
@@ -539,8 +581,8 @@ fn build_component(
         for ellipse in &part.ellipses {
             component.ellipses.push(Ellipse {
                 center: common::CoordPoint::from_symbol_units(
-                    ellipse.center_x_units,
-                    ellipse.center_y_units,
+                    ellipse.center_x_units + part_offset_x_units,
+                    ellipse.center_y_units + part_offset_y_units,
                 ),
                 radius_x_raw: common::raw_from_symbol_units(ellipse.radius_x_units),
                 radius_y_raw: common::raw_from_symbol_units(ellipse.radius_y_units),
@@ -560,7 +602,10 @@ fn build_component(
         for label in &part.labels {
             component.labels.push(Label {
                 text: label.text.clone(),
-                location: common::CoordPoint::from_symbol_units(label.x_units, label.y_units),
+                location: common::CoordPoint::from_symbol_units(
+                    label.x_units + part_offset_x_units,
+                    label.y_units + part_offset_y_units,
+                ),
                 orientation: text_orientation_from_rotation(label.rotation_degrees),
                 color_bgr: common::SYMBOL_BGR,
                 owner_part_id: label.owner_part_id,
@@ -587,7 +632,10 @@ fn build_component(
             let show_designator =
                 common::safe_attr_flag(attrs, "NUMBER", !designator.trim().is_empty());
             let (root_x_units, root_y_units) = pin_root_from_easyeda(pin);
-            let location = common::CoordPoint::from_symbol_units(root_x_units, root_y_units);
+            let location = common::CoordPoint::from_symbol_units(
+                root_x_units + part_offset_x_units,
+                root_y_units + part_offset_y_units,
+            );
             let orientation = pin_orientation_from_easyeda_rotation(pin.rotation_degrees);
             let electrical_type = pin_electrical_type_from_attrs(attrs);
             component.pins.push(Pin {
@@ -781,6 +829,33 @@ fn comment_location_for_bounds(
         .unwrap_or_else(|| {
             common::CoordPoint::from_symbol_units(0.0, -comment_height_units - COMMENT_MARGIN_UNITS)
         })
+}
+
+fn multipart_designator_location_for_bounds(
+    symbol_bounds: Option<common::Bounds>,
+) -> common::CoordPoint {
+    symbol_bounds
+        .map(|bounds| {
+            common::CoordPoint::from_symbol_units(
+                bounds.min_x_units,
+                bounds.max_y_units + DESIGNATOR_MARGIN_UNITS,
+            )
+        })
+        .unwrap_or_else(|| common::CoordPoint::from_symbol_units(0.0, DESIGNATOR_MARGIN_UNITS))
+}
+
+fn multipart_comment_location_above_designator(
+    symbol_bounds: Option<common::Bounds>,
+) -> common::CoordPoint {
+    let offset_units = DESIGNATOR_MARGIN_UNITS + DEFAULT_TEXT_HEIGHT_UNITS + COMMENT_MARGIN_UNITS;
+    symbol_bounds
+        .map(|bounds| {
+            common::CoordPoint::from_symbol_units(
+                bounds.min_x_units,
+                bounds.max_y_units + offset_units,
+            )
+        })
+        .unwrap_or_else(|| common::CoordPoint::from_symbol_units(0.0, offset_units))
 }
 
 fn normalize_text_value(text: &str) -> String {
@@ -1203,6 +1278,13 @@ pub fn write_schlib_library(components: &[Component], output_path: &Path) -> Res
             &format!("/{section_key}/Data"),
             &component_data_bytes(component),
         )?;
+        if let Some(pin_wide_text) = pin_wide_text_bytes(component) {
+            write_stream(
+                &mut compound,
+                &format!("/{section_key}/PinWideText"),
+                &pin_wide_text,
+            )?;
+        }
     }
     write_stream(&mut compound, "/Storage", &storage_bytes())?;
     compound.flush()?;
@@ -1320,6 +1402,66 @@ fn storage_bytes() -> Vec<u8> {
     params.push("HEADER", "Icon storage");
     writer.write_cstring_param_block(&params);
     writer.into_inner()
+}
+
+fn pin_wide_text_bytes(component: &Component) -> Option<Vec<u8>> {
+    let entries = component
+        .pins
+        .iter()
+        .enumerate()
+        .filter_map(|(index, pin)| {
+            let mut values = Vec::new();
+            if pin_field_needs_wide_text(&pin.name) {
+                values.push(("NAME", pin.name.as_str()));
+            }
+            if pin_field_needs_wide_text(&pin.designator) {
+                values.push(("DESIG", pin.designator.as_str()));
+            }
+            (!values.is_empty()).then_some((index, values))
+        })
+        .collect::<Vec<_>>();
+    if entries.is_empty() {
+        return None;
+    }
+
+    let mut writer = common::BinaryWriter::default();
+    let mut header = common::Params::default();
+    header.push("HEADER", "PinWideText");
+    header.push("WEIGHT", entries.len().to_string());
+    writer.write_cstring_param_block(&header);
+
+    for (index, values) in entries {
+        let mut text = String::new();
+        for (key, value) in values {
+            text.push('|');
+            text.push_str(key);
+            text.push('=');
+            text.push_str(&value.replace('|', "¦"));
+        }
+        let utf16 = text
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let mut inner = Vec::with_capacity(4 + utf16.len());
+        inner.extend_from_slice(&(utf16.len() as i32).to_le_bytes());
+        inner.extend_from_slice(&utf16);
+        let compressed = zlib_store(&inner);
+
+        writer.write_block(0x01, |entry| {
+            entry.write_u8(0xD0);
+            entry.write_pascal_short_string(&index.to_string());
+            entry.write_i32(compressed.len() as i32);
+            entry.write_bytes(&compressed);
+        });
+    }
+    Some(writer.into_inner())
+}
+
+fn pin_field_needs_wide_text(value: &str) -> bool {
+    value.len() > 254
+        || value
+            .chars()
+            .any(|character| character as u32 > 0x7E && character != '\u{008E}')
 }
 fn schlib_weight(components: &[Component]) -> usize {
     components.iter().map(component_weight).sum()
@@ -1508,36 +1650,79 @@ fn component_data_bytes(component: &Component) -> Vec<u8> {
         writer.write_cstring_param_block(&p);
     }
 
-    let mut d = common::Params::default();
-    d.push("RECORD", "34");
-    d.push("OWNERPARTID", "-1");
-    d.push_coord("LOCATION.X", component.designator_location.x_raw);
-    d.push_coord("LOCATION.Y", component.designator_location.y_raw);
-    d.push("COLOR", "8388608");
-    d.push("FONTID", "1");
-    d.push(
-        "ISHIDDEN",
-        if component.show_designator { "F" } else { "T" },
+    write_designator_record(
+        &mut writer,
+        component,
+        -1,
+        component.designator_location,
+        component.show_designator,
     );
-    d.push("TEXT", &component.designator_text);
-    d.push("NAME", "Designator");
-    d.push("READONLYSTATE", "1");
-    d.push("UNIQUEID", stable_unique_id(&component.name, "DESIGNATOR"));
-    writer.write_cstring_param_block(&d);
-    let mut c = common::Params::default();
-    c.push("RECORD", "41");
-    c.push("OWNERPARTID", "-1");
-    c.push_coord("LOCATION.X", component.comment_location.x_raw);
-    c.push_coord("LOCATION.Y", component.comment_location.y_raw);
-    c.push("COLOR", "8388608");
-    c.push("FONTID", "1");
-    c.push("ISHIDDEN", if component.show_comment { "F" } else { "T" });
-    c.push("TEXT", &component.comment_text);
-    c.push("NAME", "Comment");
-    c.push("UNIQUEID", stable_unique_id(&component.name, "COMMENT"));
-    writer.write_cstring_param_block(&c);
+    write_comment_record(
+        &mut writer,
+        component,
+        -1,
+        component.comment_location,
+        component.show_comment,
+    );
     write_implementation_records(&mut writer, component);
     writer.into_inner()
+}
+
+fn write_designator_record(
+    writer: &mut common::BinaryWriter,
+    component: &Component,
+    owner_part_id: i32,
+    location: common::CoordPoint,
+    show: bool,
+) {
+    let mut params = common::Params::default();
+    params.push("RECORD", "34");
+    if owner_part_id >= 0 {
+        push_owned_part(&mut params, owner_part_id);
+    } else {
+        params.push("OWNERPARTID", owner_part_id.to_string());
+    }
+    params.push_coord("LOCATION.X", location.x_raw);
+    params.push_coord("LOCATION.Y", location.y_raw);
+    params.push("COLOR", "8388608");
+    params.push("FONTID", "1");
+    params.push("ISHIDDEN", if show { "F" } else { "T" });
+    params.push("TEXT", &component.designator_text);
+    params.push("NAME", "Designator");
+    params.push("READONLYSTATE", "1");
+    params.push(
+        "UNIQUEID",
+        stable_unique_id(&component.name, &format!("DESIGNATOR_{owner_part_id}")),
+    );
+    writer.write_cstring_param_block(&params);
+}
+
+fn write_comment_record(
+    writer: &mut common::BinaryWriter,
+    component: &Component,
+    owner_part_id: i32,
+    location: common::CoordPoint,
+    show: bool,
+) {
+    let mut params = common::Params::default();
+    params.push("RECORD", "41");
+    if owner_part_id >= 0 {
+        push_owned_part(&mut params, owner_part_id);
+    } else {
+        params.push("OWNERPARTID", owner_part_id.to_string());
+    }
+    params.push_coord("LOCATION.X", location.x_raw);
+    params.push_coord("LOCATION.Y", location.y_raw);
+    params.push("COLOR", "8388608");
+    params.push("FONTID", "1");
+    params.push("ISHIDDEN", if show { "F" } else { "T" });
+    params.push("TEXT", &component.comment_text);
+    params.push("NAME", "Comment");
+    params.push(
+        "UNIQUEID",
+        stable_unique_id(&component.name, &format!("COMMENT_{owner_part_id}")),
+    );
+    writer.write_cstring_param_block(&params);
 }
 
 fn implementation_record_count(component: &Component) -> usize {
@@ -1563,6 +1748,10 @@ fn write_implementation_records(writer: &mut common::BinaryWriter, component: &C
         if let Some(description) = implementation.description.as_deref() {
             implementation_params.push("DESCRIPTION", description);
         }
+        // MODELNAME is an identity field consumed by AD when it copies the
+        // implementation into a placed component.  Supplying a second legacy
+        // alias makes some AD versions bind the shell to the alias instead of
+        // the native value, so keep exactly one native UTF-8 field here.
         implementation_params.push("MODELNAME", &implementation.model_name);
         implementation_params.push("MODELTYPE", &implementation.model_type);
         implementation_params.push(
@@ -1983,6 +2172,62 @@ mod tests {
     }
 
     #[test]
+    fn aligns_multi_part_geometry_with_designator_above_and_comment_below() {
+        let payload = json!({"dataStr": r#"["DOCTYPE","SYMBOL","1.1"]
+["PART","U.1",{"BBOX":[-10,-10,10,10]}]
+["RECT","body-a",-10,-10,10,10,0,0,0,"st1",0]
+["PIN","pin-a",1,null,-10,0,10,0,null,0,0,1]
+["PART","U.2",{"BBOX":[-30,-40,30,40]}]
+["RECT","body-b",-30,-40,30,40,0,0,0,"st1",0]
+["PIN","pin-b",1,null,-10,0,10,0,null,0,0,1]"#});
+        let component = build_component_from_payload(&payload, "MULTI_OVERLAYS").unwrap();
+        let data_bytes = super::component_data_bytes(&component);
+        let data = String::from_utf8_lossy(&data_bytes);
+
+        let first = component
+            .rectangles
+            .iter()
+            .find(|rectangle| rectangle.owner_part_id == 1)
+            .unwrap();
+        let second = component
+            .rectangles
+            .iter()
+            .find(|rectangle| rectangle.owner_part_id == 2)
+            .unwrap();
+        assert_eq!(first.corner1.x_raw, common::raw_from_symbol_units(-30.0));
+        assert_eq!(first.corner1.y_raw, common::raw_from_symbol_units(20.0));
+        assert_eq!(second.corner1.x_raw, common::raw_from_symbol_units(-30.0));
+        assert_eq!(second.corner1.y_raw, common::raw_from_symbol_units(-40.0));
+        let first_pin = component
+            .pins
+            .iter()
+            .find(|pin| pin.owner_part_id == 1)
+            .unwrap();
+        let second_pin = component
+            .pins
+            .iter()
+            .find(|pin| pin.owner_part_id == 2)
+            .unwrap();
+        assert_eq!(
+            first_pin.location.x_raw,
+            common::raw_from_symbol_units(-20.0)
+        );
+        assert_eq!(
+            first_pin.location.y_raw,
+            common::raw_from_symbol_units(30.0)
+        );
+        assert_eq!(second_pin.location.x_raw, 0);
+        assert_eq!(second_pin.location.y_raw, 0);
+        assert_eq!(data.matches("|RECORD=34|").count(), 1);
+        assert!(data.contains(
+            "|RECORD=34|OWNERPARTID=-1|LOCATION.X=-30|LOCATION.Y=45|COLOR=8388608|FONTID=1|ISHIDDEN=F|TEXT=*|NAME=Designator|"
+        ));
+        assert!(data.contains(
+            "|RECORD=41|OWNERPARTID=-1|LOCATION.X=-30|LOCATION.Y=60|COLOR=8388608|FONTID=1|ISHIDDEN=T|TEXT=MULTI_OVERLAYS|NAME=Comment|"
+        ));
+    }
+
+    #[test]
     fn normalizes_typographic_minus_in_exported_pin_names() {
         let payload = json!({"dataStr": r#"["DOCTYPE","SYMBOL","1.1"]
 ["PART","U.1",{"BBOX":[-10,-10,10,10]}]
@@ -2204,7 +2449,7 @@ mod tests {
             .as_nanos();
         let path = std::env::temp_dir().join(format!("npnp_schlib_meta_{timestamp}.SchLib"));
         let metadata = SchlibMetadata {
-            description: Some("CPU Core: -; CPU Maximum Speed: 133MHz;".to_string()),
+            description: Some("Capacitance tolerance: ±20%;".to_string()),
             designator: Some("U?".to_string()),
             comment: Some("={Manufacturer Part}".to_string()),
             parameters: vec![
@@ -2217,8 +2462,8 @@ mod tests {
                     value: "Raspberry Pi".to_string(),
                 },
             ],
-            footprint_model_name: Some("LQFN-56_L7.0-W7.0-P0.4-EP".to_string()),
-            footprint_library_file: Some("MyLib.PcbLib".to_string()),
+            footprint_model_name: Some("插件,D8xL9mm".to_string()),
+            footprint_library_file: Some("拓元.PcbLib".to_string()),
             ..SchlibMetadata::default()
         };
 
@@ -2232,8 +2477,16 @@ mod tests {
         data_stream.read_to_end(&mut data).unwrap();
         let data_text = String::from_utf8_lossy(&data);
 
+        let mut utf8_description = b"|%UTF8%COMPONENTDESCRIPTION=".to_vec();
+        utf8_description.extend_from_slice("Capacitance tolerance: ±20%;".as_bytes());
         assert!(
-            data_text.contains("|COMPONENTDESCRIPTION=CPU Core: -; CPU Maximum Speed: 133MHz;|")
+            data.windows(utf8_description.len())
+                .any(|window| window == utf8_description.as_slice())
+        );
+        assert!(
+            !data
+                .windows(b"|COMPONENTDESCRIPTION=Capacitance".len())
+                .any(|window| window == b"|COMPONENTDESCRIPTION=Capacitance")
         );
         assert!(data_text.contains("|RECORD=34|"));
         assert!(data_text.contains("|NAME=Designator|"));
@@ -2246,10 +2499,30 @@ mod tests {
         assert!(data_text.contains("|NAME=Manufacturer|"));
         assert!(data_text.contains("|TEXT=Raspberry Pi|"));
         assert!(data_text.contains("|RECORD=45|"));
-        assert!(data_text.contains("|MODELNAME=LQFN-56_L7.0-W7.0-P0.4-EP|"));
+        let mut utf8_model_name = b"|%UTF8%MODELNAME=".to_vec();
+        utf8_model_name.extend_from_slice("插件,D8xL9mm".as_bytes());
+        assert!(
+            data.windows(utf8_model_name.len())
+                .any(|window| window == utf8_model_name.as_slice())
+        );
+        assert!(
+            !data
+                .windows(b"|MODELNAME=".len())
+                .any(|window| window == b"|MODELNAME=")
+        );
         assert!(data_text.contains("|MODELTYPE=PCBLIB|"));
         assert!(data_text.contains("|MODELDATAFILEKIND1=PCBLib|"));
-        assert!(data_text.contains("|MODELDATAFILEENTITY1=MyLib.PcbLib|"));
+        let mut utf8_library_name = b"|%UTF8%MODELDATAFILEENTITY1=".to_vec();
+        utf8_library_name.extend_from_slice("拓元.PcbLib".as_bytes());
+        assert!(
+            data.windows(utf8_library_name.len())
+                .any(|window| window == utf8_library_name.as_slice())
+        );
+        assert!(
+            !data
+                .windows(b"|MODELDATAFILEENTITY1=".len())
+                .any(|window| window == b"|MODELDATAFILEENTITY1=")
+        );
         assert!(data_text.contains("|RECORD=46"));
         assert!(data_text.contains("|RECORD=47|"));
         assert!(data_text.contains("|DESINTF=1|"));

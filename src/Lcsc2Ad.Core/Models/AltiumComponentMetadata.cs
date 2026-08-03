@@ -5,7 +5,7 @@ namespace Lcsc2Ad.Core.Models;
 public static class AltiumComponentMetadata
 {
     public const string LibraryGeneratorName = "LCSC2AD";
-    public const string LibraryGeneratorVersion = "1.1.21";
+    public const string LibraryGeneratorVersion = "1.1.50";
 
     public static IReadOnlyDictionary<string, string> BuildParameters(
         ComponentRecord component,

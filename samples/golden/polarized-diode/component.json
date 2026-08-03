@@ -9,6 +9,7 @@
   "packageName": "SMA",
   "datasheetUrl": null,
   "productUrl": null,
+  "productImageUrl": null,
   "stock": 57000,
   "metadataUpdatedAt": "2026-01-01T00:00:00+00:00",
   "supplyDataUpdatedAt": "2026-01-01T00:00:00+00:00",
@@ -137,7 +138,10 @@
         "shape": 1,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "2",
@@ -153,7 +157,10 @@
         "shape": 1,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       }
     ],
     "silkScreen": [
@@ -231,6 +238,7 @@
       "y": 0
     }
   },
+  "previewScene": null,
   "threeDModel": null,
   "modelVersion": "mock-2",
   "contentHash": "296ab11d51587b22c3ea4f9f66359ed3f414572f27eedb68862dda9862bf5f3d"

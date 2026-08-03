@@ -3,9 +3,10 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
-use encoding_rs::WINDOWS_1252;
+use encoding_rs::{GBK, WINDOWS_1252};
 
 use crate::error::Result;
+use crate::util::zlib_store;
 
 const LIBRARY_DATA_TEMPLATE: &str = include_str!("pcblib_library_data_template.txt");
 
@@ -370,8 +371,8 @@ fn unique_section_key(name: &str, used: &mut HashSet<String>) -> String {
     let mut index = 2usize;
     loop {
         let suffix = format!("_{index}");
-        let max_len = 31usize.saturating_sub(suffix.len());
-        let prefix: String = base.chars().take(max_len.max(1)).collect();
+        let max_len = 31usize.saturating_sub(suffix.encode_utf16().count());
+        let prefix = truncate_utf16(&base, max_len.max(1));
         let candidate = format!("{prefix}{suffix}");
         if used.insert(candidate.clone()) {
             return candidate;
@@ -383,16 +384,32 @@ fn unique_section_key(name: &str, used: &mut HashSet<String>) -> String {
 pub fn section_key_from_name(name: &str) -> String {
     let mut key = String::new();
     for character in name.trim().chars() {
-        if key.len() >= 31 {
+        let normalized = if matches!(character, '/' | '\\' | ':' | '!') || character.is_control() {
+            '_'
+        } else {
+            character
+        };
+        if key.encode_utf16().count() + normalized.len_utf16() > 31 {
             break;
         }
-        if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {
-            key.push(character);
-        } else {
-            key.push('_');
-        }
+        key.push(normalized);
     }
     if key.is_empty() { "_".to_string() } else { key }
+}
+
+fn truncate_utf16(value: &str, max_units: usize) -> String {
+    let mut units = 0usize;
+    value
+        .chars()
+        .take_while(|character| {
+            let next = units + character.len_utf16();
+            if next > max_units {
+                return false;
+            }
+            units = next;
+            true
+        })
+        .collect()
 }
 
 fn file_header_bytes(_library: &PcbLibrary) -> Vec<u8> {
@@ -933,41 +950,6 @@ fn layer_name_to_byte(layer_name: &str) -> u8 {
     }
 }
 
-fn zlib_store(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + (data.len() / 65_535 + 1) * 5 + 6);
-    out.push(0x78);
-    out.push(0x01);
-    if data.is_empty() {
-        out.push(0x01);
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&(!0u16).to_le_bytes());
-    } else {
-        let mut offset = 0usize;
-        while offset < data.len() {
-            let chunk_len = (data.len() - offset).min(65_535);
-            let final_block = offset + chunk_len >= data.len();
-            out.push(if final_block { 0x01 } else { 0x00 });
-            let len = chunk_len as u16;
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&(!len).to_le_bytes());
-            out.extend_from_slice(&data[offset..offset + chunk_len]);
-            offset += chunk_len;
-        }
-    }
-    out.extend_from_slice(&adler32(data).to_be_bytes());
-    out
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    const MOD_ADLER: u32 = 65_521;
-    let (mut a, mut b) = (1u32, 0u32);
-    for &byte in data {
-        a = (a + u32::from(byte)) % MOD_ADLER;
-        b = (b + a) % MOD_ADLER;
-    }
-    (b << 16) | a
-}
-
 #[derive(Debug, Default)]
 struct Params(Vec<(String, String)>);
 impl Params {
@@ -978,15 +960,15 @@ impl Params {
         let mut text = String::new();
         for (key, value) in &self.0 {
             text.push('|');
-            text.push_str(key);
-            text.push('=');
-            text.push_str(value);
             if requires_utf8_parameter(value) {
-                text.push('|');
                 text.push_str("%UTF8%");
                 text.push_str(key);
                 text.push('=');
                 text.push_str(&encode_utf8_parameter_value(value));
+            } else {
+                text.push_str(key);
+                text.push('=');
+                text.push_str(value);
             }
         }
         text
@@ -1045,7 +1027,7 @@ impl BinaryWriter {
         self.write_bytes(data);
     }
     fn write_pascal_short_string(&mut self, value: &str) {
-        let bytes = encode_ansi_lossy(value);
+        let bytes = encode_legacy_short_string(value);
         let len = bytes.len().min(255);
         self.write_u8(len as u8);
         self.write_bytes(&bytes[..len]);
@@ -1075,9 +1057,21 @@ fn encode_ansi_lossy(text: &str) -> Vec<u8> {
     bytes.into_owned()
 }
 
+fn encode_legacy_short_string(text: &str) -> Vec<u8> {
+    let sanitized = text.replace('\0', "?");
+    let (windows_bytes, _, windows_had_errors) = WINDOWS_1252.encode(&sanitized);
+    if !windows_had_errors {
+        return windows_bytes.into_owned();
+    }
+    let (gbk_bytes, _, gbk_had_errors) = GBK.encode(&sanitized);
+    if !gbk_had_errors {
+        return gbk_bytes.into_owned();
+    }
+    windows_bytes.into_owned()
+}
+
 fn requires_utf8_parameter(text: &str) -> bool {
-    let (_, _, had_errors) = WINDOWS_1252.encode(text);
-    had_errors
+    !text.is_ascii()
 }
 
 fn encode_utf8_parameter_value(text: &str) -> String {
@@ -1090,6 +1084,7 @@ fn encode_utf8_parameter_value(text: &str) -> String {
 mod tests {
     use super::*;
     use std::fs::{self, File};
+    use std::io::Read;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -1153,18 +1148,65 @@ mod tests {
             bodies: vec![],
             extended_primitive_information: vec![],
         };
+        let unicode_component = PcbComponent {
+            name: "插件,D8xL9mm".to_string(),
+            ..component.clone()
+        };
+        let lqfp_component = PcbComponent {
+            name: "LQFP-100(14x14)".to_string(),
+            ..component.clone()
+        };
         let library = PcbLibrary {
             unique_id: stable_alpha_id("TEST", "library"),
-            components: vec![component],
+            components: vec![component, unicode_component, lqfp_component],
             models: vec![],
         };
+        let sections = collect_sections(&library.components);
+        let section_pairs = collect_section_key_pairs(&sections);
+        assert_eq!(
+            section_pairs,
+            vec![("TEST/FOOTPRINT".to_string(), "TEST_FOOTPRINT".to_string())]
+        );
         write_pcblib(&library, &path).unwrap();
         let file = File::open(&path).unwrap();
         let mut compound = cfb::CompoundFile::open(file).unwrap();
         assert!(compound.open_stream("/FileHeader").is_ok());
         assert!(compound.open_stream("/Library/Data").is_ok());
         assert!(compound.open_stream("/TEST_FOOTPRINT/Data").is_ok());
+        assert!(compound.open_stream("/LQFP-100(14x14)/Data").is_ok());
+        let unicode_section_key = section_key_from_name("插件,D8xL9mm");
+        assert!(
+            compound
+                .open_stream(&format!("/{unicode_section_key}/Data"))
+                .is_ok()
+        );
+        let mut parameters = Vec::new();
+        compound
+            .open_stream(&format!("/{unicode_section_key}/Parameters"))
+            .unwrap()
+            .read_to_end(&mut parameters)
+            .unwrap();
+        let mut utf8_pattern = b"|%UTF8%PATTERN=".to_vec();
+        utf8_pattern.extend_from_slice("插件,D8xL9mm".as_bytes());
+        assert!(
+            parameters
+                .windows(utf8_pattern.len())
+                .any(|window| window == utf8_pattern.as_slice())
+        );
+        assert!(
+            !parameters
+                .windows(b"|PATTERN=".len())
+                .any(|window| window == b"|PATTERN=")
+        );
         fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn preserves_native_cfb_names_and_only_sanitizes_forbidden_characters() {
+        assert_eq!(section_key_from_name("LQFP-100(14x14)"), "LQFP-100(14x14)");
+        assert_eq!(section_key_from_name("插件,D10xL17mm"), "插件,D10xL17mm");
+        assert_eq!(section_key_from_name("A/B\\C:D!E"), "A_B_C_D_E");
+        assert_eq!(section_key_from_name(&"测".repeat(32)), "测".repeat(31));
     }
 
     #[test]

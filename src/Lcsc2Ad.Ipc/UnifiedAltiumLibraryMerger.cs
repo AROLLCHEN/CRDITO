@@ -515,8 +515,17 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
         {
             candidates.Add(Path.Combine(directory.FullName, "external", "npnp", "target", "release", "npnp.exe"));
         }
-        return candidates.FirstOrDefault(File.Exists) ?? throw new FileNotFoundException(
-            "未找到 npnp.exe 统一库合并后端。请重新安装 LCSC2AD。", "npnp.exe");
+        var available = candidates
+            .Where(File.Exists)
+            .Select(Path.GetFullPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+#if DEBUG
+        return available.OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault() ??
+#else
+        return available.FirstOrDefault() ??
+#endif
+            throw new FileNotFoundException(
+                "未找到 npnp.exe 统一库合并后端。请重新安装 LCSC2AD。", "npnp.exe");
     }
 
     private static string LastUsefulLine(params string[] values) => values

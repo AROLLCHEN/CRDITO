@@ -9,6 +9,7 @@
   "packageName": "TH-SLOT-2P",
   "datasheetUrl": null,
   "productUrl": null,
+  "productImageUrl": null,
   "stock": 3600,
   "metadataUpdatedAt": "2026-01-01T00:00:00+00:00",
   "supplyDataUpdatedAt": "2026-01-01T00:00:00+00:00",
@@ -140,7 +141,10 @@
           "width": 1000,
           "height": 2100
         },
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "2",
@@ -159,7 +163,10 @@
           "width": 1000,
           "height": 2100
         },
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       }
     ],
     "silkScreen": [
@@ -237,6 +244,7 @@
       "y": 0
     }
   },
+  "previewScene": null,
   "threeDModel": null,
   "modelVersion": "mock-2",
   "contentHash": "12a3fb5aee87b6d10bdfafd629ff3104d32a08f523be263e1195396043884960"

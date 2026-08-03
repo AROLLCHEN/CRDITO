@@ -55,7 +55,7 @@ public sealed class ImportJobQueue
     /// </summary>
     public async Task<string?> ClaimNextPlacementAsync(CancellationToken cancellationToken = default)
     {
-        return await ClaimNextAsync(HasSchematicPlacementAction, newestFirst: true, cancellationToken).ConfigureAwait(false);
+        return await ClaimNextAsync(ImportJobClassifier.RequestsSchematicPlacement, newestFirst: true, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string?> ClaimNextAsync(
@@ -102,29 +102,6 @@ public sealed class ImportJobQueue
         }
 
         return null;
-    }
-
-    private static bool HasSchematicPlacementAction(string pendingJobDirectory)
-    {
-        var bridgePath = Path.Combine(pendingJobDirectory, AltiumBridgeSerializer.FileName);
-        if (!File.Exists(bridgePath))
-        {
-            return false;
-        }
-
-        try
-        {
-            return File.ReadLines(bridgePath, Encoding.UTF8)
-                .Any(line => string.Equals(line, "ACTION\tPLACE_SCHEMATIC", StringComparison.Ordinal));
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return false;
-        }
     }
 
     public async Task<(string TerminalDirectory, ImportJobReceipt Receipt)?> GetLatestCompletedAsync(

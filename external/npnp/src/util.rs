@@ -1,6 +1,38 @@
 use encoding_rs::GBK;
 use serde_json::Value;
 
+pub(crate) fn zlib_store(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + (data.len() / 65_535 + 1) * 5 + 6);
+    out.extend_from_slice(&[0x78, 0x01]);
+    if data.is_empty() {
+        out.extend_from_slice(&[0x01, 0x00, 0x00, 0xFF, 0xFF]);
+    } else {
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let chunk_len = (data.len() - offset).min(65_535);
+            let final_block = offset + chunk_len >= data.len();
+            out.push(if final_block { 0x01 } else { 0x00 });
+            let len = chunk_len as u16;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(!len).to_le_bytes());
+            out.extend_from_slice(&data[offset..offset + chunk_len]);
+            offset += chunk_len;
+        }
+    }
+    out.extend_from_slice(&adler32(data).to_be_bytes());
+    out
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    const MOD_ADLER: u32 = 65_521;
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + u32::from(byte)) % MOD_ADLER;
+        b = (b + a) % MOD_ADLER;
+    }
+    (b << 16) | a
+}
+
 pub fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -78,6 +110,53 @@ pub fn normalize_pin_name(text: &str) -> String {
             _ => character,
         })
         .collect()
+}
+
+/// Altium keeps a code-page-safe footprint lookup key beside the native
+/// `%UTF8%` value. Numeric character references make that legacy key stable
+/// across Chinese and Western Windows code pages without changing the visible
+/// Unicode name.
+pub fn ascii_numeric_character_reference(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_ascii() && character != '\0' && character != '|' {
+            encoded.push(character);
+        } else {
+            encoded.push_str("&#");
+            encoded.push_str(&(character as u32).to_string());
+            encoded.push(';');
+        }
+    }
+    encoded
+}
+
+pub fn decode_ascii_numeric_character_references(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(marker) = rest.find("&#") {
+        decoded.push_str(&rest[..marker]);
+        let candidate = &rest[marker + 2..];
+        let Some(end) = candidate.find(';') else {
+            decoded.push_str(&rest[marker..]);
+            return decoded;
+        };
+        let number = &candidate[..end];
+        let hexadecimal = number
+            .strip_prefix('x')
+            .or_else(|| number.strip_prefix('X'));
+        let value = hexadecimal
+            .and_then(|value| u32::from_str_radix(value, 16).ok())
+            .or_else(|| number.parse::<u32>().ok());
+        let Some(character) = value.and_then(char::from_u32) else {
+            decoded.push_str(&rest[marker..marker + end + 3]);
+            rest = &candidate[end + 1..];
+            continue;
+        };
+        decoded.push(character);
+        rest = &candidate[end + 1..];
+    }
+    decoded.push_str(rest);
+    decoded
 }
 
 fn windows_1252_byte(character: char) -> Option<u8> {
@@ -163,6 +242,7 @@ pub fn split_obj_and_mtl(content: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::{
+        ascii_numeric_character_reference, decode_ascii_numeric_character_references,
         normalize_pin_name, repair_misdecoded_gbk_text, sanitize_filename, split_obj_and_mtl,
     };
 
@@ -197,5 +277,15 @@ mod tests {
         assert_eq!(normalize_pin_name("–IN"), "-IN");
         assert_eq!(normalize_pin_name("V−"), "V-");
         assert_eq!(normalize_pin_name("VCC/GND"), "VCC/GND");
+    }
+
+    #[test]
+    fn round_trips_code_page_independent_altium_lookup_keys() {
+        let encoded = ascii_numeric_character_reference("插件,D12.5xL21mm");
+        assert_eq!(encoded, "&#25554;&#20214;,D12.5xL21mm");
+        assert_eq!(
+            decode_ascii_numeric_character_references(&encoded),
+            "插件,D12.5xL21mm"
+        );
     }
 }

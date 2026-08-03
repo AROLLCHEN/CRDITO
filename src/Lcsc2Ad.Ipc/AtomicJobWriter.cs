@@ -129,6 +129,16 @@ public sealed class AtomicJobWriter
             libraryRoot = publishedRoot;
         }
 
+        await using var placementCreationLock = options.PlaceSchematicAfterImport
+            ? await AcquirePlacementCreationLockAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+        if (options.PlaceSchematicAfterImport && HasActivePlacementJob())
+        {
+            throw new ImportJobPolicyException(
+                "E_PLACEMENT_JOB_ACTIVE",
+                "已有放置任务正在执行，请在当前任务完成后再放置其他器件。");
+        }
+
         var jobId = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}";
         var temporaryDirectory = Path.Combine(_paths.Temp, jobId);
         var pendingDirectory = Path.Combine(_paths.JobsPending, jobId);
@@ -224,6 +234,50 @@ public sealed class AtomicJobWriter
             }
 
             throw;
+        }
+    }
+
+    private async Task<FileStream> AcquirePlacementCreationLockAsync(CancellationToken cancellationToken)
+    {
+        var lockPath = Path.Combine(_paths.Jobs, ".placement-create.lock");
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(
+                    lockPath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None,
+                    bufferSize: 1,
+                    FileOptions.Asynchronous);
+            }
+            catch (IOException)
+            {
+                // Another application instance is checking or publishing a
+                // placement job. Retry after it has atomically finished.
+                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private bool HasActivePlacementJob()
+    {
+        return HasPlacementJobIn(_paths.JobsPending) ||
+               HasPlacementJobIn(_paths.JobsProcessing);
+    }
+
+    private static bool HasPlacementJobIn(string directory)
+    {
+        try
+        {
+            return Directory.EnumerateDirectories(directory)
+                .Any(ImportJobClassifier.IsAtomicPlacementJob);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
         }
     }
 

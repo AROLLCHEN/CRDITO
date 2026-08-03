@@ -9,6 +9,7 @@
   "packageName": "QFN-32-EP",
   "datasheetUrl": null,
   "productUrl": null,
+  "productImageUrl": null,
   "stock": 12800,
   "metadataUpdatedAt": "2026-01-01T00:00:00+00:00",
   "supplyDataUpdatedAt": "2026-01-01T00:00:00+00:00",
@@ -504,7 +505,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "9",
@@ -520,7 +524,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "17",
@@ -536,7 +543,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "25",
@@ -552,7 +562,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "2",
@@ -568,7 +581,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "10",
@@ -584,7 +600,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "18",
@@ -600,7 +619,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "26",
@@ -616,7 +638,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "3",
@@ -632,7 +657,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "11",
@@ -648,7 +676,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "19",
@@ -664,7 +695,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "27",
@@ -680,7 +714,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "4",
@@ -696,7 +733,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "12",
@@ -712,7 +752,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "20",
@@ -728,7 +771,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "28",
@@ -744,7 +790,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "5",
@@ -760,7 +809,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "13",
@@ -776,7 +828,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "21",
@@ -792,7 +847,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "29",
@@ -808,7 +866,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "6",
@@ -824,7 +885,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "14",
@@ -840,7 +904,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "22",
@@ -856,7 +923,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "30",
@@ -872,7 +942,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "7",
@@ -888,7 +961,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "15",
@@ -904,7 +980,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "23",
@@ -920,7 +999,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "31",
@@ -936,7 +1018,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "8",
@@ -952,7 +1037,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "16",
@@ -968,7 +1056,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "24",
@@ -984,7 +1075,10 @@
         "shape": 0,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "32",
@@ -1000,7 +1094,10 @@
         "shape": 0,
         "rotationDegrees": 90,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       },
       {
         "number": "EP",
@@ -1016,7 +1113,10 @@
         "shape": 1,
         "rotationDegrees": 0,
         "holeSize": null,
-        "isMechanical": false
+        "isMechanical": false,
+        "hasCustomGeometry": false,
+        "holeRotationDegrees": null,
+        "copperLayer": 0
       }
     ],
     "silkScreen": [
@@ -1094,6 +1194,7 @@
       "y": 0
     }
   },
+  "previewScene": null,
   "threeDModel": null,
   "modelVersion": "mock-2",
   "contentHash": "4a1b441e893fc18cb433a166e554c0766b907598a28c5e199121eac95e6d5587"

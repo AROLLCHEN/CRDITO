@@ -74,9 +74,9 @@ public partial class MainWindow : Window
     private GpuPreviewSurface? _cachedSymbolCanvas;
     private GpuPreviewSurface? _cachedFootprintCanvas;
     private int _cachedSymbolUnit;
-    private double _cachedSymbolLabelZoom;
     private string? _cachedSchematicDisplayProfile;
     private Size _cachedSymbolSize;
+    private double _cachedSymbolTextZoom;
     private Size _cachedFootprintSize;
     private bool _cachedFootprintLabelsVisible;
     private double _cachedFootprintLabelZoom;
@@ -1956,6 +1956,7 @@ public partial class MainWindow : Window
     private void PreviousSymbolUnit_OnClick(object sender, RoutedEventArgs e)
     {
         _selectedSymbolUnit = Math.Max(1, _selectedSymbolUnit - 1);
+        ResetSymbolUnitView();
         DrawPreviews();
     }
 
@@ -1967,7 +1968,14 @@ public partial class MainWindow : Window
             _selectedSymbolUnit = Math.Min(unitCount, _selectedSymbolUnit + 1);
         }
 
+        ResetSymbolUnitView();
         DrawPreviews();
+    }
+
+    private void ResetSymbolUnitView()
+    {
+        _symbolPreview.Reset();
+        _compactSymbolPreview.Reset();
     }
 
     private async void ImportLocalEasyEda_OnClick(object sender, RoutedEventArgs e)
@@ -2011,7 +2019,7 @@ public partial class MainWindow : Window
             var files = await _viewModel.ExportSelectedAsync(dialog.FolderName);
             MessageBox.Show(this, $"已导出 {files.Count} 个文件到：\n{dialog.FolderName}\n\n目录中包含可直接导入 Altium Designer 的 SchLib 和 PcbLib。", "导出完成", MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or HttpRequestException)
+        catch (Exception exception)
         {
             MessageBox.Show(this, exception.Message, "下载失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -2031,6 +2039,7 @@ public partial class MainWindow : Window
             ShowPinNumbers = _viewModel.ShowSchematicPinNumbers
         };
         var schematicDisplayProfile = schematicDisplay.ToProfileKey();
+        var symbolTextZoom = Math.Round(symbolPreview.TargetZoom * 20, MidpointRounding.AwayFromZero) / 20;
         if (_viewModel.SelectedComponent is { Symbol: { } symbol } component)
         {
             var altiumSymbol = component.PreviewScene?.Schematic;
@@ -2041,10 +2050,10 @@ public partial class MainWindow : Window
             PreviousSymbolUnitButton.IsEnabled = _selectedSymbolUnit > 1;
             NextSymbolUnitButton.IsEnabled = _selectedSymbolUnit < unitCount;
             var size = new Size(symbolCanvas.ActualWidth, symbolCanvas.ActualHeight);
-            var labelZoom = Math.Round(symbolPreview.TargetZoom, 2);
             if (!ReferenceEquals(symbol, _cachedSymbol) || !ReferenceEquals(symbolCanvas, _cachedSymbolCanvas) ||
                 !ReferenceEquals(altiumSymbol, _cachedAltiumSymbol) || _cachedSymbolUnit != _selectedSymbolUnit ||
-                size != _cachedSymbolSize || _cachedSymbolLabelZoom != labelZoom ||
+                size != _cachedSymbolSize ||
+                Math.Abs(_cachedSymbolTextZoom - symbolTextZoom) > 0.001 ||
                 !string.Equals(_cachedSchematicDisplayProfile, schematicDisplayProfile, StringComparison.Ordinal))
             {
                 if (altiumSymbol is not null)
@@ -2057,7 +2066,7 @@ public partial class MainWindow : Window
                             component,
                             altiumSymbol,
                             _selectedSymbolUnit,
-                            labelZoom,
+                            symbolTextZoom,
                             schematicDisplay));
                 }
                 else
@@ -2071,7 +2080,7 @@ public partial class MainWindow : Window
                             component,
                             page,
                             _selectedSymbolUnit,
-                            labelZoom,
+                            symbolTextZoom,
                             schematicDisplay));
                 }
                 _cachedSymbol = symbol;
@@ -2079,7 +2088,7 @@ public partial class MainWindow : Window
                 _cachedSymbolCanvas = symbolCanvas;
                 _cachedSymbolUnit = _selectedSymbolUnit;
                 _cachedSymbolSize = size;
-                _cachedSymbolLabelZoom = labelZoom;
+                _cachedSymbolTextZoom = symbolTextZoom;
                 _cachedSchematicDisplayProfile = schematicDisplayProfile;
             }
         }
@@ -2095,6 +2104,7 @@ public partial class MainWindow : Window
                 _cachedSymbol = null;
                 _cachedAltiumSymbol = null;
                 _cachedSymbolCanvas = null;
+                _cachedSymbolTextZoom = 0;
                 _cachedSchematicDisplayProfile = null;
             }
         }
@@ -2883,59 +2893,86 @@ public partial class MainWindow : Window
         ComponentRecord component,
         AltiumSchematicPreviewScene scene,
         int unitIndex,
-        double effectiveZoom,
+        double textZoom,
         AltiumSchematicDisplayOptions display)
     {
         var bounds = CalculateAltiumSymbolBounds(scene, unitIndex);
         var map = CreateAltiumTransform(canvas, bounds, 72, new PreviewViewState());
+        var schematicPixelsPerMillimeter = DetermineAltiumSchematicPixelsPerMillimeter(map);
         var pins = scene.Pins.Where(pin => BelongsToPart(pin.Part, unitIndex)).ToArray();
-        var labelFontSize = DetermineAltiumSymbolLabelFontSize(pins, map, effectiveZoom);
-        var showPinLabels = labelFontSize * effectiveZoom >= 5.5;
+        // Names and numbers share one scene-space size, so both follow the
+        // schematic transform exactly during pan and zoom.
+        var pinFontSize = DetermineAltiumSymbolLabelFontSize(map);
+        var fieldFontSize = EnsureReadableSchematicFieldFontSize(pinFontSize, textZoom);
+        var nameFontSize = pinFontSize;
+        var numberFontSize = pinFontSize;
+        var showPinNames = display.ShowPinNames;
+        var showPinNumbers = display.ShowPinNumbers;
+        var showPinLabels = showPinNames || showPinNumbers;
         var isTwoPinPassive = IsTwoPinPassiveSymbol(scene);
-
-        if (display.ShowDesignator && scene.Designator is { Text.Length: > 0 } designator)
+        var comment = scene.Comment;
+        var commentText = comment?.Text;
+        if (string.IsNullOrWhiteSpace(commentText) || commentText == "*")
         {
-            // The reference is an overlay in the preview. It must not expand
-            // the geometry viewport or make small symbols appear tiny.
-            var referenceBounds = CalculateAltiumReferenceBounds(scene, unitIndex, bounds);
-            var anchor = map(new AltiumPreviewPoint(referenceBounds.MinimumX, referenceBounds.MaximumY));
-            var referenceBottom = map(new AltiumPreviewPoint(referenceBounds.MinimumX, referenceBounds.MinimumY));
-            var bodyHeight = Math.Abs(referenceBottom.Y - anchor.Y);
-            var fontSize = Math.Clamp(bodyHeight * 0.16, 7, 13);
-            var clearance = Math.Clamp(bodyHeight * 0.05, 2.5, 6);
-            DrawText(
-                drawing,
-                designator.Text,
-                BrushFromBgr(designator.ColorBgr),
-                fontSize,
-                anchor.X,
-                Math.Max(4, anchor.Y - fontSize - clearance));
+            commentText = component.ManufacturerPartNumber;
         }
 
-        if (display.ShowComment)
+        if (display.ShowDesignator && display.ShowComment &&
+            scene.Designator is { Text.Length: > 0 } designator &&
+            !string.IsNullOrWhiteSpace(commentText))
         {
-            var comment = scene.Comment;
-            var commentText = comment?.Text;
-            if (string.IsNullOrWhiteSpace(commentText) || commentText == "*")
+            // Treat the component name and designator as one field group.
+            // Native field coordinates can overlap after a page-specific fit.
+            var referenceBounds = CalculateAltiumReferenceBounds(scene, unitIndex, bounds);
+            var referenceTop = map(new AltiumPreviewPoint(referenceBounds.MinimumX, referenceBounds.MaximumY));
+            var fontSize = fieldFontSize;
+            var clearance = fontSize * 0.35;
+            var commentY = Math.Max(4, referenceTop.Y - fontSize * 2 - clearance);
+            DrawAltiumText(
+                drawing,
+                commentText,
+                comment is null ? Brushes.Navy : BrushFromBgr(comment.ColorBgr),
+                fontSize,
+                referenceTop.X,
+                commentY);
+            DrawAltiumText(
+                drawing,
+                SchematicUnitDesignator.ForCurrentUnit(designator.Text, unitIndex, scene.PartCount),
+                BrushFromBgr(designator.ColorBgr),
+                fontSize,
+                referenceTop.X,
+                commentY + fontSize + clearance);
+        }
+        else
+        {
+            if (display.ShowDesignator && scene.Designator is { Text.Length: > 0 } singleDesignator)
             {
-                commentText = component.ManufacturerPartNumber;
+                var referenceTop = map(singleDesignator.Location);
+                var fontSize = fieldFontSize;
+                var clearance = fontSize * 0.35;
+                DrawAltiumText(
+                    drawing,
+                    SchematicUnitDesignator.ForCurrentUnit(singleDesignator.Text, unitIndex, scene.PartCount),
+                    BrushFromBgr(singleDesignator.ColorBgr),
+                    fontSize,
+                    referenceTop.X,
+                    Math.Max(4, referenceTop.Y - fontSize - clearance));
             }
-
-            if (!string.IsNullOrWhiteSpace(commentText))
+            if (display.ShowComment && !string.IsNullOrWhiteSpace(commentText))
             {
-                var referenceBounds = CalculateAltiumReferenceBounds(scene, unitIndex, bounds);
-                var top = map(new AltiumPreviewPoint(referenceBounds.MinimumX, referenceBounds.MaximumY));
-                var bottom = map(new AltiumPreviewPoint(referenceBounds.MinimumX, referenceBounds.MinimumY));
-                var bodyHeight = Math.Abs(bottom.Y - top.Y);
-                var fontSize = Math.Clamp(bodyHeight * 0.16, 7, 13);
-                var clearance = Math.Clamp(bodyHeight * 0.05, 2.5, 6);
-                DrawText(
+                var bottom = comment is null
+                    ? map(new AltiumPreviewPoint(bounds.MinimumX, bounds.MinimumY))
+                    : map(comment.Location);
+                var fontSize = fieldFontSize;
+                var clearance = fontSize * 0.35;
+                var commentY = Math.Min(canvas.ActualHeight - fontSize - 4, bottom.Y + clearance);
+                DrawAltiumText(
                     drawing,
                     commentText,
                     comment is null ? Brushes.Navy : BrushFromBgr(comment.ColorBgr),
                     fontSize,
                     bottom.X,
-                    Math.Min(canvas.ActualHeight - fontSize - 4, bottom.Y + clearance));
+                    commentY);
             }
         }
 
@@ -2946,7 +2983,7 @@ public partial class MainWindow : Window
             var fill = rectangle.Filled && !rectangle.Transparent
                 ? BrushFromBgr(rectangle.FillColorBgr)
                 : Brushes.Transparent;
-            drawing.DrawRectangle(fill, CreateContinuousPen(BrushFromBgr(rectangle.ColorBgr), SchematicLineWidth(rectangle.LineWidth)), new Rect(
+            drawing.DrawRectangle(fill, CreateSchematicPen(BrushFromBgr(rectangle.ColorBgr), SchematicLineWidth(rectangle.LineWidth, schematicPixelsPerMillimeter)), new Rect(
                 Math.Min(a.X, b.X),
                 Math.Min(a.Y, b.Y),
                 Math.Abs(a.X - b.X),
@@ -2957,13 +2994,13 @@ public partial class MainWindow : Window
         {
             foreach (var pair in polyline.Points.Zip(polyline.Points.Skip(1)))
             {
-                AddLine(drawing, map(pair.First), map(pair.Second), BrushFromBgr(polyline.ColorBgr), SchematicLineWidth(polyline.LineWidth));
+                AddSchematicLine(drawing, map(pair.First), map(pair.Second), BrushFromBgr(polyline.ColorBgr), SchematicLineWidth(polyline.LineWidth, schematicPixelsPerMillimeter));
             }
         }
 
         foreach (var arc in scene.Arcs.Where(item => BelongsToPart(item.Part, unitIndex)))
         {
-            DrawAltiumArc(drawing, map, arc, BrushFromBgr(arc.ColorBgr), SchematicLineWidth((int)arc.Width));
+            DrawAltiumArc(drawing, map, arc, BrushFromBgr(arc.ColorBgr), SchematicLineWidth((int)arc.Width, schematicPixelsPerMillimeter), schematicStyle: true);
         }
 
         foreach (var ellipse in scene.Ellipses.Where(item => BelongsToPart(item.Part, unitIndex)))
@@ -2972,20 +3009,20 @@ public partial class MainWindow : Window
             var x = map(ellipse.Center with { X = ellipse.Center.X + ellipse.RadiusX });
             var y = map(ellipse.Center with { Y = ellipse.Center.Y + ellipse.RadiusY });
             var fill = ellipse.Filled && !ellipse.Transparent ? BrushFromBgr(ellipse.FillColorBgr) : Brushes.Transparent;
-            drawing.DrawEllipse(fill, CreateContinuousPen(BrushFromBgr(ellipse.ColorBgr), SchematicLineWidth(ellipse.LineWidth)), center, Math.Abs(x.X - center.X), Math.Abs(y.Y - center.Y));
+            drawing.DrawEllipse(fill, CreateSchematicPen(BrushFromBgr(ellipse.ColorBgr), SchematicLineWidth(ellipse.LineWidth, schematicPixelsPerMillimeter)), center, Math.Abs(x.X - center.X), Math.Abs(y.Y - center.Y));
         }
 
         foreach (var label in scene.Labels.Where(item => BelongsToPart(item.Part, unitIndex)))
         {
             var location = map(label.Location);
-            DrawText(drawing, label.Text, BrushFromBgr(label.ColorBgr), 9, location.X, location.Y, rotationDegrees: -90 * label.Orientation);
+            DrawAltiumText(drawing, label.Text, BrushFromBgr(label.ColorBgr), pinFontSize, location.X, location.Y, rotationDegrees: -90 * label.Orientation);
         }
 
         foreach (var pin in pins)
         {
             var root = map(pin.Location);
             var connection = map(AltiumPinConnection(pin));
-            AddLine(drawing, root, connection, BrushFromBgr(pin.ColorBgr), 1.2);
+            AddSchematicLine(drawing, root, connection, BrushFromBgr(pin.ColorBgr), SchematicLineWidth(1, schematicPixelsPerMillimeter));
             if (showPinLabels)
             {
                 DrawAltiumPinLabels(
@@ -2993,9 +3030,10 @@ public partial class MainWindow : Window
                     pin,
                     root,
                     connection,
-                    labelFontSize,
-                    display.ShowPinNames && (!isTwoPinPassive || pin.ShowName),
-                    display.ShowPinNumbers && (!isTwoPinPassive || pin.ShowDesignator));
+                    nameFontSize,
+                    numberFontSize,
+                    showPinNames && (!isTwoPinPassive || pin.ShowName),
+                    showPinNumbers && (!isTwoPinPassive || pin.ShowDesignator));
             }
         }
     }
@@ -3138,14 +3176,14 @@ public partial class MainWindow : Window
     {
         var diameter = Math.Abs(map(pad.Location with { X = pad.Location.X + pad.HoleSize }).X - center.X);
         var slotLengthRaw = Math.Max(pad.HoleSize, pad.HoleSlotLength);
-        var slotLength = Math.Abs(map(pad.Location with { Y = pad.Location.Y + slotLengthRaw }).Y - center.Y);
-        drawing.PushTransform(new RotateTransform(-pad.HoleRotation, center.X, center.Y));
+        var slotLength = Math.Abs(map(pad.Location with { X = pad.Location.X + slotLengthRaw }).X - center.X);
+        drawing.PushTransform(new RotateTransform(-(pad.Rotation + pad.HoleRotation), center.X, center.Y));
         if (pad.HoleType == 2 && slotLengthRaw > pad.HoleSize)
         {
             drawing.DrawRoundedRectangle(
                 Brushes.Black,
                 new Pen(Brushes.LightGray, 0.8),
-                new Rect(center.X - diameter / 2, center.Y - slotLength / 2, diameter, slotLength),
+                new Rect(center.X - slotLength / 2, center.Y - diameter / 2, slotLength, diameter),
                 diameter / 2,
                 diameter / 2);
         }
@@ -3168,15 +3206,17 @@ public partial class MainWindow : Window
         Func<AltiumPreviewPoint, Point> map,
         AltiumPreviewArc arc,
         Brush brush,
-        double width)
+        double width,
+        bool schematicStyle = false)
     {
+        var pen = schematicStyle ? CreateSchematicPen(brush, width) : CreateContinuousPen(brush, width);
         var center = map(arc.Center);
         var radiusX = Math.Abs(map(arc.Center with { X = arc.Center.X + arc.Radius }).X - center.X);
         var radiusY = Math.Abs(map(arc.Center with { Y = arc.Center.Y + arc.Radius }).Y - center.Y);
         var sweep = NormalizeSweep(arc.EndAngle - arc.StartAngle);
         if (sweep >= 359.999)
         {
-            drawing.DrawEllipse(null, CreateContinuousPen(brush, width), center, radiusX, radiusY);
+            drawing.DrawEllipse(null, pen, center, radiusX, radiusY);
             return;
         }
 
@@ -3199,7 +3239,7 @@ public partial class MainWindow : Window
                 false);
         }
         geometry.Freeze();
-        drawing.DrawGeometry(null, CreateContinuousPen(brush, width), geometry);
+        drawing.DrawGeometry(null, pen, geometry);
     }
 
     private static bool TryDrawSmoothJoinedArcPair(
@@ -3316,7 +3356,8 @@ public partial class MainWindow : Window
         AltiumPreviewPin pin,
         Point root,
         Point connection,
-        double fontSize,
+        double nameFontSize,
+        double numberFontSize,
         bool showName,
         bool showNumber)
     {
@@ -3325,28 +3366,45 @@ public partial class MainWindow : Window
         var midpoint = new Point((root.X + connection.X) / 2, (root.Y + connection.Y) / 2);
         if (showNumber && !string.IsNullOrWhiteSpace(pin.Designator))
         {
-            var width = EstimateTextWidth(pin.Designator, fontSize, bold: true);
-            DrawText(drawing, pin.Designator, numberBrush, fontSize, midpoint.X - width / 2, midpoint.Y - fontSize - 2);
+            var number = CreateAltiumFormattedText(pin.Designator, numberBrush, numberFontSize);
+            var lineClearance = numberFontSize * 0.12;
+            var numberWidth = number.WidthIncludingTrailingWhitespace;
+            var numberX = midpoint.X - numberWidth / 2;
+            var frameClearance = Math.Max(numberFontSize * 0.10, 1.5);
+            if (pin.Orientation == 0)
+            {
+                numberX = Math.Max(numberX, root.X + frameClearance);
+            }
+            else if (pin.Orientation == 2)
+            {
+                numberX = Math.Min(numberX, root.X - frameClearance - numberWidth);
+            }
+            DrawAltiumFormattedText(
+                drawing,
+                number,
+                numberX,
+                midpoint.Y - number.Height - lineClearance);
         }
         if (!showName || string.IsNullOrWhiteSpace(pin.Name))
         {
             return;
         }
 
-        const double gap = 12;
+        var name = CreateAltiumFormattedText(pin.Name, nameBrush, nameFontSize);
+        var gap = nameFontSize * 0.35;
         switch (pin.Orientation)
         {
             case 0:
-                DrawText(drawing, pin.Name, nameBrush, fontSize, root.X - gap, root.Y - fontSize * 0.75, TextAlignment.Right);
+                DrawAltiumFormattedText(drawing, name, root.X - gap - name.WidthIncludingTrailingWhitespace, root.Y - name.Height / 2);
                 break;
             case 2:
-                DrawText(drawing, pin.Name, nameBrush, fontSize, root.X + gap, root.Y - fontSize * 0.75);
+                DrawAltiumFormattedText(drawing, name, root.X + gap, root.Y - name.Height / 2);
                 break;
             case 1:
-                DrawText(drawing, pin.Name, nameBrush, fontSize, root.X - fontSize * 0.65, root.Y + gap, rotationDegrees: -90);
+                DrawAltiumFormattedText(drawing, name, root.X - name.Height / 2, root.Y + gap, rotationDegrees: -90);
                 break;
             default:
-                DrawText(drawing, pin.Name, nameBrush, fontSize, root.X - fontSize * 0.65, root.Y - gap, rotationDegrees: 90);
+                DrawAltiumFormattedText(drawing, name, root.X - name.Height / 2, root.Y - gap, rotationDegrees: 90);
                 break;
         }
     }
@@ -3390,30 +3448,20 @@ public partial class MainWindow : Window
         return sides[sides.Length / 2] * scale * zoom >= 12;
     }
 
-    private static double DetermineAltiumSymbolLabelFontSize(
-        IReadOnlyList<AltiumPreviewPin> pins,
-        Func<AltiumPreviewPoint, Point> map,
-        double effectiveZoom)
+    private static double DetermineAltiumSymbolLabelFontSize(Func<AltiumPreviewPoint, Point> map)
     {
-        var minimumSpacing = double.PositiveInfinity;
-        foreach (var side in pins.GroupBy(pin => pin.Orientation))
-        {
-            var positions = side
-                .Select(pin => map(pin.Location))
-                .Select(point => side.Key is 0 or 2 ? point.Y : point.X)
-                .OrderBy(position => position)
-                .ToArray();
-            for (var index = 1; index < positions.Length; index++)
-            {
-                minimumSpacing = Math.Min(minimumSpacing, positions[index] - positions[index - 1]);
-            }
-        }
-
-        var visibleSize = double.IsPositiveInfinity(minimumSpacing)
-            ? 10d
-            : Math.Min(10d, minimumSpacing * effectiveZoom * 0.72);
-        return visibleSize / Math.Max(0.01, effectiveZoom);
+        // The generated SchLib uses FONTID=1 (Times New Roman, 10 pt) for
+        // designator, comment, graphic labels and both pin fields.  Express
+        // that nominal size in scene space so GPU zoom scales every field as
+        // one Altium document instead of applying independent pixel clamps.
+        var origin = map(new AltiumPreviewPoint(0, 0));
+        var standardGrid = map(new AltiumPreviewPoint(0, 1_000_000));
+        var standardGridPixels = Math.Abs(standardGrid.Y - origin.Y);
+        return Math.Max(0.5, standardGridPixels * 0.48);
     }
+
+    private static double EnsureReadableSchematicFieldFontSize(double nominalSize, double textZoom) =>
+        Math.Max(nominalSize, 7d / Math.Max(0.35, textZoom));
 
     private static BoundingBoxUm CalculateAltiumSymbolBounds(AltiumSchematicPreviewScene scene, int part)
     {
@@ -3452,7 +3500,11 @@ public partial class MainWindow : Window
         int part,
         BoundingBoxUm fallback)
     {
-        var rectangles = scene.Rectangles.Where(item => BelongsToPart(item.Part, part)).ToArray();
+        // PART = 0 denotes common artwork shared by all multipart symbol
+        // pages. It is rendered on every page, but it must not take part in
+        // finding the reference anchor: a common frame can be much wider than
+        // the current unit and would move e.g. U?H to the first unit's corner.
+        var rectangles = scene.Rectangles.Where(item => item.Part == part).ToArray();
         if (rectangles.Length > 0)
         {
             var rectangleBounds = new PreviewBounds();
@@ -3466,28 +3518,45 @@ public partial class MainWindow : Window
 
         var graphicBounds = new PreviewBounds();
         var hasGraphics = false;
-        foreach (var polyline in scene.Polylines.Where(item => BelongsToPart(item.Part, part)))
+        foreach (var polyline in scene.Polylines.Where(item => item.Part == part))
         {
             graphicBounds.Include(polyline.Points);
             hasGraphics = true;
         }
-        foreach (var arc in scene.Arcs.Where(item => BelongsToPart(item.Part, part)))
+        foreach (var arc in scene.Arcs.Where(item => item.Part == part))
         {
             IncludeAltiumArcBounds(graphicBounds, arc);
             hasGraphics = true;
         }
-        foreach (var ellipse in scene.Ellipses.Where(item => BelongsToPart(item.Part, part)))
+        foreach (var ellipse in scene.Ellipses.Where(item => item.Part == part))
         {
             graphicBounds.IncludeEllipse(ellipse.Center, ellipse.RadiusX, ellipse.RadiusY);
             hasGraphics = true;
         }
-        foreach (var label in scene.Labels.Where(item => BelongsToPart(item.Part, part)))
+        foreach (var label in scene.Labels.Where(item => item.Part == part))
         {
             graphicBounds.Include(label.Location);
             hasGraphics = true;
         }
 
-        return hasGraphics ? graphicBounds.Finish() : fallback;
+        if (hasGraphics)
+        {
+            return graphicBounds.Finish();
+        }
+
+        // Some multipart library pages contain pins only.  In that case use
+        // the selected page's pins before falling back to the full (shared)
+        // viewport bounds, so the reference still follows the current unit.
+        var pinBounds = new PreviewBounds();
+        var hasPins = false;
+        foreach (var pin in scene.Pins.Where(pin => pin.Part == part))
+        {
+            pinBounds.Include(pin.Location);
+            pinBounds.Include(AltiumPinConnection(pin));
+            hasPins = true;
+        }
+
+        return hasPins ? pinBounds.Finish() : fallback;
     }
 
     private static BoundingBoxUm CalculateAltiumFootprintBounds(AltiumFootprintPreviewScene scene, bool includeOrigin)
@@ -3930,51 +3999,63 @@ public partial class MainWindow : Window
         ComponentRecord component,
         SymbolModel model,
         int unitIndex,
-        double effectiveZoom,
+        double textZoom,
         AltiumSchematicDisplayOptions display)
     {
         var map = CreateTransform(canvas, model.BoundingBox, 72, new PreviewViewState());
+        var schematicPixelsPerMillimeter = DetermineSchematicPixelsPerMillimeter(map);
         var symbolBrush = new SolidColorBrush(Color.FromRgb(0, 128, 128));
         var pinBrush = new SolidColorBrush(Color.FromRgb(128, 0, 0));
-        var labelFontSize = DetermineSymbolLabelFontSize(model, map, effectiveZoom);
-        var showPinLabels = labelFontSize * effectiveZoom >= 5.5;
-        var textLayout = CalculateSymbolTextLayout(model, map, labelFontSize, canvas.ActualWidth);
-        var titleAnchor = textLayout.ExpandedBody is { } expandedBody
-            ? new Point(expandedBody.Left, expandedBody.Top)
-            : map(new PointUm(model.BoundingBox.MinimumX, model.BoundingBox.MaximumY));
+        var pinFontSize = DetermineSymbolLabelFontSize(model, map);
+        var fieldFontSize = EnsureReadableSchematicFieldFontSize(pinFontSize, textZoom);
+        var nameFontSize = pinFontSize;
+        var numberFontSize = pinFontSize;
+        var showPinNames = display.ShowPinNames;
+        var showPinNumbers = display.ShowPinNumbers;
+        var showPinLabels = showPinNames || showPinNumbers;
+        var textLayout = CalculateSymbolTextLayout(model, map, pinFontSize, canvas.ActualWidth);
+        // Some EasyEDA symbols describe their body with four line primitives
+        // instead of a RECTANGLE.  Use every non-pin graphic on this selected
+        // unit as the reference frame; model.BoundingBox also includes pin
+        // stubs and would wrongly place the designator at the outer pin edge.
+        var referenceBounds = CalculateSymbolGraphicBounds(model);
+        var titleAnchor = map(new PointUm(referenceBounds.MinimumX, referenceBounds.MaximumY));
+        var bottomAnchor = map(new PointUm(referenceBounds.MinimumX, referenceBounds.MinimumY));
         var titleBrush = new SolidColorBrush(Color.FromRgb(0, 64, 128));
         if (display.ShowDesignator)
         {
-            DrawText(drawing, model.UnitCount == 1 ? "U?" : $"U?{UnitSuffix(unitIndex)}", titleBrush, 11, titleAnchor.X, Math.Max(4, titleAnchor.Y - 35));
+            var designatorY = Math.Max(4, titleAnchor.Y - fieldFontSize * 1.35);
+            DrawText(drawing, SchematicUnitDesignator.ForCurrentUnit("U?", unitIndex, model.UnitCount), titleBrush, fieldFontSize, titleAnchor.X, designatorY);
         }
         if (display.ShowComment)
         {
-            DrawText(drawing, component.ManufacturerPartNumber, titleBrush, 11, titleAnchor.X, Math.Max(20, titleAnchor.Y - 20));
+            var commentY = Math.Min(canvas.ActualHeight - fieldFontSize - 4, bottomAnchor.Y + fieldFontSize * 0.35);
+            DrawText(drawing, component.ManufacturerPartNumber, titleBrush, fieldFontSize, bottomAnchor.X, commentY);
         }
 
         foreach (var line in model.Lines)
         {
-            AddLine(drawing, map(line.Start), map(line.End), symbolBrush, 1.2);
+            AddSchematicLine(drawing, map(line.Start), map(line.End), symbolBrush, SchematicLineWidth(1, schematicPixelsPerMillimeter));
         }
 
         foreach (var rectangle in model.Rectangles)
         {
             if (ReferenceEquals(rectangle, textLayout.Body) && textLayout.ExpandedBody is { } expanded)
             {
-                drawing.DrawRectangle(new SolidColorBrush(Color.FromRgb(255, 255, 204)), new Pen(symbolBrush, 1.2), expanded);
+                drawing.DrawRectangle(new SolidColorBrush(Color.FromRgb(255, 255, 204)), CreateSchematicPen(symbolBrush, SchematicLineWidth(1, schematicPixelsPerMillimeter)), expanded);
                 continue;
             }
 
             var a = map(rectangle.TopLeft);
             var b = map(rectangle.BottomRight);
-            drawing.DrawRectangle(new SolidColorBrush(Color.FromRgb(255, 255, 204)), new Pen(symbolBrush, 1.2), new Rect(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y)));
+            drawing.DrawRectangle(new SolidColorBrush(Color.FromRgb(255, 255, 204)), CreateSchematicPen(symbolBrush, SchematicLineWidth(1, schematicPixelsPerMillimeter)), new Rect(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y)));
         }
 
         foreach (var pin in model.Pins)
         {
             var connection = ApplySymbolTextLayout(map(pin.ConnectionPoint), pin.Orientation, textLayout);
             var inner = ApplySymbolTextLayout(map(PinInnerPoint(pin)), pin.Orientation, textLayout);
-            AddLine(drawing, connection, inner, pinBrush, 1.2);
+            AddSchematicLine(drawing, connection, inner, pinBrush, SchematicLineWidth(1, schematicPixelsPerMillimeter));
             var nameMaxWidth = pin.Orientation switch
             {
                 PinOrientation.Right => textLayout.LeftNameWidth,
@@ -3988,10 +4069,11 @@ public partial class MainWindow : Window
                     pin,
                     connection,
                     inner,
-                    labelFontSize,
+                    nameFontSize,
+                    numberFontSize,
                     nameMaxWidth,
-                    display.ShowPinNames,
-                    display.ShowPinNumbers);
+                    showPinNames,
+                    showPinNumbers);
             }
         }
 
@@ -4026,6 +4108,7 @@ public partial class MainWindow : Window
         Point map(PointUm point) => transform(point);
         var silkBrush = new SolidColorBrush(Color.FromRgb(242, 210, 0));
         var topPadBrush = new SolidColorBrush(Color.FromRgb(220, 55, 55));
+        var bottomPadBrush = new SolidColorBrush(Color.FromRgb(65, 105, 193));
         var multiLayerPadBrush = new SolidColorBrush(Color.FromRgb(190, 92, 142));
         var padLabels = new List<(string Designator, Point Center, double FontSize)>();
         foreach (var line in model.SilkScreen)
@@ -4057,7 +4140,12 @@ public partial class MainWindow : Window
         {
             var fill = projected.IsMechanical
                 ? Brushes.DimGray
-                : projected.LayerId == 1 ? topPadBrush : multiLayerPadBrush;
+                : projected.LayerId switch
+                {
+                    1 => topPadBrush,
+                    32 => bottomPadBrush,
+                    _ => multiLayerPadBrush
+                };
             drawing.PushTransform(new RotateTransform(-projected.RotationDegrees, center.X, center.Y));
             if (projected.Shape == AltiumPadPrimitiveShape.Round)
             {
@@ -4073,10 +4161,10 @@ public partial class MainWindow : Window
 
             if (projected.Hole is { } projectedHole)
             {
-                // Altium defines an unrotated slot along the local Y axis.
-                var holeWidth = Math.Abs(map(new PointUm(projected.SourceCenter.X + projectedHole.DiameterUm, projected.SourceCenter.Y)).X - center.X);
-                var holeHeight = Math.Abs(map(new PointUm(projected.SourceCenter.X, projected.SourceCenter.Y + projectedHole.SlotLengthUm)).Y - center.Y);
-                drawing.PushTransform(new RotateTransform(-projectedHole.RotationDegrees, center.X, center.Y));
+                // Altium defines an unrotated slot along the local X axis.
+                var holeWidth = Math.Abs(map(new PointUm(projected.SourceCenter.X + projectedHole.SlotLengthUm, projected.SourceCenter.Y)).X - center.X);
+                var holeHeight = Math.Abs(map(new PointUm(projected.SourceCenter.X, projected.SourceCenter.Y + projectedHole.DiameterUm)).Y - center.Y);
+                drawing.PushTransform(new RotateTransform(-(projected.RotationDegrees + projectedHole.RotationDegrees), center.X, center.Y));
                 if (projectedHole.Shape == AltiumPadHolePrimitiveShape.Round)
                 {
                     drawing.DrawEllipse(Brushes.Black, new Pen(Brushes.LightGray, 0.8), center, holeHeight / 2, holeHeight / 2);
@@ -4171,7 +4259,7 @@ public partial class MainWindow : Window
         };
     }
 
-    private static double DetermineSymbolLabelFontSize(SymbolModel model, Func<PointUm, Point> map, double effectiveZoom)
+    private static double DetermineSymbolLabelFontSize(SymbolModel model, Func<PointUm, Point> map)
     {
         var minimumSpacing = double.PositiveInfinity;
         foreach (var side in model.Pins.GroupBy(pin => pin.Orientation))
@@ -4187,13 +4275,43 @@ public partial class MainWindow : Window
             }
         }
 
-        // The retained drawing is scaled by GpuPreviewSurface after this method
-        // returns. Convert the desired on-screen font size back into scene
-        // coordinates, so a zoom-in can reveal labels that were hidden at fit view.
-        var visibleSize = double.IsPositiveInfinity(minimumSpacing)
+        return double.IsPositiveInfinity(minimumSpacing)
             ? 10d
-            : Math.Min(10d, minimumSpacing * effectiveZoom * 0.72);
-        return visibleSize / Math.Max(0.01, effectiveZoom);
+            : Math.Clamp(minimumSpacing * 0.70, 3.25, 10d);
+    }
+
+    private static BoundingBoxUm CalculateSymbolGraphicBounds(SymbolModel model)
+    {
+        // Match the exact Altium preview path: a body rectangle is the primary
+        // reference frame for fields. Some multipart source pages contain
+        // remote line primitives which are valid artwork but must not move the
+        // designator/comment away from the visible component body.
+        var points = new List<PointUm>(Math.Max(model.Lines.Count, model.Rectangles.Count) * 2);
+        foreach (var rectangle in model.Rectangles)
+        {
+            points.Add(rectangle.TopLeft);
+            points.Add(rectangle.BottomRight);
+        }
+
+        if (points.Count == 0)
+        {
+            foreach (var line in model.Lines)
+            {
+                points.Add(line.Start);
+                points.Add(line.End);
+            }
+        }
+
+        if (points.Count == 0)
+        {
+            return model.BoundingBox;
+        }
+
+        return new BoundingBoxUm(
+            points.Min(point => point.X),
+            points.Min(point => point.Y),
+            points.Max(point => point.X),
+            points.Max(point => point.Y));
     }
 
     private static SymbolTextLayout CalculateSymbolTextLayout(SymbolModel model, Func<PointUm, Point> map, double fontSize, double canvasWidth)
@@ -4258,16 +4376,55 @@ public partial class MainWindow : Window
     private static void AddLine(DrawingContext drawing, Point start, Point end, Brush brush, double width) =>
         drawing.DrawLine(CreateContinuousPen(brush, width), start, end);
 
+    private static void AddSchematicLine(DrawingContext drawing, Point start, Point end, Brush brush, double width) =>
+        drawing.DrawLine(CreateSchematicPen(brush, width), start, end);
+
     private static Brush BrushFromBgr(int bgr) => new SolidColorBrush(Color.FromRgb(
         (byte)(bgr & 0xFF),
         (byte)((bgr >> 8) & 0xFF),
         (byte)((bgr >> 16) & 0xFF)));
 
-    private static double SchematicLineWidth(int lineWidth) => lineWidth switch
+    private static double DetermineAltiumSchematicPixelsPerMillimeter(
+        Func<AltiumPreviewPoint, Point> map)
     {
-        >= 3 => 2.0,
-        2 => 1.6,
-        _ => 1.2
+        var origin = map(new AltiumPreviewPoint(0, 0));
+        var millimeter = map(new AltiumPreviewPoint(
+            (long)Math.Round(AltiumPreviewUnits.RawUnitsPerMillimeter),
+            0));
+        return Math.Abs(millimeter.X - origin.X);
+    }
+
+    private static double DetermineSchematicPixelsPerMillimeter(Func<PointUm, Point> map)
+    {
+        var origin = map(new PointUm(0, 0));
+        var millimeter = map(new PointUm(1_000, 0));
+        return Math.Abs(millimeter.X - origin.X);
+    }
+
+    private static double SchematicLineWidth(int lineWidth, double pixelsPerMillimeter)
+    {
+        var baseWidth = lineWidth switch
+        {
+            >= 3 => 0.75,
+            2 => 0.65,
+            _ => 0.55
+        };
+        // Symbols with a large physical span are fitted into fewer pixels per
+        // millimeter. Reduce their preview stroke moderately; compact symbols
+        // gain a little weight without turning into a heavy black outline.
+        var fitFactor = Math.Clamp(
+            Math.Sqrt(Math.Max(0.01, pixelsPerMillimeter) / 5d),
+            0.60,
+            1.25);
+        return baseWidth * fitFactor;
+    }
+
+    private static Pen CreateSchematicPen(Brush brush, double width) => new(brush, width)
+    {
+        StartLineCap = PenLineCap.Flat,
+        EndLineCap = PenLineCap.Flat,
+        DashCap = PenLineCap.Flat,
+        LineJoin = PenLineJoin.Miter
     };
 
     private static Pen CreateContinuousPen(Brush brush, double width) => new(brush, width)
@@ -4277,6 +4434,50 @@ public partial class MainWindow : Window
         DashCap = PenLineCap.Round,
         LineJoin = PenLineJoin.Round
     };
+
+    private static FormattedText CreateAltiumFormattedText(string text, Brush brush, double fontSize) =>
+        new(
+            text,
+            CultureInfo.CurrentCulture,
+            FlowDirection.LeftToRight,
+            new Typeface("Times New Roman"),
+            fontSize,
+            brush,
+            1);
+
+    private static void DrawAltiumFormattedText(
+        DrawingContext drawing,
+        FormattedText formatted,
+        double x,
+        double y,
+        double rotationDegrees = 0)
+    {
+        if (rotationDegrees != 0)
+        {
+            drawing.PushTransform(new RotateTransform(rotationDegrees, x, y));
+        }
+
+        drawing.DrawText(formatted, new Point(x, y));
+        if (rotationDegrees != 0)
+        {
+            drawing.Pop();
+        }
+    }
+
+    private static void DrawAltiumText(
+        DrawingContext drawing,
+        string text,
+        Brush brush,
+        double fontSize,
+        double x,
+        double y,
+        double rotationDegrees = 0) =>
+        DrawAltiumFormattedText(
+            drawing,
+            CreateAltiumFormattedText(text, brush, fontSize),
+            x,
+            y,
+            rotationDegrees);
 
     private static void DrawText(DrawingContext drawing, string text, Brush brush, double fontSize, double x, double y, TextAlignment alignment = TextAlignment.Left, double maxWidth = double.PositiveInfinity, double rotationDegrees = 0)
     {
@@ -4306,7 +4507,8 @@ public partial class MainWindow : Window
         SymbolPin pin,
         Point connection,
         Point inner,
-        double fontSize,
+        double nameFontSize,
+        double numberFontSize,
         double nameMaxWidth,
         bool showName,
         bool showNumber)
@@ -4315,49 +4517,49 @@ public partial class MainWindow : Window
         var nameBrush = new SolidColorBrush(Color.FromRgb(32, 32, 32));
         var pinName = string.IsNullOrWhiteSpace(pin.Name) ? "(未命名)" : pin.Name;
         const double labelGap = 12;
-        var numberWidth = EstimateTextWidth(pin.Number, fontSize, bold: true);
-        var nameWidth = EstimateTextWidth(pinName, fontSize, bold: false);
+        var numberWidth = EstimateTextWidth(pin.Number, numberFontSize, bold: true);
+        var nameWidth = EstimateTextWidth(pinName, nameFontSize, bold: false);
         var midpoint = new Point((connection.X + inner.X) / 2, (connection.Y + inner.Y) / 2);
         switch (pin.Orientation)
         {
             case PinOrientation.Right:
                 if (showNumber)
                 {
-                    DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X - numberWidth / 2, midpoint.Y - fontSize - 2);
+                    DrawText(drawing, pin.Number, numberBrush, numberFontSize, midpoint.X - numberWidth / 2, midpoint.Y - numberFontSize - 2);
                 }
                 if (showName)
                 {
-                    DrawText(drawing, pinName, nameBrush, fontSize, inner.X + labelGap, inner.Y - fontSize * 0.75, TextAlignment.Left, nameMaxWidth);
+                    DrawText(drawing, pinName, nameBrush, nameFontSize, inner.X + labelGap, inner.Y - nameFontSize * 0.75, TextAlignment.Left, nameMaxWidth);
                 }
                 break;
             case PinOrientation.Left:
                 if (showNumber)
                 {
-                    DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X - numberWidth / 2, midpoint.Y - fontSize - 2);
+                    DrawText(drawing, pin.Number, numberBrush, numberFontSize, midpoint.X - numberWidth / 2, midpoint.Y - numberFontSize - 2);
                 }
                 if (showName)
                 {
-                    DrawText(drawing, pinName, nameBrush, fontSize, inner.X - nameMaxWidth - labelGap, inner.Y - fontSize * 0.75, TextAlignment.Right, nameMaxWidth);
+                    DrawText(drawing, pinName, nameBrush, nameFontSize, inner.X - nameMaxWidth - labelGap, inner.Y - nameFontSize * 0.75, TextAlignment.Right, nameMaxWidth);
                 }
                 break;
             case PinOrientation.Up:
                 if (showNumber)
                 {
-                    DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X + 4, midpoint.Y - fontSize * 0.75);
+                    DrawText(drawing, pin.Number, numberBrush, numberFontSize, midpoint.X + 4, midpoint.Y - numberFontSize * 0.75);
                 }
                 if (showName)
                 {
-                    DrawText(drawing, pinName, nameBrush, fontSize, inner.X - fontSize * 0.65, inner.Y - nameWidth - 5, rotationDegrees: -90);
+                    DrawText(drawing, pinName, nameBrush, nameFontSize, inner.X - nameFontSize * 0.65, inner.Y - nameWidth - 5, rotationDegrees: -90);
                 }
                 break;
             default:
                 if (showNumber)
                 {
-                    DrawText(drawing, pin.Number, numberBrush, fontSize, midpoint.X + 4, midpoint.Y - fontSize * 0.75);
+                    DrawText(drawing, pin.Number, numberBrush, numberFontSize, midpoint.X + 4, midpoint.Y - numberFontSize * 0.75);
                 }
                 if (showName)
                 {
-                    DrawText(drawing, pinName, nameBrush, fontSize, inner.X - fontSize * 0.65, inner.Y + 4, rotationDegrees: 90);
+                    DrawText(drawing, pinName, nameBrush, nameFontSize, inner.X - nameFontSize * 0.65, inner.Y + 4, rotationDegrees: 90);
                 }
                 break;
         }
@@ -4427,21 +4629,6 @@ public partial class MainWindow : Window
 
     private static double EstimateTextWidth(string value, double fontSize, bool bold) =>
         Math.Max(fontSize, value.Length * fontSize * (bold ? 0.62 : 0.56));
-
-    // Altium's conventional multi-part designator sequence: A..Z, AA..AZ, BA...
-    private static string UnitSuffix(int unitIndex)
-    {
-        var suffix = string.Empty;
-        do
-        {
-            unitIndex--;
-            suffix = (char)('A' + unitIndex % 26) + suffix;
-            unitIndex /= 26;
-        }
-        while (unitIndex > 0);
-
-        return suffix;
-    }
 
     private static PointUm PinInnerPoint(SymbolPin pin) => pin.Orientation switch
     {

@@ -43,20 +43,20 @@ public sealed class ImportJobQueueTests : IDisposable
     }
 
     [Fact]
-    public async Task ClaimNextPlacement_PrefersNewestUserRequest()
+    public async Task ClaimNextPlacement_ClaimsPlacementAndLeavesLibraryOnlyJobPending()
     {
         var paths = new AppDataPaths(_root);
         var writer = CreateWriter(paths);
-        var options = new ImportJobOptions { PlaceSchematicAfterImport = true };
-        var older = await writer.CreatePendingAsync(MockComponentFactory.Create0603Resistor(), options);
-        await Task.Delay(5);
-        var newer = await writer.CreatePendingAsync(MockComponentFactory.Create0603Resistor(), options);
+        var libraryOnly = await writer.CreatePendingAsync(MockComponentFactory.Create0603Resistor());
+        var placement = await writer.CreatePendingAsync(
+            MockComponentFactory.Create0603Resistor(),
+            new ImportJobOptions { PlaceSchematicAfterImport = true });
         var queue = CreateQueue(paths);
 
         var processing = Assert.IsType<string>(await queue.ClaimNextPlacementAsync());
 
-        Assert.Equal(Path.GetFileName(newer), Path.GetFileName(processing));
-        Assert.True(Directory.Exists(older));
+        Assert.Equal(Path.GetFileName(placement), Path.GetFileName(processing));
+        Assert.True(Directory.Exists(libraryOnly));
     }
 
     [Fact]

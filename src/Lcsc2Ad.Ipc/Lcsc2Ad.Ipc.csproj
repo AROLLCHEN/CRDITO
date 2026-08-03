@@ -16,4 +16,11 @@
     <ProjectReference Include="..\Lcsc2Ad.Preview\Lcsc2Ad.Preview.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Config\footprint-name-compatibility.json"
+                      LogicalName="Lcsc2Ad.Ipc.Config.footprint-name-compatibility.json" />
+    <EmbeddedResource Include="Config\official-footprint-name-mappings.json"
+                      LogicalName="Lcsc2Ad.Ipc.Config.official-footprint-name-mappings.json" />
+  </ItemGroup>
+
 </Project>

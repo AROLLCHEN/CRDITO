@@ -108,16 +108,17 @@ public static class AltiumBridgeSerializer
         lines.AddRange(footprint.Pads.Select(pad => Join(
             "PAD", pad.Number, pad.Center.X, pad.Center.Y, pad.Size.Width, pad.Size.Height,
             pad.Kind, pad.Shape, pad.RotationDegrees, pad.HoleSize?.Width ?? 0,
-            pad.HoleSize?.Height ?? 0, pad.IsMechanical)));
+            pad.HoleSize?.Height ?? 0, pad.IsMechanical,
+            AltiumPadProjection.From(footprint, pad).Hole?.RotationDegrees ?? 0)));
         lines.AddRange(footprint.SilkScreen.Select(line => Join(
             "SILK_LINE", line.Start.X, line.Start.Y, line.End.X, line.End.Y, line.WidthUm)));
         lines.AddRange(AltiumComponentMetadata.BuildParameters(component).OrderBy(parameter => parameter.Key, StringComparer.Ordinal)
             .Select(parameter => Join("PARAM", parameter.Key, parameter.Value)));
         lines.Add(Join("END", component.Symbol.Pins.Count, component.Footprint.Pads.Count));
 
-        // Keep the UTF-16LE container expected by already-loaded AD extensions,
-        // while escaping non-ASCII text so library identifiers remain stable
-        // across AD22/26 script engines and system code pages.
+        // Keep the UTF-16LE container expected by already-loaded AD extensions.
+        // Library identifiers remain Unicode all the way into the native
+        // SchLib/PcbLib exporter; only invalid file/storage characters are replaced.
         await File.WriteAllLinesAsync(
             path,
             lines,
@@ -134,21 +135,9 @@ public static class AltiumBridgeSerializer
             {
                 builder.Append('_');
             }
-            else if (character <= '\x7f')
-            {
-                builder.Append(character);
-            }
-            else if (character <= '\uffff')
-            {
-                // AD resolves model names through an ANSI code page in some
-                // releases, so generated library identifiers must be ASCII.
-                builder.Append('U');
-                builder.Append(((int)character).ToString("X4", CultureInfo.InvariantCulture));
-            }
             else
             {
-                builder.Append('U');
-                builder.Append(((int)character).ToString("X6", CultureInfo.InvariantCulture));
+                builder.Append(character);
             }
         }
 
@@ -171,7 +160,44 @@ public static class AltiumBridgeSerializer
     {
         ArgumentNullException.ThrowIfNull(component);
         var sourceName = component.PackageName ?? $"{component.ManufacturerPartNumber}_Footprint";
-        return SanitizeLibraryIdentifier(RemoveSourcePartNumber(sourceName, component.SourcePartId));
+        sourceName = RemoveSourcePartNumber(sourceName, component.SourcePartId);
+        var associationKey = SanitizeFootprintIdentifier(sourceName);
+        if (!FootprintNameCompatibility.RequiresDisambiguation(sourceName))
+        {
+            return associationKey;
+        }
+
+        var model = component.ManufacturerPartNumber
+            .Replace(component.SourcePartId, string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Trim(' ', '_', '-', '.');
+        var suffix = string.IsNullOrWhiteSpace(model)
+            ? $"MODEL-{component.ContentHash[..Math.Min(8, component.ContentHash.Length)]}"
+            : SanitizeFootprintIdentifier(model);
+        if (associationKey.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return associationKey;
+        }
+
+        return CombineCompatibilityIdentifier(associationKey, suffix);
+    }
+
+    private static string CombineCompatibilityIdentifier(string associationKey, string suffix)
+    {
+        const int maximumLength = 100;
+        const int maximumSuffixLength = 40;
+        suffix = suffix.Length <= maximumSuffixLength ? suffix : suffix[..maximumSuffixLength];
+        var maximumBaseLength = maximumLength - suffix.Length - 1;
+        var baseName = associationKey.Length <= maximumBaseLength
+            ? associationKey
+            : associationKey[..maximumBaseLength].TrimEnd('-', '_', '.');
+        return $"{baseName}-{suffix}";
+    }
+
+    internal static string SanitizeFootprintIdentifier(string value)
+    {
+        // The original JLC package name remains in component parameters. Only
+        // the cross-library association key is translated to an AD-safe name.
+        return SanitizeLibraryIdentifier(FootprintNameCompatibility.ToAssociationKey(value));
     }
 
     private static string RemoveSourcePartNumber(string value, string sourcePartId)

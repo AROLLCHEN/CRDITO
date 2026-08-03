@@ -11,9 +11,9 @@
     <Product>CRDITO</Product>
     <Company>CRDITO</Company>
     <Description>嘉立创器件库与 Altium Designer 的本地桥接工具</Description>
-    <Version>1.0.5</Version>
-    <AssemblyVersion>1.0.5.0</AssemblyVersion>
-    <FileVersion>1.0.5.0</FileVersion>
+    <Version>1.0.6</Version>
+    <AssemblyVersion>1.0.6.0</AssemblyVersion>
+    <FileVersion>1.0.6.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -33,6 +33,19 @@
 
   <ItemGroup Condition="Exists('..\..\external\npnp\target\release\npnp.exe')">
     <Content Include="..\..\external\npnp\target\release\npnp.exe" Link="npnp.exe">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\Lcsc2Ad.Ipc\Config\footprint-name-compatibility.json"
+             Link="Config\footprint-name-compatibility.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+    <Content Include="..\Lcsc2Ad.Ipc\Config\official-footprint-name-mappings.json"
+             Link="Config\official-footprint-name-mappings.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>

@@ -261,7 +261,17 @@ public static class NpnpDirectLibraryExporter
             candidates.Add(Path.Combine(directory.FullName, "external", "npnp", "target", "release", "npnp.exe"));
         }
 
-        return candidates.FirstOrDefault(File.Exists) ??
+        var available = candidates
+            .Where(File.Exists)
+            .Select(Path.GetFullPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+#if DEBUG
+        // A Debug app can retain an older copied backend in bin/. Prefer the
+        // newest workspace build so source changes and the executable cannot diverge.
+        return available.OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault() ??
+#else
+        return available.FirstOrDefault() ??
+#endif
                throw new FileNotFoundException(
                    "未找到 npnp.exe 直接写库后端。请重新构建应用或设置 LCSC2AD_NPNP_PATH。");
     }
@@ -343,7 +353,11 @@ public static class NpnpDirectLibraryExporter
 
         var implementations = schematic.Implementations.Cast<SchImplementation>().ToArray();
         var implementation = AssertSingle(implementations, "SchLib PCB 实现");
-        var decodedModelName = WebUtility.HtmlDecode(implementation.ModelName);
+        var decodedModelName = AltiumNativeUnicodeReader.ReadFirstComponentParameter(
+                                   schLibPath,
+                                   "Data",
+                                   "MODELNAME") ??
+                               WebUtility.HtmlDecode(implementation.ModelName);
         if (!string.Equals(decodedModelName, expectedFootprintName, StringComparison.Ordinal) ||
             !string.Equals(implementation.ModelType, "PCBLIB", StringComparison.OrdinalIgnoreCase))
         {
@@ -352,7 +366,11 @@ public static class NpnpDirectLibraryExporter
         }
 
         var dataFileKind = AssertSingle(implementation.DataFileKinds.ToArray(), "SchLib PCB library kind");
-        var dataFileEntity = AssertSingle(implementation.DataFileEntities.ToArray(), "SchLib PCB library file");
+        var dataFileEntity = AltiumNativeUnicodeReader.ReadFirstComponentParameter(
+                                 schLibPath,
+                                 "Data",
+                                 "MODELDATAFILEENTITY1") ??
+                             AssertSingle(implementation.DataFileEntities.ToArray(), "SchLib PCB library file");
         if (!string.Equals(dataFileKind, "PCBLib", StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(WebUtility.HtmlDecode(dataFileEntity), expectedPcbLibraryFile, StringComparison.OrdinalIgnoreCase))
         {
@@ -366,14 +384,62 @@ public static class NpnpDirectLibraryExporter
         {
             throw new InvalidDataException($"NPNP PcbLib 有 {pcbLibrary.Diagnostics.Count} 条解析诊断。");
         }
-        var footprint = AssertSingle(pcbLibrary.Components.Cast<PcbComponent>().ToArray(), "PcbLib 封装");
-        var decodedFootprintName = WebUtility.HtmlDecode(footprint.Name);
+        var footprints = pcbLibrary.Components.Cast<PcbComponent>().ToArray();
+        // OriginalCircuit exposes the legacy PcbLib component index through a
+        // single-byte string. Repair its GBK fallback before validating the
+        // authoritative Unicode PATTERN/MODELNAME association.
+        var decodedFootprintName = AltiumNativeUnicodeReader.ReadFirstComponentParameter(
+                                       pcbLibPath,
+                                       "Parameters",
+                                       "PATTERN");
+        if (footprints.Length == 0 && expectedFootprintName.Any(character => character > 0x7f))
+        {
+            ValidateNativeUnicodeFootprintStorage(
+                pcbLibPath,
+                expectedFootprintName,
+                decodedFootprintName,
+                source.Footprint!.Pads.Count);
+            return (schematic.Pins.Count, source.Footprint.Pads.Count, schematic.PartCount);
+        }
+
+        var footprint = AssertSingle(footprints, "PcbLib 封装");
+        decodedFootprintName ??= EasyEdaProParser.NormalizeExternalPinName(
+            WebUtility.HtmlDecode(footprint.Name));
         if (!string.Equals(expectedFootprintName, decodedFootprintName, StringComparison.Ordinal))
         {
             throw new InvalidDataException($"PcbLib 封装名称不一致：预期 {expectedFootprintName}，实际 {footprint.Name}。");
         }
         AltiumLibraryExporter.ValidatePads(source.Footprint!, footprint.Pads.Cast<PcbPad>().ToArray());
         return (schematic.Pins.Count, footprint.Pads.Count, schematic.PartCount);
+    }
+
+    private static void ValidateNativeUnicodeFootprintStorage(
+        string pcbLibPath,
+        string expectedFootprintName,
+        string? decodedFootprintName,
+        int expectedPadCount)
+    {
+        if (!string.Equals(expectedFootprintName, decodedFootprintName, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException(
+                $"PcbLib 原生 Unicode 封装名称不一致：预期 {expectedFootprintName}，实际 {decodedFootprintName ?? "<空>"}。");
+        }
+
+        using var root = RootStorage.OpenRead(pcbLibPath, StorageModeFlags.None);
+        if (!root.TryOpenStorage(expectedFootprintName, out var componentStorage) || componentStorage is null)
+        {
+            throw new InvalidDataException($"PcbLib 中找不到原生 Unicode 封装存储：{expectedFootprintName}。");
+        }
+
+        using var header = componentStorage.OpenStream("Header");
+        Span<byte> countBytes = stackalloc byte[sizeof(int)];
+        header.ReadExactly(countBytes);
+        var primitiveCount = BitConverter.ToInt32(countBytes);
+        if (primitiveCount < expectedPadCount)
+        {
+            throw new InvalidDataException(
+                $"PcbLib 原生 Unicode 封装图元数量为 {primitiveCount}，少于预期焊盘数 {expectedPadCount}。");
+        }
     }
 
     private static void ValidateEmbeddedStepModel(string pcbLibPath)

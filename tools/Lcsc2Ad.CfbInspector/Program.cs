@@ -61,7 +61,13 @@ if (args is ["--read", var libraryPath] && File.Exists(libraryPath))
         Console.WriteLine($"PcbLib: components={library.Components.Count}, diagnostics={library.Diagnostics.Count}");
         foreach (var component in library.Components.Cast<PcbComponent>())
         {
-            Console.WriteLine($"{component.Name}: pads={component.Pads.Count}, tracks={component.Tracks.Count}");
+            var primitiveSummary = string.Join(",", component.Children
+                .GroupBy(primitive => primitive.GetType().Name)
+                .OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group => $"{group.Key}={group.Count()}"));
+            Console.WriteLine(
+                $"{component.Name}: pads={component.Pads.Count}, tracks={component.Tracks.Count}, " +
+                $"children={component.Children.Count()}, bounds={component.Bounds} [{primitiveSummary}]");
             foreach (var pad in component.Pads.Cast<PcbPad>().OrderBy(pad => pad.Designator, StringComparer.Ordinal))
             {
                 Console.WriteLine(
@@ -72,6 +78,24 @@ if (args is ["--read", var libraryPath] && File.Exists(libraryPath))
                     $"slotLength={OriginalCircuit.Eda.Primitives.Coord.FromRaw(pad.HoleSlotLength).ToMm():0.###}mm, " +
                     $"holeRotation={pad.HoleRotation:0.###}");
             }
+            foreach (var body in component.ComponentBodies.Cast<PcbComponentBody>())
+            {
+                Console.WriteLine(
+                    $"  body: modelId={body.ModelId}, modelName={body.ModelName}, " +
+                    $"location=({body.Model2DLocation.X.ToMm():0.###},{body.Model2DLocation.Y.ToMm():0.###})mm, " +
+                    $"rotation2d={body.Model2DRotation:0.###}, " +
+                    $"rotation3d=({body.Model3DRotX:0.###},{body.Model3DRotY:0.###},{body.Model3DRotZ:0.###}), " +
+                    $"dz={body.Model3DDz.ToMm():0.###}mm, height={body.OverallHeight.ToMm():0.###}mm, " +
+                    $"embedded={body.ModelEmbed}, bounds={body.Bounds}");
+            }
+        }
+        foreach (var model in library.Models.Cast<PcbModel>())
+        {
+            Console.WriteLine(
+                $"model: id={model.Id}, name={model.Name}, embedded={model.IsEmbedded}, " +
+                $"rotation=({model.RotationX:0.###},{model.RotationY:0.###},{model.RotationZ:0.###}), " +
+                $"dz={OriginalCircuit.Eda.Primitives.Coord.FromRaw(model.Dz).ToMm():0.###}mm, " +
+                $"stepChars={model.StepData?.Length ?? 0}");
         }
     }
     else if (libraryPath.EndsWith(".SchDoc", StringComparison.OrdinalIgnoreCase))

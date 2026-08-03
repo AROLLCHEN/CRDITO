@@ -28,6 +28,8 @@ namespace CSharpPlugin
         private const int WhMouseLl = 14;
         private const int WmLButtonDown = 0x0201;
         private const int WmLButtonDblClk = 0x0203;
+        private const int WmNcDestroy = 0x0082;
+        private const int GwlpWndProc = -4;
         private const uint GaRoot = 2;
         private const uint LlmhfInjected = 0x00000001;
         private const uint LlmhfLowerIlInjected = 0x00000002;
@@ -39,7 +41,10 @@ namespace CSharpPlugin
         private const string SchematicCanvasWindowClass = "SchView";
         private const int MaxParentTraversal = 32;
         private static readonly LowLevelMouseProc MouseHookCallback = OnMouseHook;
+        private static readonly WindowProc SchematicCanvasWindowProc = OnSchematicCanvasWindowProc;
         private static IntPtr _mouseHook;
+        private static IntPtr _subclassedCanvasWindow;
+        private static IntPtr _originalCanvasWindowProc;
         private static long _lastSchematicClickUtcTicks;
         private static int _lastSchematicClickCanvasX;
         private static int _lastSchematicClickCanvasY;
@@ -66,15 +71,28 @@ namespace CSharpPlugin
         {
             _client = client ?? throw new ArgumentNullException(nameof(client));
             _hostProcessId = Process.GetCurrentProcess().Id;
-            InstallMouseHook();
             WriteDiagnostic("extension loaded");
-            WriteDiagnostic("placement idle polling started; waiting for a SchDoc canvas double-click");
+            WriteDiagnostic($"placement extension constructed; thread={System.Threading.Thread.CurrentThread.ManagedThreadId}; deferring click hook to AD UI idle");
         }
 
         protected override IServerDocument NewDocumentInstance(string argKind, string argFileName) => null;
 
         protected override void ApplicationIdleImpl()
         {
+            // AD26 can construct automatically loaded extension servers on a
+            // short-lived factory thread. WH_MOUSE_LL callbacks are delivered
+            // through the message queue of the thread that installed the hook,
+            // so a hook created in the constructor can have a valid handle yet
+            // never receive a click. ApplicationIdleImpl runs on AD's persistent
+            // UI/message thread; install (or retry) the hook here instead.
+            // On some AD26 builds a WH_MOUSE_LL hook can be installed successfully
+            // yet AD's graphical view does not deliver its clicks through that
+            // callback.  SchView itself is the authoritative canvas window, so
+            // subclass it on AD's UI thread and receive its native mouse messages
+            // directly.  The low-level hook remains a compatibility fallback for
+            // older AD builds where the child window is recreated differently.
+            EnsureSchematicCanvasSubclass();
+            InstallMouseHook();
             TryProcessPendingPlacement();
         }
 
@@ -263,8 +281,141 @@ namespace CSharpPlugin
                 return;
             }
 
-            WriteDiagnostic($"schematic click hook installed; module=0x{moduleHandle.ToInt64():X}; hook=0x{_mouseHook.ToInt64():X}");
+            WriteDiagnostic($"schematic click hook installed; module=0x{moduleHandle.ToInt64():X}; hook=0x{_mouseHook.ToInt64():X}; thread={System.Threading.Thread.CurrentThread.ManagedThreadId}");
+            WriteDiagnostic("placement idle polling started; waiting for a SchDoc canvas double-click");
         }
+
+        private static void EnsureSchematicCanvasSubclass()
+        {
+            var canvasWindow = FindVisibleSchematicCanvasWindow();
+            if (canvasWindow == _subclassedCanvasWindow)
+            {
+                return;
+            }
+
+            RestoreSchematicCanvasWindowProc();
+            if (canvasWindow == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var originalWindowProc = SetWindowProcedure(canvasWindow, SchematicCanvasWindowProc);
+            if (originalWindowProc == IntPtr.Zero)
+            {
+                WriteDiagnostic($"could not subclass SchView canvas; win32={Marshal.GetLastWin32Error()}");
+                return;
+            }
+
+            _subclassedCanvasWindow = canvasWindow;
+            _originalCanvasWindowProc = originalWindowProc;
+            WriteDiagnostic($"SchView canvas message listener attached; window=0x{canvasWindow.ToInt64():X}; thread={System.Threading.Thread.CurrentThread.ManagedThreadId}");
+        }
+
+        private static void RestoreSchematicCanvasWindowProc()
+        {
+            var canvasWindow = _subclassedCanvasWindow;
+            var originalWindowProc = _originalCanvasWindowProc;
+            _subclassedCanvasWindow = IntPtr.Zero;
+            _originalCanvasWindowProc = IntPtr.Zero;
+            if (canvasWindow == IntPtr.Zero || originalWindowProc == IntPtr.Zero || !IsWindow(canvasWindow))
+            {
+                return;
+            }
+
+            SetWindowProcedure(canvasWindow, originalWindowProc);
+            WriteDiagnostic($"SchView canvas message listener detached; window=0x{canvasWindow.ToInt64():X}");
+        }
+
+        private static IntPtr FindVisibleSchematicCanvasWindow()
+        {
+            var hostWindow = Process.GetCurrentProcess().MainWindowHandle;
+            if (hostWindow == IntPtr.Zero)
+            {
+                return IntPtr.Zero;
+            }
+
+            var candidate = IntPtr.Zero;
+            var candidateArea = 0L;
+            EnumChildWindows(hostWindow, (window, _) =>
+            {
+                if (!IsWindowVisible(window) || !string.Equals(
+                        GetWindowClassName(window),
+                        SchematicCanvasWindowClass,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    !GetWindowRect(window, out var bounds))
+                {
+                    return true;
+                }
+
+                var width = Math.Max(0, bounds.Right - bounds.Left);
+                var height = Math.Max(0, bounds.Bottom - bounds.Top);
+                var area = (long)width * height;
+                if (area > candidateArea)
+                {
+                    candidate = window;
+                    candidateArea = area;
+                }
+
+                return true;
+            }, IntPtr.Zero);
+            return candidate;
+        }
+
+        private static IntPtr OnSchematicCanvasWindowProc(IntPtr window, uint message, IntPtr wParam, IntPtr lParam)
+        {
+            var originalWindowProc = _originalCanvasWindowProc;
+            try
+            {
+                if ((message == WmLButtonDown || message == WmLButtonDblClk) &&
+                    window == _subclassedCanvasWindow)
+                {
+                    var canvasPoint = new Point
+                    {
+                        X = GetSignedLowWord(lParam),
+                        Y = GetSignedHighWord(lParam)
+                    };
+                    if (TryRegisterSchematicCanvasDoubleClick(
+                            window,
+                            canvasPoint,
+                            message == WmLButtonDblClk))
+                    {
+                        CaptureSchematicCanvasDoubleClick(window, canvasPoint);
+                    }
+                }
+
+                if (message == WmNcDestroy && window == _subclassedCanvasWindow)
+                {
+                    _subclassedCanvasWindow = IntPtr.Zero;
+                    _originalCanvasWindowProc = IntPtr.Zero;
+                    WriteDiagnostic("SchView canvas was recreated; message listener will reattach on idle");
+                }
+            }
+            catch (Exception exception)
+            {
+                // A native window procedure must never allow managed exceptions
+                // to cross the AD message boundary.
+                WriteDiagnostic($"SchView message listener failure: {exception.GetType().Name}: {exception.Message}");
+            }
+
+            return originalWindowProc != IntPtr.Zero
+                ? CallWindowProc(originalWindowProc, window, message, wParam, lParam)
+                : IntPtr.Zero;
+        }
+
+        private static int GetSignedLowWord(IntPtr value) => unchecked((short)(value.ToInt64() & 0xFFFF));
+
+        private static int GetSignedHighWord(IntPtr value) => unchecked((short)((value.ToInt64() >> 16) & 0xFFFF));
+
+        private static IntPtr SetWindowProcedure(IntPtr window, WindowProc procedure) =>
+            SetWindowLongPtr(window, GwlpWndProc, Marshal.GetFunctionPointerForDelegate(procedure));
+
+        private static IntPtr SetWindowProcedure(IntPtr window, IntPtr procedure) =>
+            SetWindowLongPtr(window, GwlpWndProc, procedure);
+
+        private static IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value) =>
+            IntPtr.Size == 8
+                ? SetWindowLongPtr64(window, index, value)
+                : new IntPtr(SetWindowLong32(window, index, value.ToInt32()));
 
         private static IntPtr OnMouseHook(int code, IntPtr message, IntPtr data)
         {
@@ -691,6 +842,32 @@ namespace CSharpPlugin
         [DllImport("user32.dll")]
         private static extern IntPtr GetParent(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool EnumChildWindows(IntPtr parentWindow, EnumWindowsProc callback, IntPtr lParam);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr", SetLastError = true)]
+        private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int index, IntPtr value);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLong", SetLastError = true)]
+        private static extern int SetWindowLong32(IntPtr hWnd, int index, int value);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CallWindowProc(
+            IntPtr previousWindowProc,
+            IntPtr hWnd,
+            uint message,
+            IntPtr wParam,
+            IntPtr lParam);
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassName(IntPtr hWnd, StringBuilder className, int maxCount);
 
@@ -710,6 +887,10 @@ namespace CSharpPlugin
         private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
 
         private delegate IntPtr LowLevelMouseProc(int code, IntPtr message, IntPtr data);
+
+        private delegate IntPtr WindowProc(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct Point

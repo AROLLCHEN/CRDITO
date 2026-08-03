@@ -132,6 +132,88 @@ public sealed class AtomicJobWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task ConcurrentPlacementRequests_CreateExactlyOnePendingJob()
+    {
+        var paths = new AppDataPaths(_root);
+        var component = MockComponentFactory.Create0603Resistor();
+        var options = new ImportJobOptions { PlaceSchematicAfterImport = true };
+        var writers = new[] { new AtomicJobWriter(paths), new AtomicJobWriter(paths) };
+
+        var attempts = writers.Select(async writer =>
+        {
+            try
+            {
+                await writer.CreatePendingAsync(component, options);
+                return (Created: true, Error: (ImportJobPolicyException?)null);
+            }
+            catch (ImportJobPolicyException exception)
+            {
+                return (Created: false, Error: exception);
+            }
+        });
+        var results = await Task.WhenAll(attempts);
+
+        Assert.Single(results, result => result.Created);
+        var blocked = Assert.Single(results, result => !result.Created);
+        Assert.Equal("E_PLACEMENT_JOB_ACTIVE", blocked.Error?.Code);
+        Assert.Single(Directory.EnumerateDirectories(paths.JobsPending));
+    }
+
+    [Fact]
+    public async Task ProcessingPlacement_BlocksAnotherPlacementUntilItBecomesTerminal()
+    {
+        var paths = new AppDataPaths(_root);
+        var writer = new AtomicJobWriter(paths);
+        var component = MockComponentFactory.Create0603Resistor();
+        var options = new ImportJobOptions { PlaceSchematicAfterImport = true };
+        var pending = await writer.CreatePendingAsync(component, options);
+        var processing = Path.Combine(paths.JobsProcessing, Path.GetFileName(pending));
+        Directory.Move(pending, processing);
+
+        var blocked = await Assert.ThrowsAsync<ImportJobPolicyException>(
+            () => writer.CreatePendingAsync(component, options));
+        Assert.Equal("E_PLACEMENT_JOB_ACTIVE", blocked.Code);
+
+        Directory.Move(processing, Path.Combine(paths.JobsCompleted, Path.GetFileName(processing)));
+        var next = await writer.CreatePendingAsync(component, options);
+        Assert.True(Directory.Exists(next));
+    }
+
+    [Fact]
+    public async Task ActivePlacement_DoesNotBlockLibraryOnlyExport()
+    {
+        var paths = new AppDataPaths(_root);
+        var writer = new AtomicJobWriter(paths);
+        var component = MockComponentFactory.Create0603Resistor();
+        await writer.CreatePendingAsync(
+            component,
+            new ImportJobOptions { PlaceSchematicAfterImport = true });
+
+        var export = await writer.CreatePendingAsync(component);
+
+        Assert.True(Directory.Exists(export));
+        Assert.Equal(2, Directory.EnumerateDirectories(paths.JobsPending).Count());
+    }
+
+    [Fact]
+    public async Task IncompleteDiagnosticProcessingDirectory_DoesNotBlockPlacement()
+    {
+        var paths = new AppDataPaths(_root);
+        paths.EnsureCreated();
+        var diagnostic = Path.Combine(paths.JobsProcessing, "_diagnostic-stage-prebuilt");
+        Directory.CreateDirectory(diagnostic);
+        await File.WriteAllTextAsync(
+            Path.Combine(diagnostic, AltiumBridgeSerializer.FileName),
+            "LCSC2AD_BRIDGE\t2.0\nACTION\tPLACE_SCHEMATIC\n");
+
+        var placement = await new AtomicJobWriter(paths).CreatePendingAsync(
+            MockComponentFactory.Create0603Resistor(),
+            new ImportJobOptions { PlaceSchematicAfterImport = true });
+
+        Assert.True(Directory.Exists(placement));
+    }
+
+    [Fact]
     public async Task EveryMockComponent_CreatesCompletePendingJob()
     {
         var paths = new AppDataPaths(_root);

@@ -191,9 +191,12 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("TextEquals(ImplementationObject.Description, 'LCSC2AD generated footprint')", script, StringComparison.Ordinal);
         Assert.Contains("RepairGeneratedFootprintLinks(SchematicDocument, PcbPath);", script, StringComparison.Ordinal);
         Assert.Contains("AttachPlacedComponentFootprint(PlacedComponent, PcbPath);", script, StringComparison.Ordinal);
-        Assert.Contains("Procedure AnnotateGeneratedSchematicComponent", script, StringComparison.Ordinal);
-        Assert.Contains("AnnotateGeneratedSchematicComponent(SchematicDocument, PlacedComponent);", script, StringComparison.Ordinal);
-        Assert.Contains("TargetComponent.Designator.Text := Candidate;", script, StringComparison.Ordinal);
+        Assert.Contains("Function UnannotatedDesignator(DesignatorText);", script, StringComparison.Ordinal);
+        Assert.Contains("SharedDesignator := UnannotatedDesignator(PlacedComponent.Designator.Text);", script, StringComparison.Ordinal);
+        Assert.Contains("PlacedComponent.Designator.Text := SharedDesignator;", script, StringComparison.Ordinal);
+        Assert.Contains("Kept generated schematic component unannotated", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Procedure AnnotateGeneratedSchematicComponent", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("TargetComponent.Designator.Text := Candidate;", script, StringComparison.Ordinal);
         Assert.DoesNotContain("Pos('Generated from EasyEDA symbol', Component.ComponentDescription)", script, StringComparison.Ordinal);
         Assert.Contains("Procedure RefreshPlacementProject", script, StringComparison.Ordinal);
         Assert.Contains("Placement project cache refresh deferred to Update PCB", script, StringComparison.Ordinal);
@@ -311,6 +314,15 @@ public sealed class AltiumScriptContractTests
             "LCSC2ADPlacement.ins"));
 
         Assert.Contains("protected override void ApplicationIdleImpl()", extension, StringComparison.Ordinal);
+        var idleStart = extension.IndexOf("protected override void ApplicationIdleImpl()", StringComparison.Ordinal);
+        var idleEnd = extension.IndexOf("private void TryProcessPendingPlacement()", idleStart, StringComparison.Ordinal);
+        var idleBody = extension[idleStart..idleEnd];
+        Assert.Contains("EnsureSchematicCanvasSubclass();", idleBody, StringComparison.Ordinal);
+        Assert.Contains("InstallMouseHook();", idleBody, StringComparison.Ordinal);
+        var constructorStart = extension.IndexOf("public PluginServerModule(", StringComparison.Ordinal);
+        var constructorEnd = extension.IndexOf("protected override IServerDocument NewDocumentInstance", constructorStart, StringComparison.Ordinal);
+        var constructorBody = extension[constructorStart..constructorEnd];
+        Assert.DoesNotContain("InstallMouseHook();", constructorBody, StringComparison.Ordinal);
         Assert.Contains("TryProcessPendingPlacement();", extension, StringComparison.Ordinal);
         Assert.Contains("SchematicDoubleClickLifetime", extension, StringComparison.Ordinal);
         Assert.Contains("ArmedScanInterval", extension, StringComparison.Ordinal);
@@ -340,6 +352,12 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("\"placement-cursor\"", extension, StringComparison.Ordinal);
         Assert.Contains("Marshal.PtrToStructure<MsllHookStruct>(data)", extension, StringComparison.Ordinal);
         Assert.Contains("SchematicCanvasWindowClass = \"SchView\"", extension, StringComparison.Ordinal);
+        Assert.Contains("FindVisibleSchematicCanvasWindow()", extension, StringComparison.Ordinal);
+        Assert.Contains("EnumChildWindows", extension, StringComparison.Ordinal);
+        Assert.Contains("SetWindowLongPtr", extension, StringComparison.Ordinal);
+        Assert.Contains("CallWindowProc", extension, StringComparison.Ordinal);
+        Assert.Contains("OnSchematicCanvasWindowProc", extension, StringComparison.Ordinal);
+        Assert.Contains("SchView canvas message listener attached", extension, StringComparison.Ordinal);
         Assert.Contains("FindSchematicCanvasWindow(clickedWindow)", extension, StringComparison.Ordinal);
         Assert.Contains("GetWindowClassName(window)", extension, StringComparison.Ordinal);
         Assert.Contains("GetParent(window)", extension, StringComparison.Ordinal);

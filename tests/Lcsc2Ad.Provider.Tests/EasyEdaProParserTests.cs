@@ -3,6 +3,7 @@ using Lcsc2Ad.Core.Validation;
 using Lcsc2Ad.Providers.Models;
 using OriginalCircuit.Altium.Models.Sch;
 using OriginalCircuit.Altium.Serialization.Readers;
+using AltiumPcbPad = OriginalCircuit.Altium.Models.Pcb.PcbPad;
 using CorePinElectricalType = Lcsc2Ad.Core.Models.PinElectricalType;
 
 namespace Lcsc2Ad.Provider.Tests;
@@ -152,9 +153,9 @@ public sealed class EasyEdaProParserTests
 
         Assert.Equal(2, footprint.Pads.Count);
         Assert.Equal(new PointUm(-254, -127), footprint.Pads[0].Center);
-        Assert.Equal(new SizeUm(508, 254), footprint.Pads[0].Size);
+        Assert.Equal(new SizeUm(254, 508), footprint.Pads[0].Size);
         Assert.Equal(PadShape.Oval, footprint.Pads[0].Shape);
-        Assert.Equal(90, footprint.Pads[0].RotationDegrees);
+        Assert.Equal(0, footprint.Pads[0].RotationDegrees);
         Assert.Equal(PadKind.ThroughHole, footprint.Pads[1].Kind);
         Assert.Equal(new SizeUm(203, 203), footprint.Pads[1].HoleSize);
         Assert.NotEmpty(footprint.SilkScreen);
@@ -259,8 +260,8 @@ public sealed class EasyEdaProParserTests
         Assert.Equal(PadKind.SurfaceMount, pad.Kind);
         Assert.Equal(PadShape.Rectangle, pad.Shape);
         Assert.True(pad.HasCustomGeometry);
-        Assert.Equal(new SizeUm(1016, 508), pad.Size);
-        Assert.Equal(90, pad.RotationDegrees);
+        Assert.Equal(new SizeUm(508, 1016), pad.Size);
+        Assert.Equal(0, pad.RotationDegrees);
     }
 
     [Fact]
@@ -297,7 +298,7 @@ public sealed class EasyEdaProParserTests
     }
 
     [Fact]
-    public void ParseFootprint_RotatesPageAlignedSlotFromNewPadLayout()
+    public void ParseFootprint_SeparatesCopperRotationFromDrillDirection()
     {
         const string source = """
             ["DOCTYPE","FOOTPRINT","1.8"]
@@ -308,13 +309,14 @@ public sealed class EasyEdaProParserTests
 
         var pad = Assert.Single(footprint.Pads);
         Assert.Equal(PadKind.ThroughHole, pad.Kind);
-        Assert.Equal(new SizeUm(762, 508), pad.Size);
-        Assert.Equal(new SizeUm(203, 305), pad.HoleSize);
-        Assert.Equal(90, pad.RotationDegrees);
+        Assert.Equal(new SizeUm(508, 762), pad.Size);
+        Assert.Equal(new SizeUm(305, 203), pad.HoleSize);
+        Assert.Equal(0, pad.RotationDegrees);
+        Assert.Equal(90, pad.HoleRotationDegrees);
     }
 
     [Fact]
-    public void ParseFootprint_NormalizesPageAlignedSizeBeforeApplyingPadRotation()
+    public void ParseFootprint_DoesNotUseDrillDirectionAsCopperRotation()
     {
         const string source = """
             ["DOCTYPE","FOOTPRINT","1.8"]
@@ -324,8 +326,8 @@ public sealed class EasyEdaProParserTests
 
         var footprint = EasyEdaProParser.ParseFootprint(source);
 
-        Assert.Equal(new SizeUm(1524, 254), footprint.Pads[0].Size);
-        Assert.Equal(90, footprint.Pads[0].RotationDegrees);
+        Assert.Equal(new SizeUm(254, 1524), footprint.Pads[0].Size);
+        Assert.Equal(0, footprint.Pads[0].RotationDegrees);
         Assert.Equal(new SizeUm(1524, 254), footprint.Pads[1].Size);
         Assert.Equal(0, footprint.Pads[1].RotationDegrees);
     }
@@ -348,6 +350,43 @@ public sealed class EasyEdaProParserTests
         Assert.Equal(90, Assert.Single(footprint.Pads, pad => pad.Number == "15").RotationDegrees);
         Assert.Equal(180, Assert.Single(footprint.Pads, pad => pad.Number == "29").RotationDegrees);
         Assert.Equal(90, Assert.Single(footprint.Pads, pad => pad.Number == "43").RotationDegrees);
+    }
+
+    [Fact]
+    public void ParseFootprint_PreservesTopAndBottomSurfaceMountLayers()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","top",0,"",1,"1",0,-100,0,null,["RECT",188.976,47.244,0],[],0,0,0,1,0,null,null,null,null,0]
+            ["PAD","bottom",0,"",2,"3",0,100,0,null,["RECT",188.976,47.244,0],[],0,0,0,1,0,null,null,null,null,0]
+            """;
+
+        var footprint = EasyEdaProParser.ParseFootprint(source);
+        var top = Assert.Single(footprint.Pads, pad => pad.Number == "1");
+        var bottom = Assert.Single(footprint.Pads, pad => pad.Number == "3");
+
+        Assert.Equal(PadCopperLayer.Top, top.CopperLayer);
+        Assert.Equal(PadCopperLayer.Bottom, bottom.CopperLayer);
+        Assert.Equal(1, AltiumPadProjection.From(footprint, top).LayerId);
+        Assert.Equal(32, AltiumPadProjection.From(footprint, bottom).LayerId);
+    }
+
+    [Fact]
+    public void ParseFootprint_PreservesAllDc005A200PadAndDrillAngles()
+    {
+        const string source = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","e15",0,"",12,"1",118.115,91.55,0,["SLOT",122.054,35.434],["OVAL",59.055,149.606],[],0.034,0.004,90,1,0,null,null,null,null,0]
+            ["PAD","e16",0,"",12,"2",-118.115,91.55,180,["SLOT",122.054,35.434],["OVAL",59.055,149.606],[],-0.014,-0.004,90,1,0,null,null,null,null,0]
+            ["PAD","e17",0,"",12,"3",19.685,-91.55,270,["SLOT",102.354,35.434],["OVAL",59.055,133.858],[],-0.034,0.004,90,1,0,null,null,null,null,0]
+            """;
+
+        var pads = EasyEdaProParser.ParseFootprint(source).Pads;
+
+        Assert.Equal([0L, 180L, 270L], pads.Select(pad => pad.RotationDegrees));
+        Assert.All(pads, pad => Assert.Equal(90, pad.HoleRotationDegrees));
+        Assert.Equal(new SizeUm(1500, 3800), pads[0].Size);
+        Assert.Equal(new SizeUm(1500, 3400), pads[2].Size);
     }
 
     [Fact]
@@ -451,6 +490,81 @@ public sealed class EasyEdaProParserTests
             Assert.Contains(exported, path => path.EndsWith(".footprint.easyeda-pro.jsonl", StringComparison.Ordinal));
             Assert.Contains(exported, path => path.EndsWith(".step", StringComparison.Ordinal));
             Assert.Contains(exported, path => path.EndsWith(".component.json", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(cache))
+            {
+                Directory.Delete(cache, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task OnlineProvider_C2765186_AllowsRepeatedElectricalPadDesignators_WhenExplicitlyEnabled()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("LCSC2AD_RUN_ONLINE_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var cache = Path.Combine(Path.GetTempPath(), "lcsc2ad-online-provider-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(cache);
+            var bundle = await provider.GetBundleAsync("C2765186");
+            var validation = ModelValidator.Validate(bundle.Component);
+
+            Assert.Equal(2, bundle.Component.Footprint!.Pads.Count(pad => pad.Number == "13"));
+            Assert.Equal(2, bundle.Component.Footprint.Pads.Count(pad => pad.Number == "14"));
+            Assert.True(
+                validation.CanImport,
+                string.Join(Environment.NewLine, validation.Issues.Select(issue => $"{issue.Code}: {issue.Message}")));
+
+            var exportDirectory = Path.Combine(cache, "export");
+            var exported = await provider.ExportBundleAsync("C2765186", exportDirectory);
+            Assert.Single(exported, path => path.EndsWith(".SchLib", StringComparison.Ordinal));
+            Assert.Single(exported, path => path.EndsWith(".PcbLib", StringComparison.Ordinal));
+            Assert.Single(exported, path => path.EndsWith(".direct-export.validation.txt", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(cache))
+            {
+                Directory.Delete(cache, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task OnlineProvider_C496550_PreservesMixedTopAndBottomPads_WhenExplicitlyEnabled()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("LCSC2AD_RUN_ONLINE_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var cache = Path.Combine(Path.GetTempPath(), "lcsc2ad-online-provider-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(cache);
+            var bundle = await provider.GetBundleAsync("C496550");
+            var footprint = bundle.Component.Footprint!;
+
+            Assert.Equal(["1", "2", "5"], footprint.Pads
+                .Where(pad => pad.CopperLayer == PadCopperLayer.Top)
+                .Select(pad => pad.Number).Order(StringComparer.Ordinal).ToArray());
+            Assert.Equal(["3", "4"], footprint.Pads
+                .Where(pad => pad.CopperLayer == PadCopperLayer.Bottom)
+                .Select(pad => pad.Number).Order(StringComparer.Ordinal).ToArray());
+
+            var exportDirectory = Path.Combine(cache, "export");
+            var exported = await provider.ExportBundleAsync("C496550", exportDirectory);
+            var pcbLibPath = Assert.Single(exported, path => path.EndsWith(".PcbLib", StringComparison.Ordinal));
+            using var input = File.OpenRead(pcbLibPath);
+            var pads = new PcbLibReader().Read(input).Components.Single().Pads.Cast<AltiumPcbPad>().ToArray();
+            Assert.All(pads.Where(pad => pad.Designator is "1" or "2" or "5"), pad => Assert.Equal(1, pad.Layer));
+            Assert.All(pads.Where(pad => pad.Designator is "3" or "4"), pad => Assert.Equal(32, pad.Layer));
         }
         finally
         {

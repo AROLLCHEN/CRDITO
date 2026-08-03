@@ -45,12 +45,10 @@ public static class ModelValidator
             "E_VALIDATE_PIN_DUPLICATE",
             "重复引脚编号",
             issues);
-        AddDuplicates(
-            component.Footprint.Pads.Where(pad => !pad.IsMechanical).Select(pad => pad.Number),
-            "E_VALIDATE_PAD_DUPLICATE",
-            "重复焊盘编号",
-            issues);
 
+        // 多个物理焊盘共用一个原理图引脚编号是合法映射，常见于连接器屏蔽壳、
+        // 开关触点以及散热/大电流焊盘。Altium 原生支持这种结构，因此只要求
+        // 原理图引脚记录唯一；下方集合检查仍会拒绝没有对应原理图引脚的焊盘号。
         var pinNumbers = component.Symbol.Pins.Select(pin => pin.Number).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var padNumbers = component.Footprint.Pads.Where(pad => !pad.IsMechanical).Select(pad => pad.Number).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var missing in pinNumbers.Except(padNumbers, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))

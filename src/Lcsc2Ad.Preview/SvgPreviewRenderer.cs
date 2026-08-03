@@ -16,7 +16,7 @@ public static class SvgPreviewRenderer
         var svg = StartSvg(width, height);
         AppendGrid(svg, width, height, schematic: true);
         var titleAnchor = transform(new PointUm(symbol.BoundingBox.MinimumX, symbol.BoundingBox.MaximumY));
-        var designator = sourceSymbol.UnitCount == 1 ? "U?" : $"U?{UnitSuffix(unitIndex)}";
+        var designator = SchematicUnitDesignator.ForCurrentUnit("U?", unitIndex, sourceSymbol.UnitCount);
         svg.Append(CultureInfo.InvariantCulture, $"<text x=\"{titleAnchor.X:0.##}\" y=\"{Math.Max(12, titleAnchor.Y - 24):0.##}\" fill=\"#004080\" font-size=\"11\">{designator}</text>");
         var pageTitle = sourceSymbol.UnitCount == 1
             ? component.ManufacturerPartNumber
@@ -70,7 +70,14 @@ public static class SvgPreviewRenderer
             var center = transform(projected.SourceCenter);
             var xScale = Math.Abs(transform(new PointUm(projected.SourceCenter.X + projected.Size.Width, projected.SourceCenter.Y)).X - center.X);
             var yScale = Math.Abs(transform(new PointUm(projected.SourceCenter.X, projected.SourceCenter.Y + projected.Size.Height)).Y - center.Y);
-            var fill = projected.IsMechanical ? "#696969" : projected.LayerId == 1 ? "#dc3737" : "#be5c8e";
+            var fill = projected.IsMechanical
+                ? "#696969"
+                : projected.LayerId switch
+                {
+                    1 => "#dc3737",
+                    32 => "#4169c1",
+                    _ => "#be5c8e"
+                };
             var padRotation = $" transform=\"rotate({ToScreenRotation(projected.RotationDegrees).ToString(CultureInfo.InvariantCulture)} {center.X.ToString("0.##", CultureInfo.InvariantCulture)} {center.Y.ToString("0.##", CultureInfo.InvariantCulture)})\"";
             if (projected.Shape == AltiumPadPrimitiveShape.Round)
             {
@@ -93,9 +100,10 @@ public static class SvgPreviewRenderer
                 }
                 else
                 {
-                    // Altium defines an unrotated slot along the local Y axis.
-                    var holeRotation = $" transform=\"rotate({ToScreenRotation(hole.RotationDegrees).ToString(CultureInfo.InvariantCulture)} {center.X.ToString("0.##", CultureInfo.InvariantCulture)} {center.Y.ToString("0.##", CultureInfo.InvariantCulture)})\"";
-                    svg.Append(CultureInfo.InvariantCulture, $"<rect x=\"{center.X - diameter / 2:0.##}\" y=\"{center.Y - slotLength / 2:0.##}\" width=\"{diameter:0.##}\" height=\"{slotLength:0.##}\" rx=\"{diameter / 2:0.##}\" fill=\"#000000\" stroke=\"#d0d0d0\" stroke-width=\"0.8\"{holeRotation}/>");
+                    // Altium defines an unrotated slot along the local X axis.
+                    var absoluteHoleRotation = projected.RotationDegrees + hole.RotationDegrees;
+                    var holeRotation = $" transform=\"rotate({ToScreenRotation(absoluteHoleRotation).ToString(CultureInfo.InvariantCulture)} {center.X.ToString("0.##", CultureInfo.InvariantCulture)} {center.Y.ToString("0.##", CultureInfo.InvariantCulture)})\"";
+                    svg.Append(CultureInfo.InvariantCulture, $"<rect x=\"{center.X - slotLength / 2:0.##}\" y=\"{center.Y - diameter / 2:0.##}\" width=\"{slotLength:0.##}\" height=\"{diameter:0.##}\" rx=\"{diameter / 2:0.##}\" fill=\"#000000\" stroke=\"#d0d0d0\" stroke-width=\"0.8\"{holeRotation}/>");
                 }
             }
 
@@ -178,19 +186,6 @@ public static class SvgPreviewRenderer
         _ => pin.ConnectionPoint
     };
 
-    private static string UnitSuffix(int unitIndex)
-    {
-        var suffix = string.Empty;
-        do
-        {
-            unitIndex--;
-            suffix = (char)('A' + unitIndex % 26) + suffix;
-            unitIndex /= 26;
-        }
-        while (unitIndex > 0);
-
-        return suffix;
-    }
 
     private static string Escape(string value) => SecurityElement.Escape(value) ?? string.Empty;
 }

@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cfb::CompoundFile;
-use encoding_rs::WINDOWS_1252;
+use encoding_rs::{GBK, WINDOWS_1252};
 
 use crate::error::{AppError, Result};
 use crate::pcblib::{PcbLibrary, write_pcblib};
 use crate::schlib::{Component, write_schlib_library};
-use crate::util::repair_misdecoded_gbk_text;
+use crate::util::{decode_ascii_numeric_character_references, repair_misdecoded_gbk_text};
 
 const PCBLIB_LIBRARY_DATA_TEMPLATE: &str = include_str!("pcblib_library_data_template.txt");
 
@@ -22,6 +22,7 @@ pub(crate) struct SchlibRecord {
     pub(crate) weight: usize,
     pub(crate) identity: Option<String>,
     pub(crate) data: Vec<u8>,
+    pub(crate) pin_wide_text: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -222,7 +223,9 @@ pub(crate) fn read_schlib_records(path: &Path) -> Result<Vec<SchlibRecord>> {
     for (index, name) in names.into_iter().enumerate() {
         let section_key = &resolved_sections[index];
         let data = read_stream_bytes(&mut compound, &format!("/{section_key}/Data"))?;
-        records.push(parse_schlib_record(name, data)?);
+        let pin_wide_text =
+            read_stream_bytes(&mut compound, &format!("/{section_key}/PinWideText")).ok();
+        records.push(parse_schlib_record(name, data, pin_wide_text)?);
     }
     Ok(records)
 }
@@ -287,6 +290,13 @@ pub(crate) fn write_schlib_records(records: &[SchlibRecord], output_path: &Path)
     for (record, section_key) in records.iter().zip(sections.iter()) {
         compound.create_storage(&format!("/{section_key}/"))?;
         write_stream(&mut compound, &format!("/{section_key}/Data"), &record.data)?;
+        if let Some(pin_wide_text) = record.pin_wide_text.as_deref() {
+            write_stream(
+                &mut compound,
+                &format!("/{section_key}/PinWideText"),
+                pin_wide_text,
+            )?;
+        }
     }
     write_stream(&mut compound, "/Storage", &schlib_storage_bytes())?;
     compound.flush()?;
@@ -319,13 +329,14 @@ pub(crate) fn read_pcblib_records(path: &Path) -> Result<PcblibRecordLibrary> {
         let wide_strings =
             read_stream_bytes(&mut compound, &format!("/{section_key}/WideStrings"))?;
         let data = read_stream_bytes(&mut compound, &format!("/{section_key}/Data"))?;
-        let unique_id_primitive_information = read_unique_id_primitive_information(
-            &mut compound,
-            section_key,
-        );
-        let _ = first_param_block_pairs(&parameters, "PcbLib parameters")?;
+        let unique_id_primitive_information =
+            read_unique_id_primitive_information(&mut compound, section_key);
+        let parameter_pairs = first_param_block_pairs(&parameters, "PcbLib parameters")?;
+        let logical_name = param_value(&parameter_pairs, "PATTERN")
+            .map(decode_ascii_numeric_character_references)
+            .unwrap_or_else(|| decode_ascii_numeric_character_references(&name));
         components.push(PcblibComponentRecord {
-            name,
+            name: logical_name,
             primitive_count,
             parameters,
             wide_strings,
@@ -421,7 +432,7 @@ pub(crate) fn write_pcblib_records(
         write_stream(
             &mut compound,
             &format!("/{section_key}/Parameters"),
-            &component.parameters,
+            &normalize_pcblib_parameters(&component.parameters, &component.name)?,
         )?;
         write_stream(
             &mut compound,
@@ -431,7 +442,7 @@ pub(crate) fn write_pcblib_records(
         write_stream(
             &mut compound,
             &format!("/{section_key}/Data"),
-            &component.data,
+            &normalize_pcblib_component_data(&component.data, &component.name)?,
         )?;
         compound.create_storage(&format!("/{section_key}/UniqueIdPrimitiveInformation/"))?;
         write_stream(
@@ -464,7 +475,11 @@ pub(crate) fn normalize_lcsc_id(value: &str) -> Option<String> {
     Some(format!("C{digits}"))
 }
 
-fn parse_schlib_record(name: String, data: Vec<u8>) -> Result<SchlibRecord> {
+fn parse_schlib_record(
+    name: String,
+    data: Vec<u8>,
+    pin_wide_text: Option<Vec<u8>>,
+) -> Result<SchlibRecord> {
     let blocks = parse_block_stream(&data, "SchLib component data")?;
     let mut description = String::new();
     let mut header_part_count = 2usize;
@@ -497,6 +512,7 @@ fn parse_schlib_record(name: String, data: Vec<u8>) -> Result<SchlibRecord> {
         weight: blocks.len(),
         identity,
         data,
+        pin_wide_text,
     })
 }
 
@@ -637,7 +653,10 @@ fn read_unique_id_primitive_information(
     compound: &mut CompoundFile<File>,
     section_key: &str,
 ) -> Vec<u8> {
-    for storage_name in ["UniqueIDPrimitiveInformation", "UniqueIdPrimitiveInformation"] {
+    for storage_name in [
+        "UniqueIDPrimitiveInformation",
+        "UniqueIdPrimitiveInformation",
+    ] {
         let path = format!("/{section_key}/{storage_name}/Data");
         if let Ok(data) = read_stream_bytes(compound, &path) {
             return data;
@@ -682,10 +701,7 @@ fn resolve_section_keys(
         if let Some(actual) = candidates.iter().find_map(|candidate| {
             available
                 .iter()
-                .find(|section| {
-                    !used.contains(*section)
-                        && section.eq_ignore_ascii_case(candidate)
-                })
+                .find(|section| !used.contains(*section) && section.eq_ignore_ascii_case(candidate))
                 .cloned()
         }) {
             used.insert(actual.clone());
@@ -757,6 +773,34 @@ fn first_param_block_pairs(data: &[u8], label: &str) -> Result<Vec<(String, Stri
         )));
     }
     Ok(parse_param_pairs(&cstring_text(block.payload)))
+}
+
+fn normalize_pcblib_parameters(data: &[u8], logical_name: &str) -> Result<Vec<u8>> {
+    let pairs = first_param_block_pairs(data, "PcbLib parameters")?;
+    let mut params = SchParams::default();
+    params.push("PATTERN", logical_name);
+    for (key, value) in pairs {
+        if !key.eq_ignore_ascii_case("PATTERN") {
+            params.push(key, value);
+        }
+    }
+    let mut writer = PcbWriter::default();
+    writer.write_cstring_param_block(&params);
+    Ok(writer.into_inner())
+}
+
+fn normalize_pcblib_component_data(data: &[u8], logical_name: &str) -> Result<Vec<u8>> {
+    let mut offset = 0usize;
+    let first = read_block(data, &mut offset, "PcbLib component name")?;
+    if first.flags != 0 {
+        return Err(AppError::InvalidResponse(
+            "PcbLib component data has no leading name block".to_string(),
+        ));
+    }
+    let mut writer = PcbWriter::default();
+    writer.write_string_block(logical_name);
+    writer.write_bytes(&data[offset..]);
+    Ok(writer.into_inner())
 }
 
 fn first_schlib_param_block_pairs(data: &[u8], label: &str) -> Result<Vec<(String, String)>> {
@@ -905,8 +949,8 @@ fn unique_section_key(name: &str, used: &mut HashSet<String>) -> String {
     let mut index = 2usize;
     loop {
         let suffix = format!("_{index}");
-        let max_len = 31usize.saturating_sub(suffix.len());
-        let prefix: String = base.chars().take(max_len.max(1)).collect();
+        let max_len = 31usize.saturating_sub(suffix.encode_utf16().count());
+        let prefix = truncate_utf16(&base, max_len.max(1));
         let candidate = format!("{prefix}{suffix}");
         if used.insert(candidate.clone()) {
             return candidate;
@@ -918,16 +962,32 @@ fn unique_section_key(name: &str, used: &mut HashSet<String>) -> String {
 fn section_key_from_name(name: &str) -> String {
     let mut key = String::new();
     for character in name.trim().chars() {
-        if key.len() >= 31 {
+        let normalized = if matches!(character, '/' | '\\' | ':' | '!') || character.is_control() {
+            '_'
+        } else {
+            character
+        };
+        if key.encode_utf16().count() + normalized.len_utf16() > 31 {
             break;
         }
-        if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {
-            key.push(character);
-        } else {
-            key.push('_');
-        }
+        key.push(normalized);
     }
     if key.is_empty() { "_".to_string() } else { key }
+}
+
+fn truncate_utf16(value: &str, max_units: usize) -> String {
+    let mut units = 0usize;
+    value
+        .chars()
+        .take_while(|character| {
+            let next = units + character.len_utf16();
+            if next > max_units {
+                return false;
+            }
+            units = next;
+            true
+        })
+        .collect()
 }
 
 fn legacy_section_key_from_name(name: &str) -> String {
@@ -1146,15 +1206,15 @@ impl SchParams {
         let mut text = String::new();
         for (key, value) in &self.0 {
             text.push('|');
-            text.push_str(key);
-            text.push('=');
-            text.push_str(value);
             if requires_utf8_parameter(value) {
-                text.push('|');
                 text.push_str("%UTF8%");
                 text.push_str(key);
                 text.push('=');
                 text.push_str(&encode_utf8_parameter_value(value));
+            } else {
+                text.push_str(key);
+                text.push('=');
+                text.push_str(value);
             }
         }
         text
@@ -1184,7 +1244,7 @@ impl SchWriter {
     }
 
     fn write_pascal_short_string(&mut self, value: &str) {
-        let bytes = sch_encode_ansi_lossy(value);
+        let bytes = encode_legacy_short_string(value);
         let len = bytes.len().min(255);
         self.write_u8(len as u8);
         self.data.extend_from_slice(&bytes[..len]);
@@ -1254,7 +1314,7 @@ impl PcbWriter {
     }
 
     fn write_pascal_short_string(&mut self, value: &str) {
-        let bytes = pcb_encode_ansi_lossy(value);
+        let bytes = encode_legacy_short_string(value);
         let len = bytes.len().min(255);
         self.write_u8(len as u8);
         self.write_bytes(&bytes[..len]);
@@ -1275,6 +1335,11 @@ impl PcbWriter {
             writer.write_u8(0);
         });
     }
+
+    fn write_cstring_param_block(&mut self, params: &SchParams) {
+        let text = params.as_string();
+        self.write_block(0, |writer| writer.write_cstring(&text));
+    }
 }
 
 fn pcb_encode_ansi_lossy(text: &str) -> Vec<u8> {
@@ -1283,9 +1348,21 @@ fn pcb_encode_ansi_lossy(text: &str) -> Vec<u8> {
     bytes.into_owned()
 }
 
+fn encode_legacy_short_string(text: &str) -> Vec<u8> {
+    let sanitized = text.replace('\0', "?");
+    let (windows_bytes, _, windows_had_errors) = WINDOWS_1252.encode(&sanitized);
+    if !windows_had_errors {
+        return windows_bytes.into_owned();
+    }
+    let (gbk_bytes, _, gbk_had_errors) = GBK.encode(&sanitized);
+    if !gbk_had_errors {
+        return gbk_bytes.into_owned();
+    }
+    windows_bytes.into_owned()
+}
+
 fn requires_utf8_parameter(text: &str) -> bool {
-    let (_, _, had_errors) = WINDOWS_1252.encode(text);
-    had_errors
+    !text.is_ascii()
 }
 
 fn encode_utf8_parameter_value(text: &str) -> String {
@@ -1511,9 +1588,8 @@ mod tests {
         let payload: Value =
             serde_json::from_str(include_str!("../tests/fixtures/easyeda_footprint.json"))
                 .expect("footprint fixture");
-        let library =
-            build_pcblib_from_payload(&payload, "ROUNDTRIP_FOOTPRINT", Some(STEP_FIXTURE))
-                .expect("build footprint library");
+        let library = build_pcblib_from_payload(&payload, "插件,D12.5xL21mm", Some(STEP_FIXTURE))
+            .expect("build footprint library");
         let records = pcblib_records_from_library(&library).expect("capture PcbLib records");
         assert_eq!(records.components.len(), 1);
         assert_eq!(records.models.len(), 1);
@@ -1522,7 +1598,7 @@ mod tests {
         write_pcblib_records(&records, &path).expect("write merged PcbLib");
         let round_trip = read_pcblib_records(&path).expect("read merged PcbLib");
         assert_eq!(round_trip.components.len(), 1);
-        assert_eq!(round_trip.components[0].name, "ROUNDTRIP_FOOTPRINT");
+        assert_eq!(round_trip.components[0].name, "插件,D12.5xL21mm");
         assert_eq!(round_trip.models.len(), 1);
         fs::remove_file(path).ok();
     }
@@ -1544,9 +1620,9 @@ mod tests {
                     name: "NPNP_COMPONENT_ID".to_string(),
                     value: id.to_string(),
                 }],
-            footprint_model_name: Some(format!("FP_{id}")),
-            footprint_library_file: Some("LCSC2AD.PcbLib".to_string()),
-            ..SchlibMetadata::default()
+                footprint_model_name: Some(format!("FP_{id}")),
+                footprint_library_file: Some("LCSC2AD.PcbLib".to_string()),
+                ..SchlibMetadata::default()
             };
             build_component_from_payload_with_metadata(&symbol_payload, name, &metadata)
                 .expect("build component")

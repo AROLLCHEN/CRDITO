@@ -104,6 +104,13 @@ public static class AltiumLibraryExporter
 
         var pinNumbers = ValidateUniqueNumbers(symbol.Pins.Select(pin => pin.Number), "原理图引脚");
         var electricalPads = footprint.Pads.Where(pad => !pad.IsMechanical).ToArray();
+        // Several physical pads may intentionally share one schematic pin.
+        // Validate the electrical mapping as a set without dropping any pad
+        // from the footprint that is subsequently written.
+        electricalPads = electricalPads
+            .GroupBy(pad => pad.Number.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .ToArray();
         var padNumbers = ValidateUniqueNumbers(electricalPads.Select(pad => pad.Number), "封装电气焊盘");
         var missingPads = pinNumbers.Except(padNumbers, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var missingPins = padNumbers.Except(pinNumbers, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -171,7 +178,7 @@ public static class AltiumLibraryExporter
                 throw new InvalidDataException("机械孔不应带电气焊盘编号。");
             }
 
-            if (pad.HoleSize is { } hole && (hole.Width > pad.Size.Width || hole.Height > pad.Size.Height))
+            if (HoleExceedsPad(footprint, pad))
             {
                 throw new InvalidDataException($"焊盘 {DisplayNumber(pad.Number)} 的钻孔大于焊盘外形。");
             }
@@ -181,6 +188,21 @@ public static class AltiumLibraryExporter
         {
             ValidateGraphicLine(line, 1, "封装丝印线段");
         }
+    }
+
+    private static bool HoleExceedsPad(FootprintModel footprint, PadModel pad)
+    {
+        if (AltiumPadProjection.From(footprint, pad).Hole is not { } hole)
+        {
+            return false;
+        }
+
+        var radians = hole.RotationDegrees * Math.PI / 180d;
+        var cosine = Math.Abs(Math.Cos(radians));
+        var sine = Math.Abs(Math.Sin(radians));
+        var width = hole.SlotLengthUm * cosine + hole.DiameterUm * sine;
+        var height = hole.SlotLengthUm * sine + hole.DiameterUm * cosine;
+        return width > pad.Size.Width + 1 || height > pad.Size.Height + 1;
     }
 
     private static void ValidateGraphicLine(GraphicLine line, int unitCount, string kind)
@@ -325,9 +347,8 @@ public static class AltiumLibraryExporter
             {
                 pad.HoleSize = ToCoord(hole.DiameterUm);
                 pad.HoleSlotLength = ToCoord(hole.SlotLengthUm).ToRaw();
-                // Altium serializes this field in board coordinates. Do not combine it
-                // with the pad rotation, otherwise an already-oriented EasyEDA slot is
-                // rotated a second time when the PcbLib is opened in Altium.
+                // HoleRotation is local to the pad. AD applies pad.Rotation when the
+                // primitive is rendered/placed, so this value must not contain it.
                 pad.HoleRotation = hole.RotationDegrees;
                 if (hole.Shape == AltiumPadHolePrimitiveShape.Slot)
                 {
@@ -527,21 +548,42 @@ public static class AltiumLibraryExporter
 
     internal static void ValidatePads(FootprintModel expected, IReadOnlyList<PcbPad> actual)
     {
-        if (actual.Count != expected.Pads.Count)
+        var electricalActual = actual.Where(pad => !string.IsNullOrWhiteSpace(pad.Designator))
+            .GroupBy(pad => pad.Designator!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+        var expectedElectrical = expected.Pads.Where(pad => !pad.IsMechanical).ToArray();
+        var expectedByNumber = expectedElectrical
+            .GroupBy(pad => pad.Number.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+        foreach (var (number, pads) in electricalActual)
         {
-            throw new InvalidDataException($"PcbLib 焊盘数量回读不一致：写入 {expected.Pads.Count}，回读 {actual.Count}。");
+            if (!expectedByNumber.TryGetValue(number, out var expectedPads) ||
+                (pads.Length > expectedPads.Length && !expectedPads.Any(pad => pad.HasCustomGeometry)))
+            {
+                throw new InvalidDataException($"PcbLib 包含意外的 {number} 号焊盘图元。");
+            }
+            if (expectedPads.FirstOrDefault(pad => pad.HasCustomGeometry) is { } customPad)
+            {
+                var projected = AltiumPadProjection.From(expected, customPad);
+                foreach (var actualPad in pads)
+                {
+                    ValidateCustomPad(projected, actualPad, DisplayNumber(customPad.Number));
+                }
+            }
         }
 
-        var electricalActual = actual.Where(pad => !string.IsNullOrWhiteSpace(pad.Designator))
-            .ToDictionary(pad => pad.Designator!, StringComparer.Ordinal);
-        foreach (var pad in expected.Pads.Where(pad => !pad.IsMechanical))
+        var consumedByNumber = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pad in expectedElectrical)
         {
-            if (!electricalActual.TryGetValue(pad.Number.Trim(), out var read))
+            var number = pad.Number.Trim();
+            var occurrence = consumedByNumber.GetValueOrDefault(number);
+            if (!electricalActual.TryGetValue(number, out var candidates) || occurrence >= candidates.Length)
             {
                 throw new InvalidDataException($"PcbLib 回读缺少焊盘 {pad.Number}。");
             }
 
-            ValidatePad(expected, pad, read);
+            ValidatePad(expected, pad, candidates[occurrence]);
+            consumedByNumber[number] = occurrence + 1;
         }
 
         var expectedMechanical = expected.Pads.Where(pad => pad.IsMechanical).ToArray();
@@ -591,7 +633,6 @@ public static class AltiumLibraryExporter
                 RequireEquivalentSlotRotation(
                     hole.RotationDegrees,
                     actual.HoleRotation,
-                    actual.Rotation,
                     $"焊盘 {number} 槽孔旋转");
             }
             else
@@ -607,8 +648,8 @@ public static class AltiumLibraryExporter
 
     private static void ValidateCustomPad(AltiumPadProjection expected, PcbPad actual, string number)
     {
-        RequireCoordinate(expected.ExportLocation.X, actual.Location.X.ToMm(), $"Custom pad {number} X");
-        RequireCoordinate(expected.ExportLocation.Y, actual.Location.Y.ToMm(), $"Custom pad {number} Y");
+        // Custom polygons use an anchor-plus-primitives representation. The source
+        // anchor does not have to be the center of any individual copper piece.
         RequireEqual(expected.LayerId, actual.Layer, $"Custom pad {number} layer");
         RequireEqual(expected.IsPlated, actual.IsPlated, $"Custom pad {number} plated state");
 
@@ -623,7 +664,7 @@ public static class AltiumLibraryExporter
         {
             RequireEqual(PadHoleType.Slot, actual.HoleType, $"Custom pad {number} hole type");
             RequireCoordinate(hole.SlotLengthUm, Coord.FromRaw(actual.HoleSlotLength).ToMm(), $"Custom pad {number} slot length");
-            RequireEquivalentSlotRotation(hole.RotationDegrees, actual.HoleRotation, actual.Rotation, $"Custom pad {number} slot rotation");
+            RequireEquivalentSlotRotation(hole.RotationDegrees, actual.HoleRotation, $"Custom pad {number} slot rotation");
         }
         else
         {
@@ -671,16 +712,13 @@ public static class AltiumLibraryExporter
         }
     }
 
-    private static void RequireEquivalentSlotRotation(double expected, double actual, double padRotation, string field)
+    private static void RequireEquivalentSlotRotation(double expected, double actual, string field)
     {
-        // A slot has 180-degree rotational symmetry. The third-party PcbLib reader
-        // returns HoleRotation as either board-relative or pad-relative depending
-        // on the source record layout, so validate both documented interpretations.
+        // A slot has 180-degree rotational symmetry. Generated libraries always
+        // store HoleRotation in pad-local coordinates.
         var expectedNormalized = NormalizeSlotRotation(expected);
         var actualNormalized = NormalizeSlotRotation(actual);
-        var padRelativeNormalized = NormalizeSlotRotation(actual - padRotation);
-        if (Math.Abs(expectedNormalized - actualNormalized) > 0.001 &&
-            Math.Abs(expectedNormalized - padRelativeNormalized) > 0.001)
+        if (Math.Abs(expectedNormalized - actualNormalized) > 0.001)
         {
             throw new InvalidDataException(
                 $"{field} 回读不一致：写入 {expected}，回读 {actual}。");

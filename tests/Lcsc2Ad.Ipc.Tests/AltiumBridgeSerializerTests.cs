@@ -87,7 +87,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         Assert.Equal(64, firstLibraryHash.Length);
         Assert.NotEqual(component.ContentHash, firstLibraryHash);
         Assert.Equal(firstLibraryHash, secondLibraryHash);
-        Assert.Equal("1.1.21", AltiumBridgeSerializer.LibraryGeneratorVersion);
+        Assert.Equal("1.1.50", AltiumBridgeSerializer.LibraryGeneratorVersion);
         Assert.Contains($"PARAM\tSource Model Hash\t{component.ContentHash}", firstLines);
         Assert.Contains($"PARAM\tLibrary Generator Version\t{AltiumBridgeSerializer.LibraryGeneratorVersion}", firstLines);
     }
@@ -114,7 +114,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
     }
 
     [Fact]
-    public void GetFootprintName_UsesAsciiIdentifierForUnicodePackageNames()
+    public void GetFootprintName_MapsChinesePackageNamesToEnglishAssociationKeys()
     {
         var component = MockComponentFactory.Create0603Resistor() with
         {
@@ -122,8 +122,71 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
             PackageName = "插件,D8xL9mm"
         };
 
-        Assert.Equal("U63D2U4EF6,D8xL9mm", AltiumBridgeSerializer.GetFootprintName(component));
+        Assert.Equal("Through-Hole-D8xL9mm", AltiumBridgeSerializer.GetFootprintName(component));
         Assert.DoesNotContain(component.SourcePartId, AltiumBridgeSerializer.GetFootprintName(component), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("贴片,0603", "SMD-0603")]
+    [InlineData("排针,2.54mm,2x5P", "PIN_HEADER-2.54mm-2x5P")]
+    [InlineData("牛角座", "BOX_HEADER")]
+    [InlineData("铝电解电容,插件,D10xL12.5mm", "ALUMINUM_ELECTROLYTIC_CAPACITOR-THT-D10xL12.5mm")]
+    [InlineData("轻触开关,贴片,6x6mm", "TACT_SWITCH-SMD-6x6mm")]
+    public void GetFootprintName_MapsCommonChineseFootprintTerms(string packageName, string expected)
+    {
+        var component = MockComponentFactory.Create0603Resistor() with { PackageName = packageName };
+
+        Assert.Equal(expected, AltiumBridgeSerializer.GetFootprintName(component));
+    }
+
+    [Fact]
+    public void GetFootprintName_UsesStableCompatibilityKeyForUnknownSpecialChineseName()
+    {
+        var component = MockComponentFactory.Create0603Resistor() with { PackageName = "异形座,D5mm" };
+
+        var first = AltiumBridgeSerializer.GetFootprintName(component);
+        var second = AltiumBridgeSerializer.GetFootprintName(component);
+        Assert.Equal(first, second);
+        Assert.StartsWith("SPECIAL-", first, StringComparison.Ordinal);
+        Assert.Contains("-SOCKET-D5mm-", first, StringComparison.Ordinal);
+        Assert.EndsWith("RC0603FR-0710KL", first, StringComparison.Ordinal);
+        Assert.DoesNotContain('异', first);
+        Assert.DoesNotContain('形', first);
+        Assert.DoesNotContain('座', first);
+    }
+
+    [Fact]
+    public void FootprintCompatibility_LoadsTheOfficialJlcMappingDataset()
+    {
+        Assert.True(FootprintNameCompatibility.ExactMappingCount >= 180);
+    }
+
+    [Fact]
+    public void GetFootprintName_UsesOfficialJlcEnglishFootprintWhenTheChineseNameIsUnambiguous()
+    {
+        var component = MockComponentFactory.Create0603Resistor() with
+        {
+            PackageName = "插件,D10xL12.5mm"
+        };
+
+        Assert.Equal(
+            "Through-Hole-D10xL12.5mm",
+            AltiumBridgeSerializer.GetFootprintName(component));
+    }
+
+    [Fact]
+    public void GetFootprintName_AppendsMpnForAnOfficiallyAmbiguousChineseFootprint()
+    {
+        var component = MockComponentFactory.Create0603Resistor() with
+        {
+            SourcePartId = "C123456",
+            ManufacturerPartNumber = "HX-DC005B_C123456",
+            PackageName = "插件"
+        };
+
+        var name = AltiumBridgeSerializer.GetFootprintName(component);
+        Assert.Equal("Through-Hole-HX-DC005B", name);
+        Assert.DoesNotContain("C123456", name, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -138,6 +201,17 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
 
         Assert.Equal("RC0603-10K", AltiumBridgeSerializer.GetDesignItemId(component));
         Assert.Equal("0603", AltiumBridgeSerializer.GetFootprintName(component));
+    }
+
+    [Fact]
+    public void GetFootprintName_RemovesParenthesesFromTheAltiumAssociationKey()
+    {
+        var component = MockComponentFactory.Create0603Resistor() with
+        {
+            PackageName = "LQFP-100(14x14)"
+        };
+
+        Assert.Equal("LQFP-100-14x14", AltiumBridgeSerializer.GetFootprintName(component));
     }
 
     [Fact]

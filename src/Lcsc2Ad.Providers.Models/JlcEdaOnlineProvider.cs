@@ -926,36 +926,35 @@ public static class EasyEdaProParser
                         var shapeData = item[10];
                         var sourceShape = GetArrayString(shapeData, 0);
                         var (width, height) = ParsePadDimensions(shapeData, number);
-                        var explicitPlacementRotation = item[8].TryGetDouble(out var placementAngle)
+                        // EasyEDA Pro PAD fields have independent meanings: item 8 is always the
+                        // copper-pad orientation, while item 14 is the drill direction relative
+                        // to that pad. A zero copper angle is a valid value and must never fall
+                        // back to the drill direction. The shape dimensions are local dimensions
+                        // and therefore must not be swapped here.
+                        var rotation = item[8].TryGetDouble(out var placementAngle)
                             ? NormalizeAngle(placementAngle)
                             : 0;
-                        var hasExplicitPlacementRotation = explicitPlacementRotation != 0;
-                        var sourceRotation = hasExplicitPlacementRotation
-                            ? explicitPlacementRotation
-                            : NormalizeAngle(item[14].GetDouble());
-                        var rotation = NormalizeAngle(sourceRotation);
-                        // Both EasyEDA Pro PAD encodings occur in real library files. Older
-                        // records leave item[8] at zero and store page-aligned width/height,
-                        // with the effective orientation in item[14]. Newer records provide the
-                        // actual placement angle in item[8] and retain local width/height. Only
-                        // the page-aligned variant needs its dimensions swapped at a quarter turn.
-                        var size = !hasExplicitPlacementRotation && IsQuarterTurn(sourceRotation)
-                            ? new SizeUm(Scale(height, FootprintUnitUm), Scale(width, FootprintUnitUm))
-                            : new SizeUm(Scale(width, FootprintUnitUm), Scale(height, FootprintUnitUm));
+                        var drillDirection = item[14].TryGetDouble(out var drillAngle)
+                            ? NormalizeAngle(drillAngle)
+                            : 0;
+                        var size = new SizeUm(
+                            Scale(width, FootprintUnitUm),
+                            Scale(height, FootprintUnitUm));
                         // EasyEDA Pro currently emits both PAD layouts in production data:
                         // older records store the drill after the copper shape (item 11), while
                         // newer through-hole records store it before the copper shape (item 9).
                         var hole = ParseHole(item[11]) ?? ParseHole(item[9]);
-                        if (hole is { } pageAlignedHole && !hasExplicitPlacementRotation && IsQuarterTurn(sourceRotation))
-                        {
-                            hole = new SizeUm(pageAlignedHole.Height, pageAlignedHole.Width);
-                        }
                         var mechanical = string.IsNullOrWhiteSpace(number);
                         var kind = hole is null
                             ? PadKind.SurfaceMount
                             : mechanical
                                 ? PadKind.NonPlatedThroughHole
                                 : PadKind.ThroughHole;
+                        var copperLayer = hole is not null || layer == 12
+                            ? PadCopperLayer.MultiLayer
+                            : layer == 2
+                                ? PadCopperLayer.Bottom
+                                : PadCopperLayer.Top;
                         var pad = new PadModel(
                             number,
                             center,
@@ -965,10 +964,11 @@ public static class EasyEdaProParser
                             rotation,
                             hole,
                             mechanical,
-                            HasCustomGeometry: IsCustomPadGeometry(sourceShape));
+                            HasCustomGeometry: IsCustomPadGeometry(sourceShape),
+                            HoleRotationDegrees: hole is null ? null : drillDirection,
+                            CopperLayer: copperLayer);
                         pads.Add(pad);
                         AddPadBounds(bounds, pad);
-                        _ = layer;
                         break;
                     }
                 case "POLY" when item.GetArrayLength() > 6 && IsLayer(item[4], 13):
@@ -1524,8 +1524,6 @@ public static class EasyEdaProParser
         new(Scale(x, scale), invertY ? -Scale(y, scale) : Scale(y, scale));
     private static long Scale(double value, double scale) => checked((long)Math.Round(value * scale, MidpointRounding.AwayFromZero));
     private static long NormalizeAngle(double angle) => checked((long)Math.Round(((angle % 360) + 360) % 360, MidpointRounding.AwayFromZero));
-    private static bool IsQuarterTurn(long angle) => angle % 180 == 90;
-
     private static string? GetArrayString(JsonElement element, int index) =>
         element.ValueKind == JsonValueKind.Array && index >= 0 && index < element.GetArrayLength() && element[index].ValueKind == JsonValueKind.String
             ? element[index].GetString()

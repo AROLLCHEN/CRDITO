@@ -53,7 +53,7 @@ public sealed class PreviewGoldenTests
     }
 
     [Fact]
-    public void C42395344_SlotPreviewUsesAltiumVerticalBaseAxis()
+    public void C42395344_SlotPreviewCombinesLocalHoleAndPadRotation()
     {
         const string source = """
             ["DOCTYPE","FOOTPRINT","1.8"]
@@ -69,8 +69,8 @@ public sealed class PreviewGoldenTests
         var width = double.Parse((string)slot.Attribute("width")!, CultureInfo.InvariantCulture);
         var height = double.Parse((string)slot.Attribute("height")!, CultureInfo.InvariantCulture);
 
-        Assert.True(width < height);
-        Assert.StartsWith("rotate(-90 ", (string?)slot.Attribute("transform"), StringComparison.Ordinal);
+        Assert.True(width > height);
+        Assert.StartsWith("rotate(-180 ", (string?)slot.Attribute("transform"), StringComparison.Ordinal);
     }
 
     private static string Normalize(string value) => value.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
