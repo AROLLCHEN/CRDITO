@@ -9,6 +9,9 @@ namespace Lcsc2Ad.Core.Updates;
 
 public sealed class GitHubReleaseUpdateClient
 {
+    public const string DefaultOwner = "AROLLCHEN";
+    public const string DefaultRepository = "CRDITO-Releases";
+
     private static readonly Regex Sha256Pattern = new(
         "(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -19,8 +22,8 @@ public sealed class GitHubReleaseUpdateClient
 
     public GitHubReleaseUpdateClient(
         HttpClient httpClient,
-        string owner = "AROLLCHEN",
-        string repository = "CRDITO")
+        string owner = DefaultOwner,
+        string repository = DefaultRepository)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _owner = string.IsNullOrWhiteSpace(owner) ? throw new ArgumentException("GitHub 所有者不能为空。", nameof(owner)) : owner;
