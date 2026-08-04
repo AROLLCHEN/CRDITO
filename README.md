@@ -14,9 +14,9 @@ CRDITO 是一个 Windows 桌面工具，用于搜索嘉立创/LCSC 器件，预�
 
 ## 下载
 
-当前版本：[CRDITO 1.0.5](https://github.com/AROLLCHEN/CRDITO/releases/tag/v1.0.5)
+当前版本：[CRDITO 1.0.7](https://github.com/AROLLCHEN/CRDITO/releases/tag/v1.0.7)
 
-现有 1.0.5 安装包：[CRDITO-Setup-1.0.5-win-x64.exe](https://github.com/AROLLCHEN/CRDITO/releases/download/v1.0.5/CRDITO-Setup-1.0.5-win-x64.exe)
+安装包：[CRDITO-Setup-1.0.7-win-x64.exe](https://github.com/AROLLCHEN/CRDITO/releases/download/v1.0.7/CRDITO-Setup-1.0.7-win-x64.exe)
 
 安装包适用于 Windows 10/11 x64，已包含 .NET、NPNP、OCC、VC++ 运行库和 AD 扩展。安装时可自由选择目录，需要管理员权限。Altium Designer 本体不包含在安装包中。
 
@@ -48,3 +48,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps
 ## 说明
 
 在线器件数据来自嘉立创 EDA 页面接口，仅用于用户主动查询，不进行后台批量抓取，也不绕过登录或验证码。请遵守嘉立创、Altium Designer 及相关数据的许可条款。
+
+## 许可证与版权
+
+CRDITO 为专有软件，版权所有 (c) 2026 AROLLCHEN。完整使用条款见 [LICENSE](LICENSE)，第三方开源组件及其许可证见 [docs/THIRD-PARTY-NOTICES.md](docs/THIRD-PARTY-NOTICES.md)。CRDITO 与嘉立创、EasyEDA、Altium Designer 及其权利人没有隶属、赞助或背书关系。

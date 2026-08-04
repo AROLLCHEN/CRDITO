@@ -31,7 +31,7 @@ public partial class MainWindow : Window
 {
     private static readonly BlurEffect LoadingBlurEffect = CreateLoadingBlurEffect();
     private static readonly Version CurrentApplicationVersion =
-        typeof(MainWindow).Assembly.GetName().Version ?? new Version(1, 0, 5, 0);
+        typeof(MainWindow).Assembly.GetName().Version ?? new Version(1, 0, 7, 0);
     private readonly MainViewModel _viewModel = new();
     private readonly AppDataPaths _paths = new();
     private readonly HttpClient _productPhotoClient = new() { Timeout = TimeSpan.FromSeconds(20) };
@@ -848,6 +848,21 @@ public partial class MainWindow : Window
     private void TopDebugInformationMenuItem_OnClick(object sender, RoutedEventArgs e)
     {
         _viewModel.ShowDebugInformation = TopDebugInformationMenuItem.IsChecked;
+    }
+
+    private void LicenseAndCopyright_OnClick(object sender, RoutedEventArgs e)
+    {
+        var noticePath = System.IO.Path.Combine(AppContext.BaseDirectory, "docs", "THIRD-PARTY-NOTICES.md");
+        MessageBox.Show(
+            this,
+            $"CRDITO\nCopyright (c) 2026 AROLLCHEN. All rights reserved.\n\n" +
+            "本软件为专有软件。第三方开源组件仍适用各自许可证；" +
+            "嘉立创、EasyEDA、Altium Designer 及在线器件数据归其各自权利人所有。\n\n" +
+            "完整许可证：安装目录\\LICENSE\n" +
+            $"第三方声明：{noticePath}",
+            "CRDITO 许可与版权",
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
     }
 
     private async void RepairAltiumScriptRegistration_OnClick(object sender, RoutedEventArgs e)

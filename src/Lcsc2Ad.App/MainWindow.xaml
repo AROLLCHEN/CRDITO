@@ -132,6 +132,9 @@
                         <Separator />
                         <MenuItem x:Name="TopDebugInformationMenuItem" Header="显示调试信息" IsCheckable="True"
                                   Click="TopDebugInformationMenuItem_OnClick" />
+                        <Separator />
+                        <MenuItem Header="许可与版权" Click="LicenseAndCopyright_OnClick"
+                                  ToolTip="查看 CRDITO 版权、第三方组件和服务声明" />
                     </MenuItem>
                     <MenuItem Header="视图" Style="{StaticResource TopMenuItem}" SubmenuOpened="ViewMenu_OnSubmenuOpened">
                         <MenuItem x:Name="TopQuadViewMenuItem" Header="四视图" Uid="Quad" IsCheckable="True" Click="TopQuadViewMenuItem_OnClick"
