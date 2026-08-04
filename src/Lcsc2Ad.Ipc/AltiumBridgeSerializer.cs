@@ -47,7 +47,8 @@ public static class AltiumBridgeSerializer
         bool usePrebuiltLibraries,
         bool prebuiltLibrariesDirectlyValidated = false,
         bool reusePublishedLibraries = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool deletePlacedComponentOnEscape = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(component);
@@ -83,6 +84,10 @@ public static class AltiumBridgeSerializer
                 component.Manufacturer, component.Name, component.Description ?? string.Empty, libraryContentHash),
             Join("SYMBOL", symbol.UnitCount)
         };
+        if (placeSchematicAfterImport)
+        {
+            lines.Add(Join("ESC_ACTION", deletePlacedComponentOnEscape ? "DELETE_COMPONENT" : "END_PLACEMENT"));
+        }
         if (reusePublishedLibraries)
         {
             lines.Add(Join("LIBRARY_SOURCE", "PUBLISHED"));

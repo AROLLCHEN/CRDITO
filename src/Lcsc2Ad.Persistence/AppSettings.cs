@@ -4,7 +4,7 @@ using Lcsc2Ad.Core.Models;
 
 public sealed record AppSettings
 {
-    public int SchemaVersion { get; init; } = 4;
+    public int SchemaVersion { get; init; } = 5;
     public string SelectedSource { get; init; } = "Mock";
     public int SupplyCacheSeconds { get; init; } = 60;
     public int MetadataCacheHours { get; init; } = 24;
@@ -15,6 +15,7 @@ public sealed record AppSettings
     public bool InStockOnly { get; init; }
     public bool EdaModelOnly { get; init; }
     public bool ShowDebugInformation { get; init; }
+    public bool DeletePlacedComponentOnEscape { get; init; } = true;
     public AltiumSchematicDisplayOptions SchematicDisplay { get; init; } = new();
     public UserInterfacePreferences UserInterface { get; init; } = new();
 }

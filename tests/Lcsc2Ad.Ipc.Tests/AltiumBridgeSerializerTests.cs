@@ -66,6 +66,26 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
 
         var lines = await File.ReadAllLinesAsync(path);
         Assert.Contains("ACTION\tPLACE_SCHEMATIC", lines);
+        Assert.Contains("ESC_ACTION\tDELETE_COMPONENT", lines);
+    }
+
+    [Fact]
+    public async Task WriteAsync_CanKeepThePlacedComponentWhenEscapeEndsPlacement()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, AltiumBridgeSerializer.FileName);
+
+        await AltiumBridgeSerializer.WriteAsync(
+            path,
+            MockComponentFactory.Create0603Resistor(),
+            _root,
+            Lcsc2Ad.Core.Versioning.ImportConflictPolicy.CreateNewVersion,
+            placeSchematicAfterImport: true,
+            usePrebuiltLibraries: false,
+            deletePlacedComponentOnEscape: false);
+
+        var lines = await File.ReadAllLinesAsync(path);
+        Assert.Contains("ESC_ACTION\tEND_PLACEMENT", lines);
     }
 
     [Fact]

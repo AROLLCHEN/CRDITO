@@ -51,6 +51,14 @@
                 </DataTrigger>
             </Style.Triggers>
         </Style>
+        <Style x:Key="SearchLoadingIndicatorStyle" TargetType="ContentControl">
+            <Setter Property="Content" Value="" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding ShowDebugInformation}" Value="True">
+                    <Setter Property="Content" Value="正在搜索器件" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="ModelLoadingOverlayStyle" TargetType="Border">
             <Setter Property="Visibility" Value="Collapsed" />
             <Style.Triggers>
@@ -80,6 +88,42 @@
                     <Setter Property="ToolTip" Value="取消窗口置顶" />
                 </Trigger>
             </Style.Triggers>
+        </Style>
+        <Style x:Key="CompactSchematicOptionStyle" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="5,3" />
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="2" Padding="{TemplateBinding Padding}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Grid Width="14" Height="14" VerticalAlignment="Center">
+                                    <Ellipse x:Name="Indicator" Fill="{DynamicResource SurfaceBrush}"
+                                             Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.4" />
+                                    <Ellipse x:Name="SelectionDot" Width="6" Height="6" Fill="{DynamicResource AccentBrush}"
+                                             Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                                <ContentPresenter Margin="5,0,0,0" VerticalAlignment="Center"
+                                                  Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                  RecognizesAccessKey="True" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Indicator" Property="Stroke" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="SelectionDot" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                                <Setter TargetName="Indicator" Property="Stroke" Value="{DynamicResource BorderBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </Window.Resources>
     <Grid>
@@ -121,6 +165,12 @@
                                       Click="TopSchematicDisplayMenuItem_OnClick" />
                             <MenuItem x:Name="TopSchematicPinNumbersMenuItem" Header="引脚编号" IsCheckable="True" StaysOpenOnClick="True"
                                       Click="TopSchematicDisplayMenuItem_OnClick" />
+                        </MenuItem>
+                        <MenuItem x:Name="TopEscapePlacementMenuItem" Header="按 Esc 时">
+                            <MenuItem x:Name="TopEscapeDeletesComponentMenuItem" Header="删除当前器件" IsCheckable="True"
+                                      Click="TopEscapePlacementMenuItem_OnClick" />
+                            <MenuItem x:Name="TopEscapeEndsPlacementMenuItem" Header="仅结束放置" IsCheckable="True"
+                                      Click="TopEscapePlacementMenuItem_OnClick" />
                         </MenuItem>
                         <Separator />
                         <MenuItem x:Name="TopCheckForUpdatesMenuItem" Header="检查更新"
@@ -218,7 +268,9 @@
                                   Background="{DynamicResource SurfaceBrush}" Foreground="{DynamicResource TextBrush}" RowHeaderWidth="0"
                                   HorizontalGridLinesBrush="{DynamicResource GridLineBrush}" AlternatingRowBackground="{DynamicResource GridAlternateBrush}"
                                   Style="{StaticResource SearchLoadingBlurStyle}"
-                                  ScrollViewer.ScrollChanged="ResultsGrid_OnScrollChanged">
+                                  ScrollViewer.ScrollChanged="ResultsGrid_OnScrollChanged"
+                                  PreviewMouseWheel="ResultsList_OnPreviewMouseWheel"
+                                  VirtualizingPanel.ScrollUnit="Pixel">
                             <DataGrid.Resources>
                                 <ContextMenu x:Key="ResultColumnMenu">
                                     <MenuItem Header="编号" Tag="SourcePartId" IsCheckable="True" IsChecked="True" Click="ResultColumnVisibility_OnClick" />
@@ -280,7 +332,8 @@
                         </TextBlock>
                         <Border Panel.ZIndex="5" Background="{DynamicResource LoadingOverlayBrush}"
                                 Style="{StaticResource SearchLoadingOverlayStyle}" IsHitTestVisible="True">
-                            <ContentControl Content="正在搜索器件" Template="{StaticResource LoadingIndicatorTemplate}" />
+                            <ContentControl Style="{StaticResource SearchLoadingIndicatorStyle}"
+                                            Template="{StaticResource LoadingIndicatorTemplate}" />
                         </Border>
                         <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,12"
                                 Background="{DynamicResource SurfaceElevatedBrush}" BorderBrush="{DynamicResource ControlBorderBrush}" BorderThickness="1" CornerRadius="3" Padding="10,5"
@@ -554,7 +607,8 @@
             <Grid Margin="10,8">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center">
-                    <TextBlock Text="{Binding DisplayStatusMessage}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding DisplayStatusMessage}" TextTrimming="CharacterEllipsis"
+                               Style="{StaticResource DebugElement}" />
                     <TextBlock Text="{Binding DifferenceSummary}" Foreground="{DynamicResource WarningBrush}" FontSize="11" TextTrimming="CharacterEllipsis"
                                Style="{StaticResource DebugElement}" />
                 </StackPanel>
@@ -716,6 +770,8 @@
                              Style="{StaticResource SearchLoadingBlurStyle}"
                              BorderThickness="0" Background="Transparent" ScrollViewer.ScrollChanged="ResultsGrid_OnScrollChanged"
                              ScrollViewer.CanContentScroll="True"
+                             PreviewMouseWheel="ResultsList_OnPreviewMouseWheel"
+                             VirtualizingPanel.ScrollUnit="Pixel"
                              VirtualizingPanel.IsVirtualizing="True"
                              VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemsPanel>
@@ -795,7 +851,8 @@
                     </TextBlock>
                     <Border Panel.ZIndex="5" Background="{DynamicResource LoadingOverlayBrush}"
                             Style="{StaticResource SearchLoadingOverlayStyle}" IsHitTestVisible="True">
-                        <ContentControl Content="正在搜索器件" Template="{StaticResource LoadingIndicatorTemplate}" />
+                        <ContentControl Style="{StaticResource SearchLoadingIndicatorStyle}"
+                                        Template="{StaticResource LoadingIndicatorTemplate}" />
                     </Border>
                 </Grid>
             </Border>
@@ -913,10 +970,23 @@
 
         <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
             <Grid Margin="10,8">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                <TextBlock Text="{Binding DisplayStatusMessage}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                <Button Grid.Column="1" Content="放置到 AD" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
-                        Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Padding="14,5"
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding DisplayStatusMessage}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           Style="{StaticResource DebugElement}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <CheckBox Content="位号" IsChecked="{Binding ShowSchematicDesignator, Mode=TwoWay}"
+                              Style="{StaticResource CompactSchematicOptionStyle}" ToolTip="放置时显示位号" />
+                    <CheckBox Content="注释" IsChecked="{Binding ShowSchematicComment, Mode=TwoWay}"
+                              Style="{StaticResource CompactSchematicOptionStyle}" Margin="4,0,0,0" ToolTip="放置时显示注释" />
+                    <CheckBox Content="引脚" IsChecked="{Binding ShowSchematicPinInformation, Mode=TwoWay}"
+                              Style="{StaticResource CompactSchematicOptionStyle}" Margin="4,0,0,0" ToolTip="放置时显示引脚名称和编号" />
+                </StackPanel>
+                <Button Grid.Column="2" Content="放置到 AD" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
+                        Style="{StaticResource PrimaryButton}" Margin="7,0,0,0" Padding="14,5"
                         PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"
                         ToolTip="生成并严格校验 SchLib、PcbLib 后，由 AD 常驻扩展将符号放入当前原理图。" />
             </Grid>

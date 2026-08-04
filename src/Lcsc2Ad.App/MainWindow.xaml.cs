@@ -12,6 +12,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Media3D;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -30,6 +31,17 @@ namespace Lcsc2Ad.App;
 public partial class MainWindow : Window
 {
     private static readonly BlurEffect LoadingBlurEffect = CreateLoadingBlurEffect();
+    private static readonly DependencyProperty AnimatedScrollOffsetProperty = DependencyProperty.RegisterAttached(
+        "AnimatedScrollOffset",
+        typeof(double),
+        typeof(MainWindow),
+        new PropertyMetadata(0d, static (target, args) =>
+        {
+            if (target is ScrollViewer scrollViewer && args.NewValue is double offset)
+            {
+                scrollViewer.ScrollToVerticalOffset(offset);
+            }
+        }));
     private static readonly Version CurrentApplicationVersion =
         typeof(MainWindow).Assembly.GetName().Version ?? new Version(1, 0, 8, 0);
     private readonly MainViewModel _viewModel = new();
@@ -691,6 +703,8 @@ public partial class MainWindow : Window
         TopSchematicCommentMenuItem.IsChecked = _viewModel.ShowSchematicComment;
         TopSchematicPinNamesMenuItem.IsChecked = _viewModel.ShowSchematicPinNames;
         TopSchematicPinNumbersMenuItem.IsChecked = _viewModel.ShowSchematicPinNumbers;
+        TopEscapeDeletesComponentMenuItem.IsChecked = _viewModel.DeletePlacedComponentOnEscape;
+        TopEscapeEndsPlacementMenuItem.IsChecked = !_viewModel.DeletePlacedComponentOnEscape;
         RefreshShortcutLabels();
     }
 
@@ -724,7 +738,10 @@ public partial class MainWindow : Window
                                         TopSchematicDesignatorMenuItem.IsMouseOver ||
                                         TopSchematicCommentMenuItem.IsMouseOver ||
                                         TopSchematicPinNamesMenuItem.IsMouseOver ||
-                                        TopSchematicPinNumbersMenuItem.IsMouseOver;
+                                        TopSchematicPinNumbersMenuItem.IsMouseOver ||
+                                        TopEscapePlacementMenuItem.IsMouseOver ||
+                                        TopEscapeDeletesComponentMenuItem.IsMouseOver ||
+                                        TopEscapeEndsPlacementMenuItem.IsMouseOver;
         if (pointerInsideSettingsMenu)
         {
             _settingsMenuOutsideTicks = 0;
@@ -740,6 +757,7 @@ public partial class MainWindow : Window
         _settingsMenuOutsideTicks = 0;
         TopThemeMenuItem.IsSubmenuOpen = false;
         TopSchematicDisplayMenuItem.IsSubmenuOpen = false;
+        TopEscapePlacementMenuItem.IsSubmenuOpen = false;
         TopSettingsMenuItem.IsSubmenuOpen = false;
     }
 
@@ -972,6 +990,14 @@ public partial class MainWindow : Window
             _viewModel.ShowSchematicPinNumbers = TopSchematicPinNumbersMenuItem.IsChecked;
         }
 
+        StartSettingsMenuAutoDismiss();
+    }
+
+    private void TopEscapePlacementMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        _viewModel.DeletePlacedComponentOnEscape = sender == TopEscapeDeletesComponentMenuItem;
+        TopEscapeDeletesComponentMenuItem.IsChecked = _viewModel.DeletePlacedComponentOnEscape;
+        TopEscapeEndsPlacementMenuItem.IsChecked = !_viewModel.DeletePlacedComponentOnEscape;
         StartSettingsMenuAutoDismiss();
     }
 
@@ -1601,6 +1627,84 @@ public partial class MainWindow : Window
         }
 
         await _viewModel.LoadMoreResultsAsync();
+    }
+
+    private void ResultsList_OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Delta == 0 || Keyboard.Modifiers != ModifierKeys.None)
+        {
+            return;
+        }
+
+        var scrollViewer = FindScrollViewer(e.OriginalSource as DependencyObject) ??
+                           FindChildScrollViewer(sender as DependencyObject);
+        if (scrollViewer is null || scrollViewer.ScrollableHeight <= 0)
+        {
+            return;
+        }
+
+        const double scrollDistance = 72;
+        var targetOffset = Math.Clamp(
+            scrollViewer.VerticalOffset - e.Delta / 120d * scrollDistance,
+            0,
+            scrollViewer.ScrollableHeight);
+        if (Math.Abs(targetOffset - scrollViewer.VerticalOffset) < 0.1)
+        {
+            return;
+        }
+
+        scrollViewer.BeginAnimation(AnimatedScrollOffsetProperty, null);
+        scrollViewer.SetValue(AnimatedScrollOffsetProperty, scrollViewer.VerticalOffset);
+        scrollViewer.BeginAnimation(
+            AnimatedScrollOffsetProperty,
+            new DoubleAnimation(targetOffset, TimeSpan.FromMilliseconds(120))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            },
+            HandoffBehavior.SnapshotAndReplace);
+        e.Handled = true;
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject? element)
+    {
+        while (element is not null)
+        {
+            if (element is ScrollViewer scrollViewer)
+            {
+                return scrollViewer;
+            }
+
+            element = element is Visual or Visual3D
+                ? VisualTreeHelper.GetParent(element)
+                : LogicalTreeHelper.GetParent(element);
+        }
+
+        return null;
+    }
+
+    private static ScrollViewer? FindChildScrollViewer(DependencyObject? element)
+    {
+        if (element is null)
+        {
+            return null;
+        }
+
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+        {
+            var child = VisualTreeHelper.GetChild(element, index);
+            if (child is ScrollViewer scrollViewer)
+            {
+                return scrollViewer;
+            }
+
+            var nested = FindChildScrollViewer(child);
+            if (nested is not null)
+            {
+                return nested;
+            }
+        }
+
+        return null;
     }
 
     private void ResultColumnVisibility_OnClick(object sender, RoutedEventArgs e)

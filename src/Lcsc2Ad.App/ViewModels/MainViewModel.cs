@@ -46,6 +46,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _inStockOnly;
     private bool _hasEdaModelOnly = true;
     private bool _showDebugInformation;
+    private bool _deletePlacedComponentOnEscape = true;
     private AltiumSchematicDisplayOptions _schematicDisplay = new();
     private bool _isLoadingSelectedModel;
     private ComponentRecord? _selectedComponent;
@@ -245,6 +246,17 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             }
         }
     }
+    public bool DeletePlacedComponentOnEscape
+    {
+        get => _deletePlacedComponentOnEscape;
+        set
+        {
+            if (SetProperty(ref _deletePlacedComponentOnEscape, value))
+            {
+                _ = SaveSettingsSafelyAsync();
+            }
+        }
+    }
     public bool ShowSchematicDesignator
     {
         get => _schematicDisplay.ShowDesignator;
@@ -264,6 +276,15 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     {
         get => _schematicDisplay.ShowPinNumbers;
         set => UpdateSchematicDisplay(_schematicDisplay with { ShowPinNumbers = value });
+    }
+    public bool ShowSchematicPinInformation
+    {
+        get => _schematicDisplay.ShowPinNames && _schematicDisplay.ShowPinNumbers;
+        set => UpdateSchematicDisplay(_schematicDisplay with
+        {
+            ShowPinNames = value,
+            ShowPinNumbers = value
+        });
     }
     public bool IsLoadingMore { get => _isLoadingMore; private set => SetProperty(ref _isLoadingMore, value); }
     public bool HasSearched { get => _hasSearched; private set => SetProperty(ref _hasSearched, value); }
@@ -847,6 +868,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     ExistingComponent = differenceBase,
                     BreakingChangeExplicitlyApproved = BreakingChangeApproved,
                     PlaceSchematicAfterImport = placeSchematicAfterImport,
+                    DeletePlacedComponentOnEscape = DeletePlacedComponentOnEscape,
                     PrebuiltSchematicLibraryPath = prebuilt?.SchematicLibraryPath,
                     PrebuiltPcbLibraryPath = prebuilt?.PcbLibraryPath,
                     PrebuiltLibrariesDirectlyValidated = prebuilt is not null,
@@ -1057,25 +1079,29 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _inStockOnly = settings.InStockOnly;
         _hasEdaModelOnly = settings.EdaModelOnly;
         _showDebugInformation = settings.ShowDebugInformation;
+        _deletePlacedComponentOnEscape = settings.DeletePlacedComponentOnEscape;
         _schematicDisplay = settings.SchematicDisplay ?? new AltiumSchematicDisplayOptions();
         OnPropertyChanged(nameof(SelectedDataSource));
         OnPropertyChanged(nameof(InStockOnly));
         OnPropertyChanged(nameof(HasEdaModelOnly));
         OnPropertyChanged(nameof(ShowDebugInformation));
+        OnPropertyChanged(nameof(DeletePlacedComponentOnEscape));
         OnPropertyChanged(nameof(ShowSchematicDesignator));
         OnPropertyChanged(nameof(ShowSchematicComment));
         OnPropertyChanged(nameof(ShowSchematicPinNames));
         OnPropertyChanged(nameof(ShowSchematicPinNumbers));
+        OnPropertyChanged(nameof(ShowSchematicPinInformation));
         OnPropertyChanged(nameof(DisplayStatusMessage));
     }
 
     private AppSettings BuildCurrentSettings() => _settings with
     {
-        SchemaVersion = 4,
+        SchemaVersion = 5,
         SelectedSource = SelectedDataSource,
         InStockOnly = InStockOnly,
         EdaModelOnly = HasEdaModelOnly,
         ShowDebugInformation = ShowDebugInformation,
+        DeletePlacedComponentOnEscape = DeletePlacedComponentOnEscape,
         SchematicDisplay = _schematicDisplay
     };
 

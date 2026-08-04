@@ -25,6 +25,7 @@ Var
     CreatedPadCount;
     CreatedTrackCount;
     PlaceSchematicAfterImport;
+    DeletePlacedComponentOnEscape;
     PlacementCursorX;
     PlacementCursorY;
     HasPlacementCursor;
@@ -248,6 +249,7 @@ Begin
     ExpectedPinCount := -1;
     ExpectedPadCount := -1;
     PlaceSchematicAfterImport := False;
+    DeletePlacedComponentOnEscape := True;
     HasPlacementCursor := False;
     For BridgeIndex := 0 To BridgeLines.Count - 1 Do
     Begin
@@ -268,6 +270,8 @@ Begin
             UnitCount := StrToInt(Field(Line, 1))
         Else If RecordKind(Line) = 'ACTION' Then
             PlaceSchematicAfterImport := Field(Line, 1) = 'PLACE_SCHEMATIC'
+        Else If RecordKind(Line) = 'ESC_ACTION' Then
+            DeletePlacedComponentOnEscape := TextEquals(Field(Line, 1), 'DELETE_COMPONENT')
         Else If RecordKind(Line) = 'LIBRARY_SOURCE' Then
         Begin
             UsePrebuiltLibraries := TextEquals(Field(Line, 1), 'PREBUILT') Or
@@ -310,6 +314,37 @@ Begin
         CursorLines.Free;
     End;
     DeleteFile(CursorPath);
+End;
+
+Function PlacementCancellationPath;
+Begin
+    Result := SpecialFolder_LocalApplicationData + '\LCSC2AD\placement-cancel\' +
+        ExtractFileName(JobPath) + '.cancel';
+End;
+
+Procedure ClearPlacementCancellation;
+Var
+    CancellationPath;
+Begin
+    CancellationPath := PlacementCancellationPath;
+    If FileExists(CancellationPath) Then
+    Begin
+        DeleteFile(CancellationPath);
+        WriteLog('Cleared stale placement cancellation; job=' + ExtractFileName(JobPath));
+    End;
+End;
+
+Function ConsumePlacementCancellation;
+Var
+    CancellationPath;
+Begin
+    CancellationPath := PlacementCancellationPath;
+    Result := FileExists(CancellationPath);
+    If Result Then
+    Begin
+        DeleteFile(CancellationPath);
+        WriteLog('Interactive placement cancelled with Esc; job=' + ExtractFileName(JobPath));
+    End;
 End;
 
 Procedure UseActiveProjectLibraryRoot;
@@ -783,6 +818,37 @@ Begin
     Result := Prefix + '?';
 End;
 
+Procedure RemoveCancelledPlacedComponent(SchematicDocument; PlacedComponent);
+Begin
+    If (SchematicDocument = Nil) Or (PlacedComponent = Nil) Then Exit;
+    Try
+        PlacedComponent.Selection := False;
+        SchematicDocument.RemoveSchObject(PlacedComponent);
+        SchematicDocument.GraphicallyInvalidate;
+        WriteLog('Removed component after interactive placement cancellation; component=' +
+            DesignItemId);
+    Except
+        { Some AD builds already remove the temporary object on Esc. In that
+          case there is nothing left to clean up and placement can still end. }
+        WriteLog('Cancelled component was already removed by AD; component=' +
+            DesignItemId);
+    End;
+End;
+
+Procedure FinishCancelledPlacement(SchematicDocument; PlacedComponent);
+Begin
+    If DeletePlacedComponentOnEscape Then
+        RemoveCancelledPlacedComponent(SchematicDocument, PlacedComponent)
+    Else
+    Begin
+        PlacedComponent.Selection := False;
+        SchematicDocument.GraphicallyInvalidate;
+        WriteLog('Ended interactive placement and kept component; component=' +
+            DesignItemId);
+    End;
+    RefreshPlacementProject;
+End;
+
 { Places only after the generated libraries have passed AD's own read-back
   validation, so an unverified temporary library never reaches the SchDoc. }
 Procedure PlaceSchematicComponent(SchematicPath; PcbPath);
@@ -872,6 +938,11 @@ Begin
         '; designator=' + SharedDesignator);
     ResetParameters;
     RunProcess('Sch:MoveSelectedObjects');
+    If ConsumePlacementCancellation Then
+    Begin
+        FinishCancelledPlacement(SchematicDocument, PlacedComponent);
+        Exit;
+    End;
     PlacedComponent.Selection := False;
     WriteLog('interactive-placement-returned; unit=1/' + IntToStr(PlacedUnitCount) +
         '; designator=' + SharedDesignator);
@@ -915,6 +986,11 @@ Begin
             IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
         ResetParameters;
         RunProcess('Sch:MoveSelectedObjects');
+        If ConsumePlacementCancellation Then
+        Begin
+            FinishCancelledPlacement(SchematicDocument, PlacedComponent);
+            Exit;
+        End;
         PlacedComponent.Selection := False;
         WriteLog('interactive-placement-returned; unit=' + IntToStr(UnitIndex) + '/' +
             IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
@@ -2365,6 +2441,7 @@ Begin
     If Copy(ClaimResult, 1, 4) <> 'JOB' + #9 Then
         Raise('Unexpected BridgeHost placement response: ' + ClaimResult);
     JobPath := Copy(ClaimResult, 5, Length(ClaimResult) - 4);
+    ClearPlacementCancellation;
     BridgeLines := Nil;
     Try
         ProcessClaimedJob;

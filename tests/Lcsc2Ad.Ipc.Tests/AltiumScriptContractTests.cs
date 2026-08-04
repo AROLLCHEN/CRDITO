@@ -97,6 +97,20 @@ public sealed class AltiumScriptContractTests
             validationPlacement.IndexOf("SchematicDocument.PlaceSchComponent(", StringComparison.Ordinal),
             "验证工程必须在 AD 创建实现壳后重建封装链接。");
         Assert.Contains("Procedure PlaceSchematicComponent", script, StringComparison.Ordinal);
+        Assert.Contains("Procedure RemoveCancelledPlacedComponent", script, StringComparison.Ordinal);
+        Assert.Contains("Procedure FinishCancelledPlacement", script, StringComparison.Ordinal);
+        Assert.Contains("RecordKind(Line) = 'ESC_ACTION'", script, StringComparison.Ordinal);
+        Assert.Contains("DeletePlacedComponentOnEscape := TextEquals", script, StringComparison.Ordinal);
+        Assert.Contains("SchematicDocument.RemoveSchObject(PlacedComponent);", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("SchematicDocument.RemoveSchComponent(PlacedComponent);", script, StringComparison.Ordinal);
+        var cancellationRemovalStart = script.IndexOf(
+            "Procedure RemoveCancelledPlacedComponent", StringComparison.Ordinal);
+        var cancellationRemovalEnd = script.IndexOf(
+            "{ Places only after", cancellationRemovalStart, StringComparison.Ordinal);
+        var cancellationRemoval = script[cancellationRemovalStart..cancellationRemovalEnd];
+        Assert.DoesNotContain("SchematicDocument.Modified := True;", cancellationRemoval, StringComparison.Ordinal);
+        Assert.Contains("PlacedComponent.Selection := False;", cancellationRemoval, StringComparison.Ordinal);
+        Assert.Contains("FinishCancelledPlacement(SchematicDocument, PlacedComponent);", script, StringComparison.Ordinal);
         Assert.Contains("Procedure RegisterUnifiedLibrariesForPlacement", script, StringComparison.Ordinal);
         Assert.Contains("ProjectDocument := Workspace.DM_FocusedDocument;", script, StringComparison.Ordinal);
         Assert.Contains("Project := ProjectDocument.DM_Project;", script, StringComparison.Ordinal);
@@ -319,11 +333,14 @@ public sealed class AltiumScriptContractTests
         var idleBody = extension[idleStart..idleEnd];
         Assert.Contains("EnsureSchematicCanvasSubclass();", idleBody, StringComparison.Ordinal);
         Assert.Contains("InstallMouseHook();", idleBody, StringComparison.Ordinal);
+        Assert.Contains("InstallKeyboardHook();", idleBody, StringComparison.Ordinal);
         var constructorStart = extension.IndexOf("public PluginServerModule(", StringComparison.Ordinal);
         var constructorEnd = extension.IndexOf("protected override IServerDocument NewDocumentInstance", constructorStart, StringComparison.Ordinal);
         var constructorBody = extension[constructorStart..constructorEnd];
         Assert.DoesNotContain("InstallMouseHook();", constructorBody, StringComparison.Ordinal);
         Assert.Contains("TryProcessPendingPlacement();", extension, StringComparison.Ordinal);
+        Assert.Contains("Keep this job armed until", extension, StringComparison.Ordinal);
+        Assert.DoesNotContain("ClearActivePlacementCancellation", extension, StringComparison.Ordinal);
         Assert.Contains("SchematicDoubleClickLifetime", extension, StringComparison.Ordinal);
         Assert.Contains("ArmedScanInterval", extension, StringComparison.Ordinal);
         Assert.Contains("IsAutomaticPlacementReady()", extension, StringComparison.Ordinal);
@@ -332,6 +349,10 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("File.GetLastWriteTimeUtc(bridgePath)", extension, StringComparison.Ordinal);
         Assert.Contains("placement job armed; waiting for a SchDoc canvas double-click after", extension, StringComparison.Ordinal);
         Assert.Contains("SetWindowsHookEx", extension, StringComparison.Ordinal);
+        Assert.Contains("WhKeyboardLl", extension, StringComparison.Ordinal);
+        Assert.Contains("OnKeyboardHook", extension, StringComparison.Ordinal);
+        Assert.Contains("Esc cancellation hook installed", extension, StringComparison.Ordinal);
+        Assert.Contains("GetMessage(out message", extension, StringComparison.Ordinal);
         Assert.Contains("GetModuleHandle(null)", extension, StringComparison.Ordinal);
         Assert.Contains("schematic click hook installed", extension, StringComparison.Ordinal);
         Assert.Contains("WmLButtonDown", extension, StringComparison.Ordinal);

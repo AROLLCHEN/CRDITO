@@ -26,10 +26,14 @@ namespace CSharpPlugin
         private static readonly TimeSpan DuplicateDoubleClickDebounce = TimeSpan.FromMilliseconds(100);
         private static readonly TimeSpan FailedDispatchRetryPeriod = TimeSpan.FromMinutes(1);
         private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(2);
+        private const int WhKeyboardLl = 13;
         private const int WhMouseLl = 14;
         private const int WmLButtonDown = 0x0201;
         private const int WmLButtonDblClk = 0x0203;
+        private const int WmKeyDown = 0x0100;
+        private const int WmSysKeyDown = 0x0104;
         private const int WmNcDestroy = 0x0082;
+        private const int VkEscape = 0x1B;
         private const int GwlpWndProc = -4;
         private const uint GaRoot = 2;
         private const uint LlmhfInjected = 0x00000001;
@@ -42,8 +46,12 @@ namespace CSharpPlugin
         private const string SchematicCanvasWindowClass = "SchView";
         private const int MaxParentTraversal = 32;
         private static readonly LowLevelMouseProc MouseHookCallback = OnMouseHook;
+        private static readonly LowLevelKeyboardProc KeyboardHookCallback = OnKeyboardHook;
         private static readonly WindowProc SchematicCanvasWindowProc = OnSchematicCanvasWindowProc;
+        private static readonly object KeyboardHookSync = new object();
         private static IntPtr _mouseHook;
+        private static IntPtr _keyboardHook;
+        private static System.Threading.Thread _keyboardHookThread;
         private static IntPtr _subclassedCanvasWindow;
         private static IntPtr _originalCanvasWindowProc;
         private static long _lastSchematicClickUtcTicks;
@@ -58,6 +66,7 @@ namespace CSharpPlugin
         private static int _lastRecordedDoubleClickCanvasY;
         private static long _lastRecordedDoubleClickCanvasWindow;
         private static int _hostProcessId;
+        private static string _activePlacementJob;
         private static DateTime _nextHeartbeatUtc = DateTime.MinValue;
         private readonly IClient _client;
         private bool _dispatchInProgress;
@@ -96,6 +105,7 @@ namespace CSharpPlugin
             // older AD builds where the child window is recreated differently.
             EnsureSchematicCanvasSubclass();
             InstallMouseHook();
+            InstallKeyboardHook();
             TryProcessPendingPlacement();
         }
 
@@ -318,6 +328,55 @@ namespace CSharpPlugin
             WriteDiagnostic("placement idle polling started; waiting for a SchDoc canvas double-click");
         }
 
+        private static void InstallKeyboardHook()
+        {
+            lock (KeyboardHookSync)
+            {
+                if (_keyboardHookThread?.IsAlive == true)
+                {
+                    return;
+                }
+
+                _keyboardHookThread = new System.Threading.Thread(RunKeyboardHookMessageLoop)
+                {
+                    IsBackground = true,
+                    Name = "LCSC2AD Esc cancellation hook"
+                };
+                _keyboardHookThread.Start();
+            }
+        }
+
+        private static void RunKeyboardHookMessageLoop()
+        {
+            var moduleHandle = GetModuleHandle(null);
+            var hook = SetWindowsHookExKeyboard(WhKeyboardLl, KeyboardHookCallback, moduleHandle, 0);
+            if (hook == IntPtr.Zero)
+            {
+                WriteDiagnostic($"could not install Esc cancellation hook; win32={Marshal.GetLastWin32Error()}");
+                return;
+            }
+
+            _keyboardHook = hook;
+            WriteDiagnostic($"Esc cancellation hook installed; module=0x{moduleHandle.ToInt64():X}; hook=0x{hook.ToInt64():X}");
+            try
+            {
+                NativeMessage message;
+                while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0)
+                {
+                    // GetMessage dispatches WH_KEYBOARD_LL callbacks on this
+                    // dedicated thread while AD's UI thread runs its native move.
+                }
+            }
+            finally
+            {
+                UnhookWindowsHookEx(hook);
+                if (_keyboardHook == hook)
+                {
+                    _keyboardHook = IntPtr.Zero;
+                }
+            }
+        }
+
         private static void EnsureSchematicCanvasSubclass()
         {
             var canvasWindow = FindVisibleSchematicCanvasWindow();
@@ -416,6 +475,12 @@ namespace CSharpPlugin
                     }
                 }
 
+                if (message == WmKeyDown && wParam.ToInt64() == VkEscape &&
+                    window == _subclassedCanvasWindow)
+                {
+                    RecordPlacementCancellation();
+                }
+
                 if (message == WmNcDestroy && window == _subclassedCanvasWindow)
                 {
                     _subclassedCanvasWindow = IntPtr.Zero;
@@ -465,6 +530,28 @@ namespace CSharpPlugin
             }
 
             return CallNextHookEx(_mouseHook, code, message, data);
+        }
+
+        private static IntPtr OnKeyboardHook(int code, IntPtr message, IntPtr data)
+        {
+            try
+            {
+                var keyboardMessage = message.ToInt64();
+                if (code >= 0 &&
+                    (keyboardMessage == WmKeyDown || keyboardMessage == WmSysKeyDown) &&
+                    data != IntPtr.Zero &&
+                    Marshal.PtrToStructure<KbdLlHookStruct>(data).VirtualKeyCode == VkEscape &&
+                    IsCurrentApplicationForeground())
+                {
+                    RecordPlacementCancellation();
+                }
+            }
+            catch (Exception exception)
+            {
+                WriteDiagnostic($"Esc cancellation hook failure: {exception.GetType().Name}: {exception.Message}");
+            }
+
+            return CallNextHookEx(_keyboardHook, code, message, data);
         }
 
         private static bool TryGetPhysicalMouseClick(IntPtr data, out Point point)
@@ -708,9 +795,13 @@ namespace CSharpPlugin
             var parameters = new StringBuilder(
                 $"ProjectName={bridgeProject}|ProcName=LCSC2ADBridge.pas>AutoPlacePendingComponents",
                 parameterCapacity);
+            ArmPlacementCancellation(jobPath);
+            // LaunchCommand queues the DelphiScript command and returns before
+            // Sch:MoveSelectedObjects has completed.  Keep this job armed until
+            // the next placement replaces it so Esc can cancel the live object.
             launcher.LaunchCommand(command, parameters, parameterCapacity, runtimeClient.GetCurrentView());
-            WriteDiagnostic($"bridge script returned for placement job {Path.GetFileName(jobPath)}");
-            WriteDiagnostic($"direct schematic placement command completed; job={Path.GetFileName(jobPath)}; " +
+            WriteDiagnostic($"bridge script queued for placement job {Path.GetFileName(jobPath)}");
+            WriteDiagnostic($"direct schematic placement command queued; job={Path.GetFileName(jobPath)}; " +
                 $"component={designItemId}");
         }
 
@@ -825,6 +916,51 @@ namespace CSharpPlugin
             }
         }
 
+        private static void ArmPlacementCancellation(string jobPath)
+        {
+            _activePlacementJob = jobPath;
+            var cancellationPath = GetPlacementCancellationPath(jobPath);
+            try
+            {
+                if (File.Exists(cancellationPath))
+                {
+                    File.Delete(cancellationPath);
+                }
+            }
+            catch (Exception exception)
+            {
+                WriteDiagnostic($"could not clear stale placement cancellation: {exception.GetType().Name}: {exception.Message}");
+            }
+        }
+
+        private static void RecordPlacementCancellation()
+        {
+            var jobPath = _activePlacementJob;
+            if (string.IsNullOrWhiteSpace(jobPath))
+            {
+                return;
+            }
+
+            try
+            {
+                var cancellationPath = GetPlacementCancellationPath(jobPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(cancellationPath));
+                File.WriteAllText(cancellationPath, "ESC\t" + DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture), Encoding.UTF8);
+                WriteDiagnostic($"placement cancellation requested; job={Path.GetFileName(jobPath)}");
+            }
+            catch (Exception exception)
+            {
+                WriteDiagnostic($"could not record placement cancellation: {exception.GetType().Name}: {exception.Message}");
+            }
+        }
+
+        private static string GetPlacementCancellationPath(string jobPath) =>
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "LCSC2AD",
+                "placement-cancel",
+                Path.GetFileName(jobPath) + ".cancel");
+
         private static void ActivateHostWindow()
         {
             var handle = Process.GetCurrentProcess().MainWindowHandle;
@@ -913,6 +1049,15 @@ namespace CSharpPlugin
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc callback, IntPtr module, uint threadId);
 
+        [DllImport("user32.dll", EntryPoint = "SetWindowsHookEx", SetLastError = true)]
+        private static extern IntPtr SetWindowsHookExKeyboard(int idHook, LowLevelKeyboardProc callback, IntPtr module, uint threadId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UnhookWindowsHookEx(IntPtr hook);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern int GetMessage(out NativeMessage message, IntPtr window, uint minFilter, uint maxFilter);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern IntPtr GetModuleHandle(string moduleName);
 
@@ -920,6 +1065,8 @@ namespace CSharpPlugin
         private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
 
         private delegate IntPtr LowLevelMouseProc(int code, IntPtr message, IntPtr data);
+
+        private delegate IntPtr LowLevelKeyboardProc(int code, IntPtr message, IntPtr data);
 
         private delegate IntPtr WindowProc(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
 
@@ -949,6 +1096,28 @@ namespace CSharpPlugin
             public uint Flags;
             public uint Time;
             public IntPtr ExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KbdLlHookStruct
+        {
+            public uint VirtualKeyCode;
+            public uint ScanCode;
+            public uint Flags;
+            public uint Time;
+            public IntPtr ExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeMessage
+        {
+            public IntPtr Window;
+            public uint Message;
+            public UIntPtr WParam;
+            public IntPtr LParam;
+            public uint Time;
+            public Point Point;
+            public uint Private;
         }
 
         private static string ReadBridgeDesignItemId(string jobPath)

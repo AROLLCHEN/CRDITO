@@ -14,6 +14,11 @@ public sealed record ImportJobOptions
     /// </summary>
     public bool PlaceSchematicAfterImport { get; init; }
     /// <summary>
+    /// Controls whether Esc removes the current temporary symbol or only ends
+    /// the interactive placement command after AD returns from its native move.
+    /// </summary>
+    public bool DeletePlacedComponentOnEscape { get; init; } = true;
+    /// <summary>
     /// Optional NPNP-generated libraries. Both paths must be supplied together;
     /// the AD bridge publishes these files verbatim for dense BGA packages.
     /// </summary>

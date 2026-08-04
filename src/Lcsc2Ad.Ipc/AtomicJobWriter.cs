@@ -193,7 +193,8 @@ public sealed class AtomicJobWriter
                 hasPrebuiltSchLib,
                 options.PrebuiltLibrariesDirectlyValidated,
                 options.ReusePublishedLibraries,
-                cancellationToken);
+                cancellationToken,
+                options.DeletePlacedComponentOnEscape);
             await File.WriteAllTextAsync(
                 Path.Combine(temporaryDirectory, "preview-symbol.svg"),
                 SvgPreviewRenderer.RenderSymbol(component),
