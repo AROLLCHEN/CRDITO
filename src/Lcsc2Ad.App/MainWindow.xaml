@@ -159,6 +159,9 @@
                         <MenuItem x:Name="TopExportAdLibraryMenuItem" Header="导出 AD 库" Uid="ExportAdLibrary" Click="DownloadResources_OnClick"
                                   PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                         <Separator />
+                        <MenuItem Header="清除全部任务" Click="ClearAllJobs_OnClick"
+                                  ToolTip="取消并清除所有待处理、已完成和失败的任务；不会删除统一库、缓存或设置" />
+                        <Separator />
                         <MenuItem x:Name="TopPlaceInAltiumMenuItem" Header="放置到 AD" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
                                   ToolTip="生成并严格校验 SchLib、PcbLib 后，由 AD 常驻扩展将符号放入当前原理图。"
                                   PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />

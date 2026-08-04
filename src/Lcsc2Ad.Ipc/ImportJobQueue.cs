@@ -18,6 +18,8 @@ public sealed record ImportJobReceipt(
     string? SchematicLibraryPath = null,
     string? PcbLibraryPath = null);
 
+public sealed record ImportJobClearResult(int DeletedDirectoryCount, IReadOnlyList<string> Failures);
+
 public sealed class ImportJobQueue
 {
     private readonly AppDataPaths paths;
@@ -56,6 +58,87 @@ public sealed class ImportJobQueue
     public async Task<string?> ClaimNextPlacementAsync(CancellationToken cancellationToken = default)
     {
         return await ClaimNextAsync(ImportJobClassifier.RequestsSchematicPlacement, newestFirst: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Removes all queue state and diagnostic task artifacts while preserving the
+    /// generated libraries, component cache, settings, and application logs.
+    /// </summary>
+    public Task<ImportJobClearResult> ClearAllAsync(CancellationToken cancellationToken = default) =>
+        Task.Run(() => ClearAllJobs(cancellationToken), cancellationToken);
+
+    private ImportJobClearResult ClearAllJobs(CancellationToken cancellationToken)
+    {
+        paths.EnsureCreated();
+        var failures = new List<string>();
+        var deletedDirectoryCount = 0;
+        var queueDirectories = new[]
+        {
+            paths.JobsPending,
+            paths.JobsProcessing,
+            paths.JobsCompleted,
+            paths.JobsFailed,
+            paths.Temp
+        };
+
+        foreach (var queueDirectory in queueDirectories)
+        {
+            foreach (var child in Directory.EnumerateDirectories(queueDirectory))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (TryDeleteDirectory(child, failures))
+                {
+                    deletedDirectoryCount++;
+                }
+            }
+
+            foreach (var file in Directory.EnumerateFiles(queueDirectory))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (IOException exception)
+                {
+                    failures.Add($"{file}: {exception.Message}");
+                }
+                catch (UnauthorizedAccessException exception)
+                {
+                    failures.Add($"{file}: {exception.Message}");
+                }
+            }
+        }
+
+        foreach (var diagnosticDirectory in Directory.EnumerateDirectories(paths.Jobs, "quarantine-*"))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (TryDeleteDirectory(diagnosticDirectory, failures))
+            {
+                deletedDirectoryCount++;
+            }
+        }
+
+        return new ImportJobClearResult(deletedDirectoryCount, failures);
+    }
+
+    private static bool TryDeleteDirectory(string directory, ICollection<string> failures)
+    {
+        try
+        {
+            Directory.Delete(directory, recursive: true);
+            return true;
+        }
+        catch (IOException exception)
+        {
+            failures.Add($"{directory}: {exception.Message}");
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            failures.Add($"{directory}: {exception.Message}");
+        }
+
+        return false;
     }
 
     private async Task<string?> ClaimNextAsync(

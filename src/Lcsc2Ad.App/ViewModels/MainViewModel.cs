@@ -22,6 +22,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly AppDataPaths _paths = new();
     private readonly IComponentMetadataProvider _mockProvider;
     private readonly AtomicJobWriter _jobWriter;
+    private readonly ImportJobQueue _jobQueue;
     private readonly SqliteComponentCache _cache;
     private readonly JsonSettingsStore _settingsStore;
     private readonly JsonLineLogger _logger;
@@ -63,6 +64,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _settingsStore = new JsonSettingsStore(_paths);
         _logger = new JsonLineLogger(_paths);
         _jobWriter = new AtomicJobWriter(_paths);
+        _jobQueue = new ImportJobQueue(_paths);
         _jlcEdaProvider = new JlcEdaOnlineProvider(_paths.CacheModels);
         _mockProvider = new PersistentMetadataProvider(
             new MockMetadataProvider(),
@@ -323,6 +325,28 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     public Task InitializeAsync() => _initialization.Value;
+
+    public async Task<ImportJobClearResult> ClearAllJobsAsync()
+    {
+        var result = await _jobQueue.ClearAllAsync();
+        StatusMessage = result.Failures.Count == 0
+            ? $"已清除 {result.DeletedDirectoryCount} 个任务目录。"
+            : $"已清除 {result.DeletedDirectoryCount} 个任务目录，另有 {result.Failures.Count} 项未能删除。";
+        await WriteLogSafelyAsync(new StructuredLogEntry
+        {
+            ApplicationVersion = _applicationVersion,
+            Level = result.Failures.Count == 0 ? "Information" : "Warning",
+            Operation = "jobs.clear",
+            CorrelationId = Guid.NewGuid().ToString("N"),
+            Result = result.Failures.Count == 0 ? "success" : "partial",
+            Properties = new Dictionary<string, object?>
+            {
+                ["deletedDirectoryCount"] = result.DeletedDirectoryCount,
+                ["failureCount"] = result.Failures.Count
+            }
+        });
+        return result;
+    }
 
     public UserInterfacePreferences UserInterfacePreferences => _settings.UserInterface;
 
@@ -1016,6 +1040,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     private async Task InitializeCoreAsync()
     {
+        await _jobQueue.ClearAllAsync();
         await _cache.InitializeAsync();
         var settings = await _settingsStore.LoadAsync();
         _settings = settings;
@@ -1165,6 +1190,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     {
         Interlocked.Exchange(ref _searchCancellation, null)?.Cancel();
         Interlocked.Exchange(ref _modelCancellation, null)?.Cancel();
+        await _jobQueue.ClearAllAsync();
         _jlcEdaProvider.Dispose();
         await _logger.DisposeAsync();
     }

@@ -199,10 +199,40 @@ public partial class MainWindow : Window
         try
         {
             _viewModel.SaveUserInterfacePreferencesAsync(CaptureUserInterfacePreferences()).GetAwaiter().GetResult();
+            _viewModel.ClearAllJobsAsync().GetAwaiter().GetResult();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             Debug.WriteLine(exception);
+        }
+    }
+
+    private async void ClearAllJobs_OnClick(object sender, RoutedEventArgs e)
+    {
+        var confirmed = MessageBox.Show(
+            this,
+            "这将取消并删除所有待处理、处理中、已完成和失败的任务。统一库、缓存、导出文件和设置不会被删除。",
+            "清除全部任务",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning) == MessageBoxResult.Yes;
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            Mouse.OverrideCursor = Cursors.Wait;
+            var result = await _viewModel.ClearAllJobsAsync();
+            var message = result.Failures.Count == 0
+                ? $"已清除 {result.DeletedDirectoryCount} 个任务目录。"
+                : $"已清除 {result.DeletedDirectoryCount} 个任务目录。{Environment.NewLine}无法删除 {result.Failures.Count} 项，请关闭 AD 后重试。";
+            MessageBox.Show(this, message, "清除全部任务", MessageBoxButton.OK,
+                result.Failures.Count == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            Mouse.OverrideCursor = null;
         }
     }
 

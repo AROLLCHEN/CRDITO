@@ -60,6 +60,41 @@ public sealed class ImportJobQueueTests : IDisposable
     }
 
     [Fact]
+    public async Task ClearAll_RemovesQueueStateAndDiagnosticsButPreservesLibraries()
+    {
+        var paths = new AppDataPaths(_root);
+        var writer = new AtomicJobWriter(paths);
+        var pending = await writer.CreatePendingAsync(
+            MockComponentFactory.Create0603Resistor(),
+            new ImportJobOptions { PlaceSchematicAfterImport = true });
+        var processing = Path.Combine(paths.JobsProcessing, Path.GetFileName(pending));
+        Directory.Move(pending, processing);
+        var completed = Path.Combine(paths.JobsCompleted, "completed-task");
+        var failed = Path.Combine(paths.JobsFailed, "failed-task");
+        var diagnostic = Path.Combine(paths.Jobs, "quarantine-test", "diagnostic-task");
+        var temporary = Path.Combine(paths.Temp, "temporary-task");
+        var library = Path.Combine(paths.Libraries, "LCSC2AD.SchLib");
+        Directory.CreateDirectory(completed);
+        Directory.CreateDirectory(failed);
+        Directory.CreateDirectory(diagnostic);
+        Directory.CreateDirectory(temporary);
+        Directory.CreateDirectory(paths.Libraries);
+        await File.WriteAllTextAsync(library, "preserve");
+
+        var result = await new ImportJobQueue(paths).ClearAllAsync();
+
+        Assert.True(result.DeletedDirectoryCount >= 5);
+        Assert.Empty(result.Failures);
+        Assert.Empty(Directory.EnumerateDirectories(paths.JobsPending));
+        Assert.Empty(Directory.EnumerateDirectories(paths.JobsProcessing));
+        Assert.Empty(Directory.EnumerateDirectories(paths.JobsCompleted));
+        Assert.Empty(Directory.EnumerateDirectories(paths.JobsFailed));
+        Assert.Empty(Directory.EnumerateDirectories(paths.Temp));
+        Assert.Empty(Directory.EnumerateDirectories(paths.Jobs, "quarantine-*"));
+        Assert.True(File.Exists(library));
+    }
+
+    [Fact]
     public async Task Complete_MovesProcessingJobAndRecordsOutputs()
     {
         var paths = new AppDataPaths(_root);
