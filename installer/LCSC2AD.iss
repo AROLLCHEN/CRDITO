@@ -80,9 +80,9 @@ end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
-  if (CurPageID = wpReady) and IsProcessRunning('X2.exe') then
+  if CurPageID = wpReady then
     MsgBox(
-      '检测到 Altium Designer 正在运行。扩展将在安装后写入注册表，但必须完全退出并重新启动 AD 后才能放置器件。',
+      '安装完成后，请完全退出并重新启动 Altium Designer 一次，以加载 CRDITO 放置扩展。若 AD 当前未运行，首次启动后即可使用放置功能。',
       mbInformation,
       MB_OK);
 end;
