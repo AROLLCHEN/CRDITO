@@ -36,7 +36,7 @@ public sealed class AltiumExtensionInstallerTests : IDisposable
         Assert.StartsWith(Path.GetDirectoryName(registry)!, extensionPath, StringComparison.OrdinalIgnoreCase);
         Assert.EndsWith("LCSC2ADPlacement.dll", Path.Combine(extensionPath, "LCSC2ADPlacement.dll"), StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(extensionPath, "LCSC2ADPlacement.dll")));
-        Assert.Equal("1.0.5.0", (string?)installed.Element("Version"));
+        Assert.Equal("1.0.6.0", (string?)installed.Element("Version"));
         Assert.Equal("1.0.16.17", (string?)installed.Element("PlatformVersions")!.Element("DXP")!.Attribute("BuildNumber"));
         Assert.True(File.Exists(registry + ".lcsc2ad.bak"));
     }

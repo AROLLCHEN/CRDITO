@@ -766,6 +766,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         var stopwatch = Stopwatch.StartNew();
         try
         {
+            if (placeSchematicAfterImport)
+            {
+                EnsureAltiumPlacementExtensionReady();
+            }
+
             // Keep the desktop application foreground while conversion and strict
             // validation run. AD is activated only after the atomic job exists.
             var altiumActivated = false;
@@ -866,6 +871,38 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             if (!string.IsNullOrWhiteSpace(prebuiltDirectory) && Directory.Exists(prebuiltDirectory))
             {
                 Directory.Delete(prebuiltDirectory, recursive: true);
+            }
+        }
+    }
+
+    private void EnsureAltiumPlacementExtensionReady()
+    {
+        var altiumProcesses = Process.GetProcessesByName("X2");
+        try
+        {
+            if (altiumProcesses.Length == 0)
+            {
+                throw new ImportJobPolicyException(
+                    "E_AD_NOT_RUNNING",
+                    "未检测到正在运行的 Altium Designer。请先打开 AD 原理图页面，再执行放置。");
+            }
+
+            if (!AltiumPlacementExtensionHeartbeat.IsReady(
+                    _paths,
+                    altiumProcesses.Select(process => process.Id),
+                    DateTimeOffset.UtcNow,
+                    TimeSpan.FromSeconds(10)))
+            {
+                throw new ImportJobPolicyException(
+                    "E_AD_EXTENSION_NOT_READY",
+                    "AD 放置扩展尚未加载。请在软件中执行“注册 AD 脚本/扩展”，完全退出并重新启动 AD，再执行放置。");
+            }
+        }
+        finally
+        {
+            foreach (var process in altiumProcesses)
+            {
+                process.Dispose();
             }
         }
     }

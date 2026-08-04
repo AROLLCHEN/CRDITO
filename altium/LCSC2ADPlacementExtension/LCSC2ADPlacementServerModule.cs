@@ -25,6 +25,7 @@ namespace CSharpPlugin
         private static readonly TimeSpan SchematicDoubleClickLifetime = TimeSpan.FromSeconds(2);
         private static readonly TimeSpan DuplicateDoubleClickDebounce = TimeSpan.FromMilliseconds(100);
         private static readonly TimeSpan FailedDispatchRetryPeriod = TimeSpan.FromMinutes(1);
+        private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(2);
         private const int WhMouseLl = 14;
         private const int WmLButtonDown = 0x0201;
         private const int WmLButtonDblClk = 0x0203;
@@ -57,6 +58,7 @@ namespace CSharpPlugin
         private static int _lastRecordedDoubleClickCanvasY;
         private static long _lastRecordedDoubleClickCanvasWindow;
         private static int _hostProcessId;
+        private static DateTime _nextHeartbeatUtc = DateTime.MinValue;
         private readonly IClient _client;
         private bool _dispatchInProgress;
         private DateTime _nextScanUtc = DateTime.MinValue;
@@ -79,6 +81,7 @@ namespace CSharpPlugin
 
         protected override void ApplicationIdleImpl()
         {
+            PublishHeartbeat();
             // AD26 can construct automatically loaded extension servers on a
             // short-lived factory thread. WH_MOUSE_LL callbacks are delivered
             // through the message queue of the thread that installed the hook,
@@ -233,6 +236,36 @@ namespace CSharpPlugin
             var currentView = _client.GetCurrentView();
             var document = currentView?.Internal_GetOwnerDocument() as IServerDocument;
             return IsSchematicDocument(document);
+        }
+
+        private static void PublishHeartbeat()
+        {
+            var now = DateTime.UtcNow;
+            if (now < _nextHeartbeatUtc)
+            {
+                return;
+            }
+
+            _nextHeartbeatUtc = now + HeartbeatInterval;
+            try
+            {
+                var directory = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "LCSC2AD", "bridge");
+                Directory.CreateDirectory(directory);
+                var path = Path.Combine(directory, "placement-extension.ready");
+                File.WriteAllText(
+                    path,
+                    "PID\t" + _hostProcessId.ToString(CultureInfo.InvariantCulture) + Environment.NewLine +
+                    "HEARTBEAT_UTC\t" + now.ToString("O", CultureInfo.InvariantCulture) + Environment.NewLine,
+                    Encoding.UTF8);
+            }
+            catch
+            {
+                // The desktop application reports the missing heartbeat before
+                // it creates a task; AD itself must never fail because diagnostics
+                // cannot be written.
+            }
         }
 
         private void ArmPlacementJob(string jobPath)
