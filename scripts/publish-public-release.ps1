@@ -26,8 +26,20 @@ if ($LASTEXITCODE -ne 0 -or $visibility -ne 'PUBLIC') {
 }
 
 $releaseEndpoint = "repos/$Repository/releases/tags/$tag"
-$existingRelease = gh api $releaseEndpoint 2>$null | ConvertFrom-Json
-if ($LASTEXITCODE -eq 0 -and $null -ne $existingRelease) {
+$existingRelease = $null
+try {
+    $releaseJson = & gh api $releaseEndpoint 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $existingRelease = $releaseJson | ConvertFrom-Json
+    }
+}
+catch {
+    if ($LASTEXITCODE -ne 1) {
+        throw
+    }
+}
+
+if ($null -ne $existingRelease) {
     gh release upload $tag $installer $checksum --repo $Repository --clobber
     if ($LASTEXITCODE -ne 0) { throw 'Release asset upload failed.' }
 
