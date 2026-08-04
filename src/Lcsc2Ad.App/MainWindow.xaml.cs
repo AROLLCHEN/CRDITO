@@ -199,9 +199,21 @@ public partial class MainWindow : Window
         try
         {
             _viewModel.SaveUserInterfacePreferencesAsync(CaptureUserInterfacePreferences()).GetAwaiter().GetResult();
-            _viewModel.ClearAllJobsAsync().GetAwaiter().GetResult();
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            var cleanup = _viewModel.ClearJobsForShutdownAsync(cancellation.Token);
+            if (!cleanup.Wait(TimeSpan.FromMilliseconds(500)))
+            {
+                // Do not hold the UI dispatcher during shutdown. Startup clears
+                // any remaining task state before the next session begins.
+                _ = cleanup.ContinueWith(
+                    static task => { _ = task.Exception; },
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or
+                                          OperationCanceledException or AggregateException)
         {
             Debug.WriteLine(exception);
         }

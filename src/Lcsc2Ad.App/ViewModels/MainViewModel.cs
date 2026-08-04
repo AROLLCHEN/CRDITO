@@ -348,6 +348,13 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         return result;
     }
 
+    /// <summary>
+    /// Clears queue artifacts without updating UI state or writing a log entry.
+    /// This is used while the WPF dispatcher is shutting down.
+    /// </summary>
+    public Task<ImportJobClearResult> ClearJobsForShutdownAsync(CancellationToken cancellationToken) =>
+        _jobQueue.ClearAllAsync(cancellationToken);
+
     public UserInterfacePreferences UserInterfacePreferences => _settings.UserInterface;
 
     public Task SaveUserInterfacePreferencesAsync(UserInterfacePreferences preferences)
@@ -1190,7 +1197,6 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     {
         Interlocked.Exchange(ref _searchCancellation, null)?.Cancel();
         Interlocked.Exchange(ref _modelCancellation, null)?.Cancel();
-        await _jobQueue.ClearAllAsync();
         _jlcEdaProvider.Dispose();
         await _logger.DisposeAsync();
     }
