@@ -13,9 +13,9 @@
     <Description>嘉立创器件库与 Altium Designer 的本地桥接工具</Description>
     <Copyright>Copyright (c) 2026 AROLLCHEN. All rights reserved.</Copyright>
     <LegalTrademarks>CRDITO is an independent product. Third-party names and marks belong to their respective owners.</LegalTrademarks>
-    <Version>1.0.9</Version>
-    <AssemblyVersion>1.0.9.0</AssemblyVersion>
-    <FileVersion>1.0.9.0</FileVersion>
+    <Version>1.0.10</Version>
+    <AssemblyVersion>1.0.10.0</AssemblyVersion>
+    <FileVersion>1.0.10.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
