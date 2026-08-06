@@ -26,6 +26,7 @@ Var
     CreatedTrackCount;
     PlaceSchematicAfterImport;
     DeletePlacedComponentOnEscape;
+    ContinuousPlacement;
     PlacementCursorX;
     PlacementCursorY;
     HasPlacementCursor;
@@ -250,6 +251,7 @@ Begin
     ExpectedPadCount := -1;
     PlaceSchematicAfterImport := False;
     DeletePlacedComponentOnEscape := True;
+    ContinuousPlacement := False;
     HasPlacementCursor := False;
     For BridgeIndex := 0 To BridgeLines.Count - 1 Do
     Begin
@@ -272,6 +274,8 @@ Begin
             PlaceSchematicAfterImport := Field(Line, 1) = 'PLACE_SCHEMATIC'
         Else If RecordKind(Line) = 'ESC_ACTION' Then
             DeletePlacedComponentOnEscape := TextEquals(Field(Line, 1), 'DELETE_COMPONENT')
+        Else If RecordKind(Line) = 'CONTINUOUS_PLACEMENT' Then
+            ContinuousPlacement := BooleanField(Field(Line, 1))
         Else If RecordKind(Line) = 'LIBRARY_SOURCE' Then
         Begin
             UsePrebuiltLibraries := TextEquals(Field(Line, 1), 'PREBUILT') Or
@@ -320,6 +324,34 @@ Function PlacementCancellationPath;
 Begin
     Result := SpecialFolder_LocalApplicationData + '\LCSC2AD\placement-cancel\' +
         ExtractFileName(JobPath) + '.cancel';
+End;
+
+Function HasPlacementCancellation;
+Begin
+    Result := FileExists(PlacementCancellationPath);
+End;
+
+{ The queue marks a job complete before AD starts the interactive move. This
+  out-of-band status keeps the desktop placement button locked until the user
+  confirms or cancels the live object. }
+Procedure WritePlacementState(StateText);
+Var
+    StateDirectory;
+    StatePath;
+    StateLines;
+Begin
+    If Not PlaceSchematicAfterImport Then Exit;
+    If Trim(JobPath) = '' Then Exit;
+    StateDirectory := SpecialFolder_LocalApplicationData + '\LCSC2AD\placement-state';
+    If Not ForceDirectories(StateDirectory) Then Exit;
+    StatePath := StateDirectory + '\' + ExtractFileName(JobPath) + '.tsv';
+    StateLines := TStringList.Create;
+    Try
+        StateLines.Add(StateText + #9 + DateTimeToStr(Now));
+        StateLines.SaveToFile(StatePath);
+    Finally
+        StateLines.Free;
+    End;
 End;
 
 Procedure ClearPlacementCancellation;
@@ -847,6 +879,62 @@ Begin
             DesignItemId);
     End;
     RefreshPlacementProject;
+    WritePlacementState('CANCELLED');
+End;
+
+{ Add one more copy of the verified component and keep its native move command
+  under AD's grid/snap handling.  Each confirmed copy is committed before the
+  next one is created; Esc only removes the currently moving copy. }
+Function PlaceAdditionalSchematicComponent(SchematicDocument; SchematicPath;
+    PcbPath; SharedDesignator; PlacedUnitCount): Boolean;
+Var
+    PlacedComponent;
+    UnitIndex;
+Begin
+    Result := True;
+    For UnitIndex := 1 To PlacedUnitCount Do
+    Begin
+        If HasPlacementCancellation Then
+        Begin
+            ConsumePlacementCancellation;
+            WritePlacementState('CANCELLED');
+            Result := False;
+            Exit;
+        End;
+
+        PlacedComponent := Nil;
+        SchematicDocument.LockViewUpdate;
+        Try
+            CurrentPhase := 'continuous-placement-create';
+            SchematicDocument.PlaceSchComponent(
+                SchematicPath, DesignItemId, PlacedComponent);
+            If PlacedComponent = Nil Then
+                Raise('SchDoc rejected continuous component placement.');
+            PlacedComponent.CurrentPartID := UnitIndex;
+            If PlacedComponent.Designator = Nil Then
+                Raise('Continuous component has no designator object.');
+            PlacedComponent.Designator.Text := SharedDesignator;
+            AttachPlacedComponentFootprint(PlacedComponent, PcbPath);
+        Finally
+            SchematicDocument.UnLockViewUpdate;
+        End;
+
+        SchematicDocument.GraphicallyInvalidate;
+        PlacedComponent.Selection := True;
+        WriteLog('continuous-placement-begin; unit=' + IntToStr(UnitIndex) + '/' +
+            IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
+        ResetParameters;
+        RunProcess('Sch:MoveSelectedObjects');
+        If ConsumePlacementCancellation Then
+        Begin
+            FinishCancelledPlacement(SchematicDocument, PlacedComponent);
+            Result := False;
+            Exit;
+        End;
+        PlacedComponent.Selection := False;
+        WriteLog('continuous-placement-returned; unit=' + IntToStr(UnitIndex) + '/' +
+            IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
+    End;
 End;
 
 { Places only after the generated libraries have passed AD's own read-back
@@ -861,6 +949,18 @@ Var
     AnchoredPlacement;
 Begin
     If Not PlaceSchematicAfterImport Then Exit;
+    { Generation and validation can take long enough for the user to press Esc
+      before the native interactive command exists. Preserve the terminal state
+      and skip entering MoveSelectedObjects in that case. }
+    If HasPlacementCancellation Then
+    Begin
+        ConsumePlacementCancellation;
+        WritePlacementState('CANCELLED');
+        WriteLog('Placement cancelled before interactive move; job=' +
+            ExtractFileName(JobPath));
+        Exit;
+    End;
+    WritePlacementState('ACTIVE');
     CurrentPhase := 'place-schematic-component';
     WriteLog('placement-target-begin');
     SchematicDocument := PlacementSchematicDocument;
@@ -998,7 +1098,20 @@ Begin
             WriteLog('anchored-placement-complete; unit=' + IntToStr(UnitIndex) + '/' +
                 IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
     End;
+
+    If ContinuousPlacement Then
+    Begin
+        WriteLog('continuous-placement-enabled; component=' + DesignItemId);
+        While True Do
+        Begin
+            If Not PlaceAdditionalSchematicComponent(
+                SchematicDocument, SchematicPath, PcbPath, SharedDesignator,
+                PlacedUnitCount) Then
+                Exit;
+        End;
+    End;
     RefreshPlacementProject;
+    WritePlacementState('COMPLETED');
     WriteLog('Placed verified component in current SchDoc; schlib=' +
         SchematicPath + '; component=' + DesignItemId + '; units=' +
         IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
@@ -2246,6 +2359,21 @@ Begin
     ActiveSchematicDocument := Nil;
     ActivePcbDocument := Nil;
     LoadBridge;
+    { Esc may arrive after the resident extension claims the job but before
+      this script reaches AD's native move command.  Do not clear that durable
+      cancellation request: it is the only signal available during this gap. }
+    If HasPlacementCancellation Then
+    Begin
+        ConsumePlacementCancellation;
+        WritePlacementState('CANCELLED');
+        WriteLog('Placement cancelled before bridge processing; job=' +
+            ExtractFileName(JobPath));
+        If DirectoryExists(JobPath) Then
+            RunHost('fail --job ' + QuoteArg(JobPath) +
+                ' --code E_PLACEMENT_CANCELLED --message ' +
+                QuoteArg('Placement was cancelled before the AD move command started.'));
+        Exit;
+    End;
     LoadPlacementCursor;
     UseActiveProjectLibraryRoot;
     WriteLog('Job claimed: ' + JobPath + '; component=' + DesignItemId);
@@ -2441,7 +2569,6 @@ Begin
     If Copy(ClaimResult, 1, 4) <> 'JOB' + #9 Then
         Raise('Unexpected BridgeHost placement response: ' + ClaimResult);
     JobPath := Copy(ClaimResult, 5, Length(ClaimResult) - 4);
-    ClearPlacementCancellation;
     BridgeLines := Nil;
     Try
         ProcessClaimedJob;
@@ -2451,6 +2578,7 @@ Begin
         If ActivePcbDocument <> Nil Then Client.CloseDocument(ActivePcbDocument);
         ActiveSchematicDocument := Nil;
         ActivePcbDocument := Nil;
+        WritePlacementState('FAILED');
         If DirectoryExists(JobPath) Then
             RunHost('fail --job ' + QuoteArg(JobPath) +
                 ' --code E_ALTIUM_SCRIPT --message ' +

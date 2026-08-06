@@ -107,6 +107,9 @@ public sealed class AtomicJobWriterTests : IDisposable
 
         var bridgeLines = await File.ReadAllLinesAsync(Path.Combine(placement, AltiumBridgeSerializer.FileName));
         Assert.Contains("ACTION\tPLACE_SCHEMATIC", bridgeLines);
+        var statePath = Path.Combine(paths.PlacementStates, Path.GetFileName(placement) + ".tsv");
+        Assert.True(File.Exists(statePath));
+        Assert.StartsWith("ACTIVE\t", await File.ReadAllTextAsync(statePath), StringComparison.Ordinal);
     }
 
     [Fact]

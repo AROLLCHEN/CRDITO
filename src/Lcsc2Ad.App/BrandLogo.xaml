@@ -4,19 +4,25 @@
              SnapsToDevicePixels="True"
              UseLayoutRounding="True">
     <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
-        <Grid Width="128" Height="36">
+        <Grid Width="166" Height="36">
+            <Canvas Width="30" Height="30" VerticalAlignment="Center" HorizontalAlignment="Left">
+                <Canvas Width="30" Height="30" RenderTransform="1.15,0,0,1.15,-1,-2.25">
+                    <Path Stroke="{DynamicResource TextBrush}"
+                          StrokeThickness="3.1"
+                          StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round"
+                          Data="M21,9 C19.2,7.2 16.9,6.3 14.6,6.3 C9.8,6.3 6.5,10.3 6.5,15 C6.5,19.7 9.8,23.7 14.6,23.7 C16.9,23.7 19.2,22.8 21,21" />
+                    <Ellipse Width="3.6" Height="3.6" Canvas.Left="18.5" Canvas.Top="13.2"
+                             Fill="{DynamicResource BrandAccentBrush}" />
+                </Canvas>
+            </Canvas>
             <TextBlock Text="CRDITO"
+                       Margin="41,0,0,0"
                        VerticalAlignment="Center"
-                       FontFamily="Bahnschrift, Segoe UI Variable Display, Segoe UI"
+                       FontFamily="Segoe UI Variable Display, Bahnschrift, Segoe UI"
                        FontSize="19"
                        FontWeight="SemiBold"
-                       Foreground="{DynamicResource BrandTextBrush}" />
-            <Border Width="38"
-                    Height="2"
-                    HorizontalAlignment="Left"
-                    VerticalAlignment="Bottom"
-                    Margin="1,0,0,4"
-                    Background="{DynamicResource BrandAccentBrush}" />
+                       Foreground="{DynamicResource TextBrush}" />
         </Grid>
     </Viewbox>
 </UserControl>

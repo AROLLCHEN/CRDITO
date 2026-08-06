@@ -548,6 +548,9 @@ public static class NpnpDirectLibraryExporter
         .SelectMany(value => value.Split(
             ['\r', '\n'],
             StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        .Where(line =>
+            !line.StartsWith("Usage:", StringComparison.OrdinalIgnoreCase) &&
+            !line.StartsWith("For more information, try", StringComparison.OrdinalIgnoreCase))
         .LastOrDefault() ?? "没有更多日志";
 
     private static string SanitizeFileName(string value)

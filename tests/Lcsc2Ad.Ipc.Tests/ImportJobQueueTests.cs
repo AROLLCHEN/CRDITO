@@ -73,6 +73,8 @@ public sealed class ImportJobQueueTests : IDisposable
         var failed = Path.Combine(paths.JobsFailed, "failed-task");
         var diagnostic = Path.Combine(paths.Jobs, "quarantine-test", "diagnostic-task");
         var temporary = Path.Combine(paths.Temp, "temporary-task");
+        var placementState = Path.Combine(paths.PlacementStates, "active-task.tsv");
+        var placementCache = Path.Combine(paths.PlacementLibraryCache, "verified-library.json");
         var library = Path.Combine(paths.Libraries, "LCSC2AD.SchLib");
         Directory.CreateDirectory(completed);
         Directory.CreateDirectory(failed);
@@ -80,6 +82,8 @@ public sealed class ImportJobQueueTests : IDisposable
         Directory.CreateDirectory(temporary);
         Directory.CreateDirectory(paths.Libraries);
         await File.WriteAllTextAsync(library, "preserve");
+        await File.WriteAllTextAsync(placementState, "ACTIVE\t2026-08-06T00:00:00Z");
+        await File.WriteAllTextAsync(placementCache, "{ }");
 
         var result = await new ImportJobQueue(paths).ClearAllAsync();
 
@@ -90,8 +94,10 @@ public sealed class ImportJobQueueTests : IDisposable
         Assert.Empty(Directory.EnumerateDirectories(paths.JobsCompleted));
         Assert.Empty(Directory.EnumerateDirectories(paths.JobsFailed));
         Assert.Empty(Directory.EnumerateDirectories(paths.Temp));
+        Assert.Empty(Directory.EnumerateFiles(paths.PlacementStates));
         Assert.Empty(Directory.EnumerateDirectories(paths.Jobs, "quarantine-*"));
         Assert.True(File.Exists(library));
+        Assert.True(File.Exists(placementCache));
     }
 
     [Fact]
@@ -105,6 +111,8 @@ public sealed class ImportJobQueueTests : IDisposable
         Directory.CreateDirectory(output);
         var bridgeTarget = (await File.ReadAllLinesAsync(Path.Combine(processing, AltiumBridgeSerializer.FileName)))
             .Single(line => line.StartsWith("TARGET\t", StringComparison.Ordinal)).Split('\t');
+        var componentRecord = (await File.ReadAllLinesAsync(Path.Combine(processing, AltiumBridgeSerializer.FileName)))
+            .Single(line => line.StartsWith("COMPONENT\t", StringComparison.Ordinal)).Split('\t');
         var designItemId = bridgeTarget[2];
         await File.WriteAllTextAsync(Path.Combine(output, designItemId + ".SchLib"), "schlib");
         await File.WriteAllTextAsync(Path.Combine(output, designItemId + ".PcbLib"), "pcblib");
@@ -119,6 +127,13 @@ public sealed class ImportJobQueueTests : IDisposable
         Assert.NotNull(schematicPath);
         Assert.True(File.Exists(schematicPath));
         Assert.Equal(paths.UnifiedSchematicLibrary, schematicPath, ignoreCase: true);
+        var cachePath = Path.Combine(paths.PlacementLibraryCache, componentRecord[7] + ".json");
+        var cache = JsonSerializer.Deserialize<PlacementLibraryCacheEntry>(
+            await File.ReadAllTextAsync(cachePath),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.NotNull(cache);
+        Assert.Equal(componentRecord[7], cache.LibraryContentHash);
+        Assert.Equal(schematicPath, cache.SchematicLibraryPath, ignoreCase: true);
 
         var latest = await queue.GetLatestCompletedAsync();
         Assert.NotNull(latest);

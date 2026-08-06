@@ -97,8 +97,20 @@ public sealed class AltiumScriptContractTests
             validationPlacement.IndexOf("SchematicDocument.PlaceSchComponent(", StringComparison.Ordinal),
             "验证工程必须在 AD 创建实现壳后重建封装链接。");
         Assert.Contains("Procedure PlaceSchematicComponent", script, StringComparison.Ordinal);
+        Assert.Contains("Function PlaceAdditionalSchematicComponent", script, StringComparison.Ordinal);
+        Assert.Contains("RecordKind(Line) = 'CONTINUOUS_PLACEMENT'", script, StringComparison.Ordinal);
+        Assert.Contains("While True Do", script, StringComparison.Ordinal);
         Assert.Contains("Procedure RemoveCancelledPlacedComponent", script, StringComparison.Ordinal);
         Assert.Contains("Procedure FinishCancelledPlacement", script, StringComparison.Ordinal);
+        Assert.Contains("Procedure WritePlacementState", script, StringComparison.Ordinal);
+        Assert.Contains("Function HasPlacementCancellation", script, StringComparison.Ordinal);
+        Assert.Contains("Placement cancelled before bridge processing", script, StringComparison.Ordinal);
+        var automaticPlacementStart = script.IndexOf("Procedure AutoPlacePendingComponents;", StringComparison.Ordinal);
+        Assert.True(automaticPlacementStart >= 0);
+        var automaticPlacement = script[automaticPlacementStart..];
+        Assert.DoesNotContain("ClearPlacementCancellation;", automaticPlacement, StringComparison.Ordinal);
+        Assert.Contains("WritePlacementState('CANCELLED');", script, StringComparison.Ordinal);
+        Assert.Contains("WritePlacementState('COMPLETED');", script, StringComparison.Ordinal);
         Assert.Contains("RecordKind(Line) = 'ESC_ACTION'", script, StringComparison.Ordinal);
         Assert.Contains("DeletePlacedComponentOnEscape := TextEquals", script, StringComparison.Ordinal);
         Assert.Contains("SchematicDocument.RemoveSchObject(PlacedComponent);", script, StringComparison.Ordinal);

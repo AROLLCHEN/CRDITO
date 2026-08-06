@@ -78,6 +78,7 @@ public partial class MainWindow : Window
     private readonly PreviewViewState _compactFootprintPreview = new();
     private readonly DispatcherTimer _preferencesSaveTimer;
     private readonly DispatcherTimer _settingsMenuDismissTimer;
+    private readonly DispatcherTimer _placementSessionRefreshTimer;
     private int _settingsMenuOutsideTicks;
     private SymbolModel? _cachedSymbol;
     private FootprintModel? _cachedFootprint;
@@ -133,6 +134,7 @@ public partial class MainWindow : Window
     private InterfaceMode _interfaceMode = InterfaceMode.Standard;
     private WindowPlacement _standardWindowPlacement = new(1180, 760, null, null, WindowState.Normal);
     private WindowPlacement _compactWindowPlacement = new(420, 620, null, null, WindowState.Normal);
+    private double _compactResultsPaneHeight = 188;
     private bool _threeDLoading;
     private bool _updateCheckInProgress;
     private string? _promptedUpdateTag;
@@ -154,13 +156,14 @@ public partial class MainWindow : Window
             Interval = TimeSpan.FromMilliseconds(100)
         };
         _settingsMenuDismissTimer.Tick += SettingsMenuDismissTimer_OnTick;
+        _placementSessionRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(250)
+        };
+        _placementSessionRefreshTimer.Tick += PlacementSessionRefreshTimer_OnTick;
         _viewModel.PropertyChanged += ViewModel_OnPropertyChanged;
-        PreviousSymbolUnitButton.Content = "◀";
-        NextSymbolUnitButton.Content = "▶";
-        PreviousSymbolUnitButton.ToolTip = "上一单元";
-        NextSymbolUnitButton.ToolTip = "下一单元";
-        PreviousSymbolUnitButton.Padding = NextSymbolUnitButton.Padding = new Thickness(7, 1, 7, 1);
-        PreviousSymbolUnitButton.MinWidth = NextSymbolUnitButton.MinWidth = 30;
+        ConfigureSymbolUnitNavigation(PreviousSymbolUnitButton, NextSymbolUnitButton);
+        ConfigureSymbolUnitNavigation(CompactPreviousSymbolUnitButton, CompactNextSymbolUnitButton);
         ConfigureThreeDControls();
         ConfigureQuadThreeDControls();
         ConfigureCompactThreeDControls();
@@ -184,6 +187,8 @@ public partial class MainWindow : Window
             _preferencesSaveTimer.Tick -= PreferencesSaveTimer_OnTick;
             _settingsMenuDismissTimer.Stop();
             _settingsMenuDismissTimer.Tick -= SettingsMenuDismissTimer_OnTick;
+            _placementSessionRefreshTimer.Stop();
+            _placementSessionRefreshTimer.Tick -= PlacementSessionRefreshTimer_OnTick;
             CompositionTarget.Rendering -= ThreeDCompositionTarget_OnRendering;
             _threeDPreviewCancellation?.Cancel();
             _threeDPreviewCancellation?.Dispose();
@@ -306,6 +311,7 @@ public partial class MainWindow : Window
             CompactWindowHeight = _compactWindowPlacement.Height,
             CompactWindowLeft = _compactWindowPlacement.Left,
             CompactWindowTop = _compactWindowPlacement.Top,
+            CompactResultsPaneHeight = _compactResultsPaneHeight,
             ResultsPaneWidth = IsFiniteAndPositive(ResultsPaneColumn.ActualWidth) ? ResultsPaneColumn.ActualWidth : null,
             IsQuadView = IsQuadView,
             SelectedPreviewTabIndex = PreviewTabs.SelectedIndex,
@@ -315,6 +321,7 @@ public partial class MainWindow : Window
             ShowManufacturerPartNumberColumn = ManufacturerPartNumberColumn.Visibility == Visibility.Visible,
             ShowPackageNameColumn = PackageNameColumn.Visibility == Visibility.Visible,
             ShowStockColumn = StockColumn.Visibility == Visibility.Visible,
+            ShowPriceColumn = PriceColumn.Visibility == Visibility.Visible,
             MeasurementToolShortcut = _measurementToolShortcut,
             QuadViewShortcut = _quadViewShortcut,
             SymbolViewShortcut = _symbolViewShortcut,
@@ -353,11 +360,15 @@ public partial class MainWindow : Window
             {
                 ResultsPaneColumn.Width = new GridLength(Math.Max(ResultsPaneColumn.MinWidth, resultsPaneWidth));
             }
+            _compactResultsPaneHeight = NormalizeDimension(preferences.CompactResultsPaneHeight, 188, CompactResultsPaneRow.MinHeight);
+            CompactResultsPaneRow.Height = new GridLength(_compactResultsPaneHeight);
+            Dispatcher.BeginInvoke(ConstrainCompactResultsPaneHeight, DispatcherPriority.Loaded);
 
             SetResultColumnVisibility(SourcePartIdColumn, "SourcePartId", preferences.ShowSourcePartIdColumn);
             SetResultColumnVisibility(ManufacturerPartNumberColumn, "ManufacturerPartNumber", preferences.ShowManufacturerPartNumberColumn);
             SetResultColumnVisibility(PackageNameColumn, "PackageName", preferences.ShowPackageNameColumn);
             SetResultColumnVisibility(StockColumn, "Stock", preferences.ShowStockColumn);
+            SetResultColumnVisibility(PriceColumn, "Price", preferences.ShowPriceColumn);
             _measurementToolShortcut = NormalizeShortcut(preferences.MeasurementToolShortcut, "M");
             _quadViewShortcut = NormalizeShortcut(preferences.QuadViewShortcut, "F4");
             _symbolViewShortcut = NormalizeShortcut(preferences.SymbolViewShortcut, "1");
@@ -705,6 +716,7 @@ public partial class MainWindow : Window
         TopSchematicPinNumbersMenuItem.IsChecked = _viewModel.ShowSchematicPinNumbers;
         TopEscapeDeletesComponentMenuItem.IsChecked = _viewModel.DeletePlacedComponentOnEscape;
         TopEscapeEndsPlacementMenuItem.IsChecked = !_viewModel.DeletePlacedComponentOnEscape;
+        TopContinuousPlacementMenuItem.IsChecked = _viewModel.ContinuousPlacement;
         RefreshShortcutLabels();
     }
 
@@ -741,7 +753,8 @@ public partial class MainWindow : Window
                                         TopSchematicPinNumbersMenuItem.IsMouseOver ||
                                         TopEscapePlacementMenuItem.IsMouseOver ||
                                         TopEscapeDeletesComponentMenuItem.IsMouseOver ||
-                                        TopEscapeEndsPlacementMenuItem.IsMouseOver;
+                                        TopEscapeEndsPlacementMenuItem.IsMouseOver ||
+                                        TopContinuousPlacementMenuItem.IsMouseOver;
         if (pointerInsideSettingsMenu)
         {
             _settingsMenuOutsideTicks = 0;
@@ -830,6 +843,87 @@ public partial class MainWindow : Window
         ScheduleUserInterfacePreferenceSave();
     }
 
+    private void EnterCompactWorkspace_OnClick(object sender, RoutedEventArgs e)
+    {
+        _compactSuppressedForCurrentTopmostSession = false;
+        SetInterfaceMode(InterfaceMode.Compact);
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void CompactResultsSplitter_OnDragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        if (IsFiniteAndPositive(CompactResultsPaneRow.ActualHeight))
+        {
+            _compactResultsPaneHeight = Math.Max(CompactResultsPaneRow.MinHeight, CompactResultsPaneRow.ActualHeight);
+        }
+
+        ConstrainCompactResultsPaneHeight();
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void CompactResultsSplitter_OnDragDelta(object sender, DragDeltaEventArgs e)
+    {
+        if (_interfaceMode != InterfaceMode.Compact ||
+            !IsFiniteAndPositive(CompactResultsPaneRow.ActualHeight))
+        {
+            return;
+        }
+
+        var proposedHeight = CompactResultsPaneRow.ActualHeight + e.VerticalChange;
+        CompactResultsPaneRow.Height = new GridLength(Math.Clamp(
+            proposedHeight,
+            CompactResultsPaneRow.MinHeight,
+            GetCompactResultsPaneMaximumHeight()));
+    }
+
+    private void CompactWorkspace_OnSizeChanged(object sender, SizeChangedEventArgs e) =>
+        ConstrainCompactResultsPaneHeight();
+
+    private void ConstrainCompactResultsPaneHeight()
+    {
+        if (_interfaceMode != InterfaceMode.Compact ||
+            !IsFiniteAndPositive(CompactWorkspace.ActualHeight))
+        {
+            return;
+        }
+
+        // WindowsFormsHost cannot be clipped by WPF siblings. Keep enough space
+        // for the preview and the fixed bottom placement controls when the
+        // compact window is resized or its results splitter is dragged.
+        var maximumResultsHeight = GetCompactResultsPaneMaximumHeight();
+        var effectiveResultsHeight = Math.Min(_compactResultsPaneHeight, maximumResultsHeight);
+        if (Math.Abs(CompactResultsPaneRow.Height.Value - effectiveResultsHeight) > 0.5)
+        {
+            CompactResultsPaneRow.Height = new GridLength(effectiveResultsHeight);
+        }
+
+    }
+
+    private double GetCompactResultsPaneMaximumHeight()
+    {
+        const double compactHeaderHeight = 32;
+        const double compactSearchHeight = 54;
+        const double compactFooterHeight = 58;
+        const double contentVerticalMargin = 20;
+        const double previewMinimumHeight = 110;
+        const double splitterAndSpacingHeight = 14;
+        var visibleContentHeight = CompactWorkspace.ActualHeight -
+                                   compactHeaderHeight - compactSearchHeight -
+                                   compactFooterHeight - contentVerticalMargin;
+        return Math.Max(
+            CompactResultsPaneRow.MinHeight,
+            visibleContentHeight - previewMinimumHeight - splitterAndSpacingHeight);
+    }
+
+    private async void PlacementSessionRefreshTimer_OnTick(object? sender, EventArgs e)
+    {
+        await _viewModel.RefreshPlacementSessionAsync();
+        if (!_viewModel.IsPlacementInProgress)
+        {
+            _placementSessionRefreshTimer.Stop();
+        }
+    }
+
     private void SetInterfaceMode(InterfaceMode mode)
     {
         if (_interfaceMode == mode)
@@ -868,6 +962,7 @@ public partial class MainWindow : Window
 
         if (mode == InterfaceMode.Compact)
         {
+            Dispatcher.BeginInvoke(ConstrainCompactResultsPaneHeight, DispatcherPriority.Loaded);
             CompactSearchBox.Focus();
             CompactSearchBox.SelectAll();
         }
@@ -998,6 +1093,12 @@ public partial class MainWindow : Window
         _viewModel.DeletePlacedComponentOnEscape = sender == TopEscapeDeletesComponentMenuItem;
         TopEscapeDeletesComponentMenuItem.IsChecked = _viewModel.DeletePlacedComponentOnEscape;
         TopEscapeEndsPlacementMenuItem.IsChecked = !_viewModel.DeletePlacedComponentOnEscape;
+        StartSettingsMenuAutoDismiss();
+    }
+
+    private void TopContinuousPlacementMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        _viewModel.ContinuousPlacement = TopContinuousPlacementMenuItem.IsChecked;
         StartSettingsMenuAutoDismiss();
     }
 
@@ -1568,6 +1669,20 @@ public partial class MainWindow : Window
 
     private void ViewModel_OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.IsPlacementInProgress))
+        {
+            if (_viewModel.IsPlacementInProgress)
+            {
+                _placementSessionRefreshTimer.Start();
+            }
+            else
+            {
+                _placementSessionRefreshTimer.Stop();
+            }
+
+            return;
+        }
+
         if (e.PropertyName == nameof(MainViewModel.SelectedComponent))
         {
             // The initial search loads its first model directly in the view model.
@@ -1720,6 +1835,7 @@ public partial class MainWindow : Window
             "ManufacturerPartNumber" => ManufacturerPartNumberColumn,
             "PackageName" => PackageNameColumn,
             "Stock" => StockColumn,
+            "Price" => PriceColumn,
             _ => null
         };
         if (column is not null)
@@ -1798,6 +1914,33 @@ public partial class MainWindow : Window
         }
 
         ScheduleUserInterfacePreferenceSave();
+    }
+
+    private static void ConfigureSymbolUnitNavigation(Button previous, Button next)
+    {
+        previous.Content = "◀";
+        next.Content = "▶";
+        previous.ToolTip = "上一页";
+        next.ToolTip = "下一页";
+        previous.Padding = next.Padding = new Thickness(7, 1, 7, 1);
+        previous.MinWidth = next.MinWidth = 30;
+    }
+
+    private void UpdateSymbolUnitNavigation(int unitCount)
+    {
+        var isMultiUnit = unitCount > 1;
+        var text = unitCount < 1 ? string.Empty : isMultiUnit ? $"单元 {_selectedSymbolUnit} / {unitCount}" : "单元 1 / 1";
+        var canMovePrevious = unitCount > 0 && _selectedSymbolUnit > 1;
+        var canMoveNext = unitCount > 0 && _selectedSymbolUnit < unitCount;
+
+        SymbolUnitNavigation.Visibility = isMultiUnit ? Visibility.Visible : Visibility.Collapsed;
+        CompactSymbolUnitNavigation.Visibility = isMultiUnit ? Visibility.Visible : Visibility.Collapsed;
+        SymbolUnitText.Text = text;
+        CompactSymbolUnitText.Text = text;
+        PreviousSymbolUnitButton.IsEnabled = canMovePrevious;
+        CompactPreviousSymbolUnitButton.IsEnabled = canMovePrevious;
+        NextSymbolUnitButton.IsEnabled = canMoveNext;
+        CompactNextSymbolUnitButton.IsEnabled = canMoveNext;
     }
 
     private async Task LoadProductPhotoAsync(ComponentRecord? component)
@@ -2206,10 +2349,7 @@ public partial class MainWindow : Window
             var altiumSymbol = component.PreviewScene?.Schematic;
             var unitCount = Math.Max(1, altiumSymbol?.PartCount ?? symbol.UnitCount);
             _selectedSymbolUnit = Math.Clamp(_selectedSymbolUnit, 1, unitCount);
-            SymbolUnitNavigation.Visibility = unitCount > 1 ? Visibility.Visible : Visibility.Collapsed;
-            SymbolUnitText.Text = unitCount == 1 ? "单元 1 / 1" : $"单元 {_selectedSymbolUnit} / {unitCount}";
-            PreviousSymbolUnitButton.IsEnabled = _selectedSymbolUnit > 1;
-            NextSymbolUnitButton.IsEnabled = _selectedSymbolUnit < unitCount;
+            UpdateSymbolUnitNavigation(unitCount);
             var size = new Size(symbolCanvas.ActualWidth, symbolCanvas.ActualHeight);
             if (!ReferenceEquals(symbol, _cachedSymbol) || !ReferenceEquals(symbolCanvas, _cachedSymbolCanvas) ||
                 !ReferenceEquals(altiumSymbol, _cachedAltiumSymbol) || _cachedSymbolUnit != _selectedSymbolUnit ||
@@ -2255,10 +2395,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            SymbolUnitNavigation.Visibility = Visibility.Collapsed;
-            SymbolUnitText.Text = string.Empty;
-            PreviousSymbolUnitButton.IsEnabled = false;
-            NextSymbolUnitButton.IsEnabled = false;
+            UpdateSymbolUnitNavigation(0);
             if (_cachedSymbol is not null)
             {
                 symbolCanvas.ClearScene(schematic: true);

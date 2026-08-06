@@ -16,6 +16,7 @@ public sealed record AppSettings
     public bool EdaModelOnly { get; init; }
     public bool ShowDebugInformation { get; init; }
     public bool DeletePlacedComponentOnEscape { get; init; } = true;
+    public bool ContinuousPlacement { get; init; }
     public AltiumSchematicDisplayOptions SchematicDisplay { get; init; } = new();
     public UserInterfacePreferences UserInterface { get; init; } = new();
 }
@@ -34,6 +35,7 @@ public sealed record UserInterfacePreferences
     public double? CompactWindowHeight { get; init; }
     public double? CompactWindowLeft { get; init; }
     public double? CompactWindowTop { get; init; }
+    public double? CompactResultsPaneHeight { get; init; }
     public int CompactPreviewTabIndex { get; init; } = 2;
     public double? ResultsPaneWidth { get; init; }
     public bool IsQuadView { get; init; } = true;
@@ -43,6 +45,7 @@ public sealed record UserInterfacePreferences
     public bool ShowManufacturerPartNumberColumn { get; init; } = true;
     public bool ShowPackageNameColumn { get; init; } = true;
     public bool ShowStockColumn { get; init; } = true;
+    public bool ShowPriceColumn { get; init; } = true;
     public string MeasurementToolShortcut { get; init; } = "M";
     public string QuadViewShortcut { get; init; } = "F4";
     public string SymbolViewShortcut { get; init; } = "1";

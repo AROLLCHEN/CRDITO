@@ -19,6 +19,10 @@ public sealed record ImportJobOptions
     /// </summary>
     public bool DeletePlacedComponentOnEscape { get; init; } = true;
     /// <summary>
+    /// Keep placing the same verified component until Esc is pressed.
+    /// </summary>
+    public bool ContinuousPlacement { get; init; }
+    /// <summary>
     /// Optional NPNP-generated libraries. Both paths must be supplied together;
     /// the AD bridge publishes these files verbatim for dense BGA packages.
     /// </summary>

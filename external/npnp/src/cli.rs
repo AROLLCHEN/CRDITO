@@ -76,16 +76,16 @@ pub enum Commands {
         #[arg(long)]
         input: PathBuf,
         /// Altium component name to assign to the generated symbol
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         component_name: String,
         /// PCB footprint model name stored in the schematic implementation link
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         footprint_model_name: Option<String>,
         /// PcbLib file name stored in the schematic implementation link
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         footprint_library_file: Option<String>,
         /// Component description written to the Altium library and Description parameter
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         description: Option<String>,
         /// UTF-8 JSON object containing schematic parameter names and values
         #[arg(long)]
@@ -125,13 +125,13 @@ pub enum Commands {
         #[arg(long)]
         input: PathBuf,
         /// Altium footprint name to assign to the generated library component
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         component_name: String,
         /// Optional STEP model embedded in the generated PcbLib
         #[arg(long)]
         step: Option<PathBuf>,
         /// EasyEDA Pro 3D Model Transform metadata for the supplied STEP model
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         model_transform: Option<String>,
         #[arg(long, default_value = "pcblib")]
         output: PathBuf,
@@ -344,6 +344,57 @@ mod tests {
         assert_eq!(component_name, "C2040");
         assert_eq!(output, PathBuf::from("preview.json"));
         assert!(force);
+    }
+
+    #[test]
+    fn source_exports_accept_values_that_begin_with_a_hyphen() {
+        let cli = Cli::try_parse_from([
+            "npnp",
+            "export-schlib-source",
+            "--input",
+            "symbol.jsonl",
+            "--component-name",
+            "-7SERIES",
+            "--footprint-model-name",
+            "-FCBGA-484",
+            "--description",
+            "- 7 series FPGA",
+        ])
+        .expect("hyphen-prefixed source SchLib values should parse");
+        let Some(Commands::ExportSchlibSource {
+            component_name,
+            footprint_model_name,
+            description,
+            ..
+        }) = cli.command
+        else {
+            panic!("expected source SchLib command");
+        };
+        assert_eq!(component_name, "-7SERIES");
+        assert_eq!(footprint_model_name.as_deref(), Some("-FCBGA-484"));
+        assert_eq!(description.as_deref(), Some("- 7 series FPGA"));
+
+        let cli = Cli::try_parse_from([
+            "npnp",
+            "export-pcblib-source",
+            "--input",
+            "footprint.jsonl",
+            "--component-name",
+            "-FCBGA-484",
+            "--model-transform",
+            "100,100,0,0,0,0,-1.5,0,0",
+        ])
+        .expect("hyphen-prefixed model transform should parse");
+        let Some(Commands::ExportPcblibSource {
+            component_name,
+            model_transform,
+            ..
+        }) = cli.command
+        else {
+            panic!("expected source PcbLib command");
+        };
+        assert_eq!(component_name, "-FCBGA-484");
+        assert_eq!(model_transform.as_deref(), Some("100,100,0,0,0,0,-1.5,0,0"));
     }
 
     #[test]

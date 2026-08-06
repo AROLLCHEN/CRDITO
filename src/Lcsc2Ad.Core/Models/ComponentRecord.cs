@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Lcsc2Ad.Core.Models;
 
 public sealed record PriceTier(long MinimumQuantity, decimal UnitPrice, string Currency);
@@ -20,6 +22,31 @@ public sealed record ComponentRecord
     public DateTimeOffset? SupplyDataUpdatedAt { get; init; }
     public IReadOnlyDictionary<string, string> Parameters { get; init; } = new Dictionary<string, string>();
     public IReadOnlyList<PriceTier> PriceTiers { get; init; } = [];
+    public string PriceSummary
+    {
+        get
+        {
+            var tier = PriceTiers
+                .Where(candidate => candidate.MinimumQuantity > 0 && candidate.UnitPrice >= 0)
+                .OrderBy(candidate => candidate.UnitPrice)
+                .ThenBy(candidate => candidate.MinimumQuantity)
+                .FirstOrDefault();
+            if (tier is null)
+            {
+                return "-";
+            }
+
+            var currency = tier.Currency.Trim().ToUpperInvariant() switch
+            {
+                "CNY" or "RMB" => "¥",
+                "USD" => "$",
+                "EUR" => "EUR ",
+                var code when string.IsNullOrWhiteSpace(code) => string.Empty,
+                var code => code + " "
+            };
+            return $"{currency}{tier.UnitPrice.ToString("0.####", CultureInfo.InvariantCulture)} 起";
+        }
+    }
     public SymbolModel? Symbol { get; init; }
     public FootprintModel? Footprint { get; init; }
     public AltiumPreviewScene? PreviewScene { get; init; }

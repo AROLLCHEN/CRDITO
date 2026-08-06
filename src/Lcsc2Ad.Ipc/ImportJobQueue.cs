@@ -20,6 +20,16 @@ public sealed record ImportJobReceipt(
 
 public sealed record ImportJobClearResult(int DeletedDirectoryCount, IReadOnlyList<string> Failures);
 
+/// <summary>
+/// A durable record of a read-back-validated unified library. It survives queue
+/// cleanup because it is a placement cache, not an executable import task.
+/// </summary>
+public sealed record PlacementLibraryCacheEntry(
+    string LibraryContentHash,
+    string SchematicLibraryPath,
+    string PcbLibraryPath,
+    DateTimeOffset VerifiedAt);
+
 public sealed class ImportJobQueue
 {
     private readonly AppDataPaths paths;
@@ -78,6 +88,7 @@ public sealed class ImportJobQueue
             paths.JobsProcessing,
             paths.JobsCompleted,
             paths.JobsFailed,
+            paths.PlacementStates,
             paths.Temp
         };
 
@@ -311,6 +322,8 @@ public sealed class ImportJobQueue
                 replaceExisting: false,
                 cancellationToken).ConfigureAwait(false);
 
+        await WritePlacementLibraryCacheAsync(target.ContentHash, published, cancellationToken)
+            .ConfigureAwait(false);
         return await MoveToTerminalAsync(
                 processing,
                 paths.JobsCompleted,
@@ -451,6 +464,8 @@ public sealed class ImportJobQueue
             replaceExisting: target.ConflictPolicy != ImportConflictPolicy.Skip,
             cancellationToken).ConfigureAwait(false);
 
+        await WritePlacementLibraryCacheAsync(target.ContentHash, merged, cancellationToken)
+            .ConfigureAwait(false);
         return await MoveToTerminalAsync(
             processing,
             paths.JobsCompleted,
@@ -497,6 +512,46 @@ public sealed class ImportJobQueue
         }
 
         return fullPath;
+    }
+
+    private async Task WritePlacementLibraryCacheAsync(
+        string libraryContentHash,
+        UnifiedAltiumLibraryPaths libraries,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(libraryContentHash);
+        paths.EnsureCreated();
+        var targetPath = Path.Combine(paths.PlacementLibraryCache, libraryContentHash + ".json");
+        var temporaryPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var entry = new PlacementLibraryCacheEntry(
+                libraryContentHash,
+                libraries.SchematicLibraryPath,
+                libraries.PcbLibraryPath,
+                DateTimeOffset.UtcNow);
+            await using (var stream = new FileStream(
+                temporaryPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                4096,
+                FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                await JsonSerializer.SerializeAsync(stream, entry, JsonOptions, cancellationToken)
+                    .ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            File.Move(temporaryPath, targetPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+            {
+                File.Delete(temporaryPath);
+            }
+        }
     }
 
     private static async Task<BridgeTarget> ReadBridgeTargetAsync(string processing, CancellationToken cancellationToken)

@@ -39,5 +39,5 @@
     <Color x:Key="LoadingOverlayColor">#C420262B</Color>
 
     <Color x:Key="BrandTextColor">#F0F4F6</Color>
-    <Color x:Key="BrandAccentColor">#EE746E</Color>
+    <Color x:Key="BrandAccentColor">#5FA9D6</Color>
 </ResourceDictionary>

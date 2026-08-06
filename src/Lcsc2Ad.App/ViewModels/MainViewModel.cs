@@ -47,8 +47,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _hasEdaModelOnly = true;
     private bool _showDebugInformation;
     private bool _deletePlacedComponentOnEscape = true;
+    private bool _continuousPlacement;
     private AltiumSchematicDisplayOptions _schematicDisplay = new();
     private bool _isLoadingSelectedModel;
+    private bool _isPlacementInProgress;
+    private string? _activePlacementJobId;
     private ComponentRecord? _selectedComponent;
     private string _statusMessage = "输入立创编号、MPN 或关键词开始搜索。";
     private string _validationSummary = "尚未选择模型";
@@ -85,7 +88,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         SearchCommand = new AsyncCommand(SearchAsync);
         ForceRefreshCommand = new AsyncCommand(() => SearchAsync(forceRefresh: true));
         CreateJobCommand = new AsyncCommand(CreateJobAsync, CanCreateJob);
-        PlaceInAltiumCommand = new AsyncCommand(PlaceInAltiumAsync, CanCreateJob);
+        PlaceInAltiumCommand = new AsyncCommand(PlaceInAltiumAsync, CanPlaceInAltium);
     }
 
     public ObservableCollection<ComponentRecord> Results { get; } = [];
@@ -257,6 +260,17 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             }
         }
     }
+    public bool ContinuousPlacement
+    {
+        get => _continuousPlacement;
+        set
+        {
+            if (SetProperty(ref _continuousPlacement, value))
+            {
+                _ = SaveSettingsSafelyAsync();
+            }
+        }
+    }
     public bool ShowSchematicDesignator
     {
         get => _schematicDisplay.ShowDesignator;
@@ -298,6 +312,19 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         get => _isLoadingSelectedModel;
         private set => SetProperty(ref _isLoadingSelectedModel, value);
     }
+    public bool IsPlacementInProgress
+    {
+        get => _isPlacementInProgress;
+        private set
+        {
+            if (SetProperty(ref _isPlacementInProgress, value))
+            {
+                OnPropertyChanged(nameof(PlacementButtonText));
+                PlaceInAltiumCommand.NotifyCanExecuteChanged();
+            }
+        }
+    }
+    public string PlacementButtonText => IsPlacementInProgress ? "正在放置…" : "放置到 AD";
     public string ValidationSummary
     {
         get => _validationSummary;
@@ -347,9 +374,93 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     public Task InitializeAsync() => _initialization.Value;
 
+    /// <summary>
+    /// Reads the terminal state written by the AD placement bridge. The import
+    /// task itself is completed before the user performs the final mouse click,
+    /// so queue-directory state alone cannot tell the UI when to re-enable
+    /// placement.
+    /// </summary>
+    public async Task RefreshPlacementSessionAsync()
+    {
+        var jobId = _activePlacementJobId;
+        if (!IsPlacementInProgress || string.IsNullOrWhiteSpace(jobId))
+        {
+            return;
+        }
+
+        var statePath = Path.Combine(_paths.PlacementStates, jobId + ".tsv");
+        var cancellationPath = Path.Combine(_paths.PlacementCancellations, jobId + ".cancel");
+
+        // AD 22/26 can receive Esc while the native move command is unwinding
+        // and delay (or skip) the terminal placement-state write. The bridge
+        // records the cancellation intent separately, so release the desktop
+        // placement lock as soon as that durable marker is visible.
+        if (File.Exists(cancellationPath))
+        {
+            try
+            {
+                File.Delete(cancellationPath);
+            }
+            catch (IOException)
+            {
+                // The AD extension may still be consuming the marker; the UI
+                // state can still be released safely and the next job will
+                // clear any stale marker before arming cancellation.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Keep the same user-visible behavior when antivirus or AD
+                // briefly holds the marker open.
+            }
+
+            _activePlacementJobId = null;
+            IsPlacementInProgress = false;
+            StatusMessage = "已取消当前 AD 放置任务。";
+            return;
+        }
+
+        string state;
+        try
+        {
+            state = (await File.ReadAllTextAsync(statePath).ConfigureAwait(true))
+                .Split(['\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .FirstOrDefault() ?? "ACTIVE";
+        }
+        catch (IOException)
+        {
+            return;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        if (string.Equals(state, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _activePlacementJobId = null;
+        IsPlacementInProgress = false;
+        if (string.Equals(state, "CANCELLED", StringComparison.OrdinalIgnoreCase))
+        {
+            StatusMessage = "已取消当前 AD 放置任务。";
+        }
+        else if (string.Equals(state, "FAILED", StringComparison.OrdinalIgnoreCase))
+        {
+            StatusMessage = "AD 放置任务失败，请查看 AD 脚本日志。";
+        }
+        else
+        {
+            StatusMessage = "AD 放置任务已完成。";
+        }
+    }
+
     public async Task<ImportJobClearResult> ClearAllJobsAsync()
     {
         var result = await _jobQueue.ClearAllAsync();
+        _activePlacementJobId = null;
+        IsPlacementInProgress = false;
         StatusMessage = result.Failures.Count == 0
             ? $"已清除 {result.DeletedDirectoryCount} 个任务目录。"
             : $"已清除 {result.DeletedDirectoryCount} 个任务目录，另有 {result.Failures.Count} 项未能删除。";
@@ -511,6 +622,14 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         StatusMessage = $"正在按需加载 {sourcePartId} 的原理图、封装和 3D 模型…";
         try
         {
+            var persisted = await _cache.GetAsync(
+                JlcEdaOnlineProvider.SourceName,
+                sourcePartId,
+                cancellation.Token);
+            var restoredFromCache = persisted is not null &&
+                                    !persisted.IsExpired(DateTimeOffset.UtcNow) &&
+                                    HasReusableModels(persisted.Component) &&
+                                    _jlcEdaProvider.TryRestoreCachedBundle(persisted.Component);
             var bundle = await _jlcEdaProvider.GetBundleAsync(sourcePartId, cancellation.Token);
             if (_modelCancellation != cancellation ||
                 SelectedComponent is not { } current ||
@@ -555,7 +674,8 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                 {
                     ["pinCount"] = bundle.Component.Symbol?.Pins.Count,
                     ["padCount"] = bundle.Component.Footprint?.Pads.Count,
-                    ["has3D"] = bundle.Component.ThreeDModel is not null
+                    ["has3D"] = bundle.Component.ThreeDModel is not null,
+                    ["restoredFromPersistentCache"] = restoredFromCache
                 }
             });
             ReconcileSelectedComponentWithResults();
@@ -853,8 +973,12 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     footprintName: AltiumBridgeSerializer.GetFootprintName(bundle.Component),
                     schematicDisplay: _schematicDisplay);
             }
+            // The display profile is part of the generated library identity.
+            // Compare the exact export model when reusing a published library;
+            // comparing it to the raw UI model adds a metadata-only difference
+            // and incorrectly rejects an otherwise identical repeat placement.
             var differenceBase = reusePublishedLibraries
-                ? SelectedComponent
+                ? componentForExport
                 : _existingComponentForConflict is not null &&
                   string.Equals(_existingComponentForConflict.Source, SelectedComponent.Source, StringComparison.Ordinal) &&
                   string.Equals(_existingComponentForConflict.SourcePartId, SelectedComponent.SourcePartId, StringComparison.Ordinal)
@@ -869,6 +993,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     BreakingChangeExplicitlyApproved = BreakingChangeApproved,
                     PlaceSchematicAfterImport = placeSchematicAfterImport,
                     DeletePlacedComponentOnEscape = DeletePlacedComponentOnEscape,
+                    ContinuousPlacement = ContinuousPlacement,
                     PrebuiltSchematicLibraryPath = prebuilt?.SchematicLibraryPath,
                     PrebuiltPcbLibraryPath = prebuilt?.PcbLibraryPath,
                     PrebuiltLibrariesDirectlyValidated = prebuilt is not null,
@@ -877,6 +1002,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     PublishedSchematicLibraryPath = publishedLibraries?.SchematicLibraryPath,
                     PublishedPcbLibraryPath = publishedLibraries?.PcbLibraryPath
                 });
+            if (placeSchematicAfterImport)
+            {
+                _activePlacementJobId = Path.GetFileName(path);
+                IsPlacementInProgress = true;
+            }
             if (placeSchematicAfterImport)
             {
                 // Activate AD only after the job is visible. The resident extension
@@ -889,7 +1019,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
                     ? $"放置任务已提交：{path}。AD 常驻扩展会在库校验通过后放入当前 SchDoc。"
                     : $"放置任务已提交：{path}，但暂时无法将 AD 切换到前台。"
                 : $"任务已原子提交：{path}";
-            _existingComponentForConflict = SelectedComponent;
+            _existingComponentForConflict = componentForExport;
             DifferenceSummary = "当前模型已作为后续导入的比较基线";
             await WriteLogSafelyAsync(new StructuredLogEntry
             {
@@ -972,6 +1102,11 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
             AltiumBridgeSerializer.GetDesignItemId(component),
             AltiumBridgeSerializer.GetFootprintName(component),
             component.Parameters.TryGetValue("LCSC2AD Schematic Display", out var profile) ? profile : null);
+        var cachedLibrary = await TryReadPlacementLibraryCacheAsync(expectedLibraryHash);
+        if (cachedLibrary is not null)
+        {
+            return cachedLibrary;
+        }
         foreach (var completedJob in Directory.EnumerateDirectories(_paths.JobsCompleted)
                      .OrderDescending(StringComparer.Ordinal))
         {
@@ -1027,10 +1162,56 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         return null;
     }
 
+    private async Task<PublishedLibraryPair?> TryReadPlacementLibraryCacheAsync(string expectedLibraryHash)
+    {
+        var cachePath = Path.Combine(_paths.PlacementLibraryCache, expectedLibraryHash + ".json");
+        if (!File.Exists(cachePath))
+        {
+            return null;
+        }
+
+        try
+        {
+            await using var stream = File.OpenRead(cachePath);
+            var entry = await JsonSerializer.DeserializeAsync<PlacementLibraryCacheEntry>(
+                stream,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if (entry is null ||
+                !string.Equals(entry.LibraryContentHash, expectedLibraryHash, StringComparison.OrdinalIgnoreCase) ||
+                !ArePublishedLibraryPathsUsable(entry.SchematicLibraryPath, entry.PcbLibraryPath))
+            {
+                return null;
+            }
+
+            return new PublishedLibraryPair(entry.SchematicLibraryPath, entry.PcbLibraryPath);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool ArePublishedLibraryPathsUsable(string schematicPath, string pcbPath) =>
+        File.Exists(schematicPath) &&
+        File.Exists(pcbPath) &&
+        string.Equals(Path.GetDirectoryName(schematicPath), Path.GetDirectoryName(pcbPath), StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(Path.GetFileName(schematicPath), "LCSC2AD.SchLib", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(Path.GetFileName(pcbPath), "LCSC2AD.PcbLib", StringComparison.OrdinalIgnoreCase);
+
     private sealed record PublishedLibraryPair(string SchematicLibraryPath, string PcbLibraryPath);
 
     private bool CanCreateJob() => SelectedComponent is { Symbol: not null, Footprint: not null } component &&
                                    ModelValidator.Validate(component).CanImport;
+
+    private bool CanPlaceInAltium() => !IsPlacementInProgress && CanCreateJob();
 
     private IComponentMetadataProvider ResolveProvider()
     {
@@ -1080,12 +1261,14 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _hasEdaModelOnly = settings.EdaModelOnly;
         _showDebugInformation = settings.ShowDebugInformation;
         _deletePlacedComponentOnEscape = settings.DeletePlacedComponentOnEscape;
+        _continuousPlacement = settings.ContinuousPlacement;
         _schematicDisplay = settings.SchematicDisplay ?? new AltiumSchematicDisplayOptions();
         OnPropertyChanged(nameof(SelectedDataSource));
         OnPropertyChanged(nameof(InStockOnly));
         OnPropertyChanged(nameof(HasEdaModelOnly));
         OnPropertyChanged(nameof(ShowDebugInformation));
         OnPropertyChanged(nameof(DeletePlacedComponentOnEscape));
+        OnPropertyChanged(nameof(ContinuousPlacement));
         OnPropertyChanged(nameof(ShowSchematicDesignator));
         OnPropertyChanged(nameof(ShowSchematicComment));
         OnPropertyChanged(nameof(ShowSchematicPinNames));
@@ -1102,6 +1285,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         EdaModelOnly = HasEdaModelOnly,
         ShowDebugInformation = ShowDebugInformation,
         DeletePlacedComponentOnEscape = DeletePlacedComponentOnEscape,
+        ContinuousPlacement = ContinuousPlacement,
         SchematicDisplay = _schematicDisplay
     };
 

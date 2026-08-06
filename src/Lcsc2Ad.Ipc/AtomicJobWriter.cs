@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Lcsc2Ad.Core.Jobs;
@@ -142,6 +143,9 @@ public sealed class AtomicJobWriter
         var jobId = $"{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}";
         var temporaryDirectory = Path.Combine(_paths.Temp, jobId);
         var pendingDirectory = Path.Combine(_paths.JobsPending, jobId);
+        var placementStatePath = options.PlaceSchematicAfterImport
+            ? Path.Combine(_paths.PlacementStates, jobId + ".tsv")
+            : null;
         Directory.CreateDirectory(temporaryDirectory);
 
         try
@@ -194,7 +198,8 @@ public sealed class AtomicJobWriter
                 options.PrebuiltLibrariesDirectlyValidated,
                 options.ReusePublishedLibraries,
                 cancellationToken,
-                options.DeletePlacedComponentOnEscape);
+                options.DeletePlacedComponentOnEscape,
+                options.ContinuousPlacement);
             await File.WriteAllTextAsync(
                 Path.Combine(temporaryDirectory, "preview-symbol.svg"),
                 SvgPreviewRenderer.RenderSymbol(component),
@@ -224,6 +229,15 @@ public sealed class AtomicJobWriter
                     StringComparer.Ordinal);
             await WriteJsonAsync(Path.Combine(temporaryDirectory, "checksum.json"), checksums, cancellationToken);
 
+            if (placementStatePath is not null)
+            {
+                // This lives outside the checksum-protected task because AD has
+                // to update it after the job was claimed and published.
+                await File.WriteAllTextAsync(
+                    placementStatePath,
+                    "ACTIVE\t" + DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) + Environment.NewLine,
+                    cancellationToken);
+            }
             Directory.Move(temporaryDirectory, pendingDirectory);
             return pendingDirectory;
         }
@@ -232,6 +246,22 @@ public sealed class AtomicJobWriter
             if (Directory.Exists(temporaryDirectory))
             {
                 Directory.Delete(temporaryDirectory, recursive: true);
+            }
+            if (placementStatePath is not null && File.Exists(placementStatePath))
+            {
+                try
+                {
+                    File.Delete(placementStatePath);
+                }
+                catch (IOException)
+                {
+                    // Preserve the original task-creation failure. Startup task
+                    // cleanup removes a transient state file on the next run.
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Preserve the original task-creation failure.
+                }
             }
 
             throw;

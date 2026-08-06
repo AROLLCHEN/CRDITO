@@ -43,7 +43,10 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
     private readonly string _cacheRoot;
     private readonly SemaphoreSlim _requestGate = new(1, 1);
     private readonly Dictionary<string, JlcEdaResourceBundle> _bundles = new(StringComparer.OrdinalIgnoreCase);
-    private DateTimeOffset _lastRequestAt = DateTimeOffset.MinValue;
+    // Rate-limit request starts without holding the gate while a response is
+    // downloaded. This preserves the API pacing while allowing independent
+    // symbol, footprint, and model requests to overlap their network latency.
+    private DateTimeOffset _lastRequestStartedAt = DateTimeOffset.MinValue;
 
     public JlcEdaOnlineProvider(string cacheRoot, HttpClient? httpClient = null)
     {
@@ -95,6 +98,44 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
 
     public async Task<ComponentRecord> GetDetailsAsync(string sourcePartId, CancellationToken cancellationToken) =>
         (await GetBundleAsync(sourcePartId, cancellationToken).ConfigureAwait(false)).Component;
+
+    /// <summary>
+    /// Restores a previously persisted, fully parsed bundle after application
+    /// restart. The caller owns freshness policy; this method only accepts a
+    /// complete cache entry whose source files are still available.
+    /// </summary>
+    public bool TryRestoreCachedBundle(ComponentRecord component)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        if (!string.Equals(component.Source, SourceName, StringComparison.Ordinal) ||
+            component.Symbol is null ||
+            component.Footprint is null)
+        {
+            return false;
+        }
+
+        var normalized = component.SourcePartId.Trim().ToUpperInvariant();
+        var componentCache = Path.Combine(_cacheRoot, SanitizeFileName(normalized));
+        var symbolPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.symbol.easyeda-pro.jsonl");
+        var footprintPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.footprint.easyeda-pro.jsonl");
+        if (!File.Exists(symbolPath) || !File.Exists(footprintPath) ||
+            component.ThreeDModel?.LocalPath is { Length: > 0 } modelPath && !File.Exists(modelPath))
+        {
+            return false;
+        }
+
+        var bundle = new JlcEdaResourceBundle(
+            component,
+            symbolPath,
+            footprintPath,
+            component.ThreeDModel?.LocalPath);
+        lock (_bundles)
+        {
+            _bundles[normalized] = bundle;
+        }
+
+        return true;
+    }
 
     public async Task<JlcEdaResourceBundle> GetBundleAsync(string sourcePartId, CancellationToken cancellationToken = default)
     {
@@ -149,15 +190,29 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         string? previewModelPath = null;
         var contentHashes = new List<string>();
 
+        // These resources are independent once the device attributes are known.
+        // Start them together; PostFormAsync still enforces the minimum spacing
+        // between request starts, but no longer serializes response downloads.
+        var symbolResourceTask = string.IsNullOrWhiteSpace(symbolUuid)
+            ? Task.FromResult<ComponentResource?>(null)
+            : TryGetComponentResourceAsync(symbolUuid, cancellationToken);
+        var footprintResourceTask = string.IsNullOrWhiteSpace(footprintUuid)
+            ? Task.FromResult<ComponentResource?>(null)
+            : TryGetComponentResourceAsync(footprintUuid, cancellationToken);
+        var modelResourceTask = string.IsNullOrWhiteSpace(modelUuid)
+            ? Task.FromResult<ComponentResource?>(null)
+            : TryGetComponentResourceAsync(modelUuid, cancellationToken);
+        await Task.WhenAll(symbolResourceTask, footprintResourceTask, modelResourceTask).ConfigureAwait(false);
+
+        var symbolResource = await symbolResourceTask.ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(symbolUuid))
         {
-            var resource = await TryGetComponentResourceAsync(symbolUuid, cancellationToken).ConfigureAwait(false);
             symbolPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.symbol.easyeda-pro.jsonl");
-            if (resource is not null)
+            if (symbolResource is not null)
             {
-                symbol = EasyEdaProParser.ParseSymbol(resource.DataStr);
-                await WriteTextIfChangedAsync(symbolPath, resource.DataStr, cancellationToken).ConfigureAwait(false);
-                contentHashes.Add(Sha256(resource.DataStr));
+                symbol = EasyEdaProParser.ParseSymbol(symbolResource.DataStr);
+                await WriteTextIfChangedAsync(symbolPath, symbolResource.DataStr, cancellationToken).ConfigureAwait(false);
+                contentHashes.Add(Sha256(symbolResource.DataStr));
             }
             else
             {
@@ -173,15 +228,15 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             }
         }
 
+        var footprintResource = await footprintResourceTask.ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(footprintUuid))
         {
-            var resource = await TryGetComponentResourceAsync(footprintUuid, cancellationToken).ConfigureAwait(false);
             footprintPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.footprint.easyeda-pro.jsonl");
-            if (resource is not null)
+            if (footprintResource is not null)
             {
-                footprint = EasyEdaProParser.ParseFootprint(resource.DataStr);
-                await WriteTextIfChangedAsync(footprintPath, resource.DataStr, cancellationToken).ConfigureAwait(false);
-                contentHashes.Add(Sha256(resource.DataStr));
+                footprint = EasyEdaProParser.ParseFootprint(footprintResource.DataStr);
+                await WriteTextIfChangedAsync(footprintPath, footprintResource.DataStr, cancellationToken).ConfigureAwait(false);
+                contentHashes.Add(Sha256(footprintResource.DataStr));
             }
             else
             {
@@ -197,14 +252,14 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             }
         }
 
+        var modelResource = await modelResourceTask.ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(modelUuid))
         {
-            var resource = await TryGetComponentResourceAsync(modelUuid, cancellationToken).ConfigureAwait(false);
-            if (resource is not null)
+            if (modelResource is not null)
             {
-                previewModelFileUuid = resource.ModelFileUuid;
-                previewModelPath = resource.ModelPath;
-                using var modelData = JsonDocument.Parse(resource.DataStr);
+                previewModelFileUuid = modelResource.ModelFileUuid;
+                previewModelPath = modelResource.ModelPath;
+                using var modelData = JsonDocument.Parse(modelResource.DataStr);
                 var modelFile = GetString(modelData.RootElement, "model");
                 if (!string.IsNullOrWhiteSpace(modelFile))
                 {
@@ -440,17 +495,21 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         CancellationToken cancellationToken)
     {
         await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var requestGateReleased = false;
         try
         {
-            var remaining = TimeSpan.FromMilliseconds(250) - (DateTimeOffset.UtcNow - _lastRequestAt);
+            var remaining = TimeSpan.FromMilliseconds(250) - (DateTimeOffset.UtcNow - _lastRequestStartedAt);
             if (remaining > TimeSpan.Zero)
             {
                 await Task.Delay(remaining, cancellationToken).ConfigureAwait(false);
             }
 
             using var content = new FormUrlEncodedContent(fields);
+            _lastRequestStartedAt = DateTimeOffset.UtcNow;
+            _requestGate.Release();
+            requestGateReleased = true;
+
             using var response = await _httpClient.PostAsync(relativeUri, content, cancellationToken).ConfigureAwait(false);
-            _lastRequestAt = DateTimeOffset.UtcNow;
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 throw new HttpRequestException("嘉立创EDA在线接口触发限流，请稍后手动重试。", null, response.StatusCode);
@@ -475,7 +534,13 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
         finally
         {
-            _requestGate.Release();
+            // The gate is released immediately after the request is started so
+            // other independent requests can overlap. If cancellation occurs
+            // before that point, release only this request's acquisition.
+            if (!requestGateReleased)
+            {
+                _requestGate.Release();
+            }
         }
     }
 

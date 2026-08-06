@@ -48,7 +48,8 @@ public static class AltiumBridgeSerializer
         bool prebuiltLibrariesDirectlyValidated = false,
         bool reusePublishedLibraries = false,
         CancellationToken cancellationToken = default,
-        bool deletePlacedComponentOnEscape = true)
+        bool deletePlacedComponentOnEscape = true,
+        bool continuousPlacement = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(component);
@@ -87,6 +88,7 @@ public static class AltiumBridgeSerializer
         if (placeSchematicAfterImport)
         {
             lines.Add(Join("ESC_ACTION", deletePlacedComponentOnEscape ? "DELETE_COMPONENT" : "END_PLACEMENT"));
+            lines.Add(Join("CONTINUOUS_PLACEMENT", continuousPlacement));
         }
         if (reusePublishedLibraries)
         {

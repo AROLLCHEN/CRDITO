@@ -946,11 +946,48 @@ namespace CSharpPlugin
                 var cancellationPath = GetPlacementCancellationPath(jobPath);
                 Directory.CreateDirectory(Path.GetDirectoryName(cancellationPath));
                 File.WriteAllText(cancellationPath, "ESC\t" + DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture), Encoding.UTF8);
+                // The bridge script can be queued behind AD's message loop.  Publish
+                // the terminal state immediately so the desktop UI is not dependent
+                // on the script starting (or on the native move command unwinding).
+                WritePlacementState(jobPath, "CANCELLED");
                 WriteDiagnostic($"placement cancellation requested; job={Path.GetFileName(jobPath)}");
             }
             catch (Exception exception)
             {
                 WriteDiagnostic($"could not record placement cancellation: {exception.GetType().Name}: {exception.Message}");
+            }
+        }
+
+        private static void WritePlacementState(string jobPath, string state)
+        {
+            var stateDirectory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "LCSC2AD",
+                "placement-state");
+            Directory.CreateDirectory(stateDirectory);
+            var statePath = Path.Combine(stateDirectory, Path.GetFileName(jobPath) + ".tsv");
+            var temporaryPath = statePath + ".tmp-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllText(
+                    temporaryPath,
+                    state + "\t" + DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                if (File.Exists(statePath))
+                {
+                    File.Replace(temporaryPath, statePath, null);
+                }
+                else
+                {
+                    File.Move(temporaryPath, statePath);
+                }
+            }
+            finally
+            {
+                if (File.Exists(temporaryPath))
+                {
+                    File.Delete(temporaryPath);
+                }
             }
         }
 

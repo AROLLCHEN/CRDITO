@@ -20,6 +20,9 @@ public sealed class AppDataPaths
     public string JobsProcessing => Path.Combine(Jobs, "processing");
     public string JobsCompleted => Path.Combine(Jobs, "completed");
     public string JobsFailed => Path.Combine(Jobs, "failed");
+    public string PlacementStates => Path.Combine(Root, "placement-state");
+    public string PlacementCancellations => Path.Combine(Root, "placement-cancel");
+    public string PlacementLibraryCache => Path.Combine(Root, "placement-library-cache");
     public string Logs => Path.Combine(Root, "logs");
     public string Libraries => Path.Combine(Root, "libraries");
     public string UnifiedSchematicLibrary => Path.Combine(Libraries, "LCSC2AD.SchLib");
@@ -32,7 +35,7 @@ public sealed class AppDataPaths
         foreach (var path in new[]
         {
             Config, CacheMetadata, CacheModels, CachePreviews, Database, JobsPending,
-            JobsProcessing, JobsCompleted, JobsFailed, Logs, Libraries, Exports, Temp
+            JobsProcessing, JobsCompleted, JobsFailed, PlacementStates, PlacementCancellations, PlacementLibraryCache, Logs, Libraries, Exports, Temp
         })
         {
             Directory.CreateDirectory(path);
