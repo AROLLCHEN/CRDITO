@@ -1,4 +1,4 @@
-use encoding_rs::GBK;
+use encoding_rs::{GBK, WINDOWS_1252};
 use serde_json::Value;
 
 pub(crate) fn zlib_store(data: &[u8]) -> Vec<u8> {
@@ -98,6 +98,23 @@ pub fn repair_misdecoded_gbk_text(text: &str) -> String {
         return text.to_string();
     }
 
+    decoded.into_owned()
+}
+
+/// Produces the historical single-byte view that some older Altium writers
+/// used for a GBK component storage name. It is only used as a lookup alias;
+/// emitted library names remain native Unicode.
+pub fn legacy_misdecoded_gbk_text(text: &str) -> String {
+    if text.is_empty() || !text.chars().any(is_cjk) {
+        return text.to_string();
+    }
+
+    let (bytes, _, had_errors) = GBK.encode(text);
+    if had_errors {
+        return text.to_string();
+    }
+
+    let (decoded, _, _) = WINDOWS_1252.decode(&bytes);
     decoded.into_owned()
 }
 
@@ -243,7 +260,8 @@ pub fn split_obj_and_mtl(content: &str) -> (String, String) {
 mod tests {
     use super::{
         ascii_numeric_character_reference, decode_ascii_numeric_character_references,
-        normalize_pin_name, repair_misdecoded_gbk_text, sanitize_filename, split_obj_and_mtl,
+        legacy_misdecoded_gbk_text, normalize_pin_name, repair_misdecoded_gbk_text,
+        sanitize_filename, split_obj_and_mtl,
     };
 
     #[test]
@@ -270,6 +288,8 @@ mod tests {
         assert_eq!(repair_misdecoded_gbk_text("10uF"), "10uF");
         assert_eq!(repair_misdecoded_gbk_text("µ"), "µ");
         assert_eq!(repair_misdecoded_gbk_text("电阻"), "电阻");
+        assert_eq!(repair_misdecoded_gbk_text("6PINÁ¬½ÓÆ÷"), "6PIN连接器");
+        assert_eq!(legacy_misdecoded_gbk_text("6PIN连接器"), "6PINÁ¬½ÓÆ÷");
     }
 
     #[test]

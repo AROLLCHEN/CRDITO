@@ -23,6 +23,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly IComponentMetadataProvider _mockProvider;
     private readonly AtomicJobWriter _jobWriter;
     private readonly ImportJobQueue _jobQueue;
+    private readonly IUnifiedAltiumLibraryMerger _manualExportLibraryMerger;
     private readonly SqliteComponentCache _cache;
     private readonly JsonSettingsStore _settingsStore;
     private readonly JsonLineLogger _logger;
@@ -69,6 +70,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         _logger = new JsonLineLogger(_paths);
         _jobWriter = new AtomicJobWriter(_paths);
         _jobQueue = new ImportJobQueue(_paths);
+        _manualExportLibraryMerger = new NpnpUnifiedAltiumLibraryMerger();
         _jlcEdaProvider = new JlcEdaOnlineProvider(_paths.CacheModels);
         _mockProvider = new PersistentMetadataProvider(
             new MockMetadataProvider(),
@@ -710,35 +712,46 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         var sourcePartId = SelectedComponent.SourcePartId;
-        StatusMessage = $"正在导出 {sourcePartId} 的可用资源…";
+        var destination = Path.GetFullPath(destinationDirectory);
+        StatusMessage = $"正在导出并合并 {sourcePartId} 到指定 AD 库…";
         var written = (await _jlcEdaProvider.ExportBundleAsync(
             sourcePartId,
-            destinationDirectory,
+            destination,
             schematicDisplay: _schematicDisplay)).ToList();
-        var component = (await _jlcEdaProvider.GetBundleAsync(sourcePartId)).Component;
-        if (component.Symbol is not null)
+        var generatedSchematic = written.SingleOrDefault(path =>
+            string.Equals(Path.GetExtension(path), ".SchLib", StringComparison.OrdinalIgnoreCase));
+        var generatedPcb = written.SingleOrDefault(path =>
+            string.Equals(Path.GetExtension(path), ".PcbLib", StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(generatedSchematic) || string.IsNullOrWhiteSpace(generatedPcb))
         {
-            var path = Path.Combine(Path.GetFullPath(destinationDirectory), $"{sourcePartId}.symbol.svg");
-            await File.WriteAllTextAsync(path, SvgPreviewRenderer.RenderSymbol(component));
-            written.Add(path);
-
-            for (var unitIndex = 2; unitIndex <= component.Symbol.UnitCount; unitIndex++)
-            {
-                path = Path.Combine(Path.GetFullPath(destinationDirectory), $"{sourcePartId}.symbol.unit-{unitIndex:D2}.svg");
-                await File.WriteAllTextAsync(path, SvgPreviewRenderer.RenderSymbol(component, unitIndex: unitIndex));
-                written.Add(path);
-            }
+            throw new InvalidDataException("导出未生成可合并的 SchLib/PcbLib 文件。");
         }
 
-        if (component.Footprint is not null)
+        var merged = await _manualExportLibraryMerger.MergeAsync(
+            destination,
+            generatedSchematic,
+            generatedPcb,
+            replaceExisting: SelectedConflictPolicy.Value != ImportConflictPolicy.Skip);
+        written.Add(merged.SchematicLibraryPath);
+        written.Add(merged.PcbLibraryPath);
+        var intermediateFiles = written.Where(path =>
+                string.Equals(path, generatedSchematic, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(path, generatedPcb, StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".easyeda-pro.jsonl", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".component.json", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".step", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".validation.txt", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        foreach (var intermediateFile in intermediateFiles)
         {
-            var path = Path.Combine(Path.GetFullPath(destinationDirectory), $"{sourcePartId}.footprint.svg");
-            await File.WriteAllTextAsync(path, SvgPreviewRenderer.RenderFootprint(component));
-            written.Add(path);
+            File.Delete(intermediateFile);
         }
 
-        StatusMessage = $"已导出 {written.Count} 个文件到 {Path.GetFullPath(destinationDirectory)}，其中包含可直接导入 AD 的 SchLib 和 PcbLib。";
-        return written;
+        written.RemoveAll(path => intermediateFiles.Contains(path, StringComparer.OrdinalIgnoreCase));
+        var exported = new[] { merged.SchematicLibraryPath, merged.PcbLibraryPath };
+        StatusMessage = $"已将 {sourcePartId} 合并到指定 AD 库：{merged.SchematicLibraryPath} 与 {merged.PcbLibraryPath}。";
+        return exported;
     }
 
     private async Task SearchAsync(bool forceRefresh)

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Lcsc2Ad.Ipc;
 using Lcsc2Ad.Providers.Models;
 
@@ -126,7 +127,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         Assert.Equal(64, firstLibraryHash.Length);
         Assert.NotEqual(component.ContentHash, firstLibraryHash);
         Assert.Equal(firstLibraryHash, secondLibraryHash);
-        Assert.Equal("1.1.50", AltiumBridgeSerializer.LibraryGeneratorVersion);
+        Assert.Equal("1.1.51", AltiumBridgeSerializer.LibraryGeneratorVersion);
         Assert.Contains($"PARAM\tSource Model Hash\t{component.ContentHash}", firstLines);
         Assert.Contains($"PARAM\tLibrary Generator Version\t{AltiumBridgeSerializer.LibraryGeneratorVersion}", firstLines);
     }
@@ -161,8 +162,9 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
             PackageName = "插件,D8xL9mm"
         };
 
-        Assert.Equal("Through-Hole-D8xL9mm", AltiumBridgeSerializer.GetFootprintName(component));
-        Assert.DoesNotContain(component.SourcePartId, AltiumBridgeSerializer.GetFootprintName(component), StringComparison.OrdinalIgnoreCase);
+        var name = AltiumBridgeSerializer.GetFootprintName(component);
+        Assert.Matches("^Through-Hole-D8xL9mm-FP-[0-9a-f]{8}$", name);
+        Assert.DoesNotContain(component.SourcePartId, name, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -175,7 +177,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
     {
         var component = MockComponentFactory.Create0603Resistor() with { PackageName = packageName };
 
-        Assert.Equal(expected, AltiumBridgeSerializer.GetFootprintName(component));
+        Assert.Matches($"^{Regex.Escape(expected)}-FP-[0-9a-f]{{8}}$", AltiumBridgeSerializer.GetFootprintName(component));
     }
 
     [Fact]
@@ -188,7 +190,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         Assert.Equal(first, second);
         Assert.StartsWith("SPECIAL-", first, StringComparison.Ordinal);
         Assert.Contains("-SOCKET-D5mm-", first, StringComparison.Ordinal);
-        Assert.EndsWith("RC0603FR-0710KL", first, StringComparison.Ordinal);
+        Assert.Matches("-RC0603FR-0710KL-FP-[0-9a-f]{8}$", first);
         Assert.DoesNotContain('异', first);
         Assert.DoesNotContain('形', first);
         Assert.DoesNotContain('座', first);
@@ -208,8 +210,8 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
             PackageName = "插件,D10xL12.5mm"
         };
 
-        Assert.Equal(
-            "Through-Hole-D10xL12.5mm",
+        Assert.Matches(
+            "^Through-Hole-D10xL12.5mm-FP-[0-9a-f]{8}$",
             AltiumBridgeSerializer.GetFootprintName(component));
     }
 
@@ -224,7 +226,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         };
 
         var name = AltiumBridgeSerializer.GetFootprintName(component);
-        Assert.Equal("Through-Hole-HX-DC005B", name);
+        Assert.Matches("^Through-Hole-HX-DC005B-FP-[0-9a-f]{8}$", name);
         Assert.DoesNotContain("C123456", name, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -239,7 +241,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         };
 
         Assert.Equal("RC0603-10K", AltiumBridgeSerializer.GetDesignItemId(component));
-        Assert.Equal("0603", AltiumBridgeSerializer.GetFootprintName(component));
+        Assert.Matches("^0603-FP-[0-9a-f]{8}$", AltiumBridgeSerializer.GetFootprintName(component));
     }
 
     [Fact]
@@ -250,7 +252,34 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
             PackageName = "LQFP-100(14x14)"
         };
 
-        Assert.Equal("LQFP-100-14x14", AltiumBridgeSerializer.GetFootprintName(component));
+        Assert.Matches("^LQFP-100-14x14-FP-[0-9a-f]{8}$", AltiumBridgeSerializer.GetFootprintName(component));
+    }
+
+    [Fact]
+    public void GetFootprintName_DistinguishesDifferentConnectorFootprintsWithTheSamePackageTitle()
+    {
+        var first = MockComponentFactory.Create0603Resistor() with
+        {
+            SourcePartId = "C100001",
+            ManufacturerPartNumber = "CONN-A_C100001",
+            PackageName = "Connector",
+            ContentHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        };
+        var second = first with
+        {
+            SourcePartId = "C100002",
+            ManufacturerPartNumber = "CONN-B_C100002",
+            ContentHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        };
+
+        var firstName = AltiumBridgeSerializer.GetFootprintName(first);
+        var secondName = AltiumBridgeSerializer.GetFootprintName(second);
+
+        Assert.Matches("^Connector-FP-[0-9a-f]{8}$", firstName);
+        Assert.Matches("^Connector-FP-[0-9a-f]{8}$", secondName);
+        Assert.NotEqual(firstName, secondName);
+        Assert.DoesNotContain(first.SourcePartId, firstName, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(second.SourcePartId, secondName, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -244,7 +244,8 @@
                     <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" /></DataTemplate></ComboBox.ItemTemplate>
                 </ComboBox>
                 <TextBox Grid.Column="2" x:Name="SearchBox" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
-                         KeyDown="SearchBox_OnKeyDown" ToolTip="立创编号、MPN、厂商、关键词或封装" />
+                         KeyDown="SearchBox_OnKeyDown" VerticalContentAlignment="Center"
+                         ToolTip="立创编号、MPN、厂商、关键词或封装" />
                 <CheckBox Grid.Column="3" Content="有库存" IsChecked="{Binding InStockOnly}" Margin="12,0" />
                 <CheckBox Grid.Column="4" Content="有 EDA 模型" IsChecked="{Binding HasEdaModelOnly}" Margin="0,0,12,0" />
                 <Button Grid.Column="5" Content="搜索" Command="{Binding SearchCommand}" Style="{StaticResource PrimaryButton}" Margin="0,0,6,0" />
@@ -624,7 +625,7 @@
                             PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                     <Button Content="导出 AD 库" Uid="ExportAdLibrary" Click="DownloadResources_OnClick" IsEnabled="{Binding CanDownloadSelected}" Margin="0,0,6,0"
                             PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"
-                            ToolTip="导出可直接导入 Altium Designer 的 SchLib、PcbLib，同时保留 EasyEDA 源数据、STEP 和预览图。" />
+                            ToolTip="将选定器件合并到所选目录的 LCSC2AD.SchLib、LCSC2AD.PcbLib。" />
                     <ComboBox ItemsSource="{Binding ConflictPolicies}" SelectedItem="{Binding SelectedConflictPolicy}" Width="155" Margin="0,0,6,0"
                               Style="{StaticResource DebugElement}">
                         <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding DisplayName}" /></DataTemplate></ComboBox.ItemTemplate>
@@ -759,7 +760,8 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBox x:Name="CompactSearchBox" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
-                         KeyDown="SearchBox_OnKeyDown" ToolTip="立创编号、MPN、厂商、关键词或封装" />
+                         KeyDown="SearchBox_OnKeyDown" VerticalContentAlignment="Center"
+                         ToolTip="立创编号、MPN、厂商、关键词或封装" />
                 <Button Grid.Column="1" Content="搜索" Command="{Binding SearchCommand}"
                         Style="{StaticResource PrimaryButton}" Margin="7,0,0,0" />
             </Grid>
@@ -984,6 +986,10 @@
                                                          Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
                                                          MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
                                                          LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
+                                <ToggleButton x:Name="CompactFootprintDimensionsToggle" Content="尺寸" Panel.ZIndex="1"
+                                              HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8" Padding="8,3" MinHeight="26"
+                                              Checked="FootprintDimensionsToggle_OnChanged" Unchecked="FootprintDimensionsToggle_OnChanged"
+                                              ToolTip="显示封装总宽和总高" />
                                 <Border Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
                                         Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
                                     <ContentControl Content="PCB 封装加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
@@ -992,11 +998,20 @@
                         </TabItem>
                         <TabItem Header="3D">
                             <Grid Background="{DynamicResource WindowBrush}" ClipToBounds="True">
-                                <local:OpenGlModelPreviewHost x:Name="CompactThreeDPreview" />
-                                <Border x:Name="CompactThreeDLoadingOverlay" Background="{DynamicResource LoadingOverlayBrush}" IsHitTestVisible="False" Visibility="Collapsed">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="30" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Background="{DynamicResource OverlaySurfaceBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
+                                    <StackPanel x:Name="CompactThreeDControls" Orientation="Horizontal"
+                                                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,0" />
+                                </Border>
+                                <local:OpenGlModelPreviewHost x:Name="CompactThreeDPreview" Grid.Row="1" />
+                                <Border x:Name="CompactThreeDLoadingOverlay" Grid.Row="1"
+                                        Background="{DynamicResource LoadingOverlayBrush}" IsHitTestVisible="False" Visibility="Collapsed">
                                     <ContentControl Content="3D 模型加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
                                 </Border>
-                                <StackPanel x:Name="CompactThreeDControls" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6" />
                             </Grid>
                         </TabItem>
                     </TabControl>

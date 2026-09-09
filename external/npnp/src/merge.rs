@@ -10,7 +10,10 @@ use encoding_rs::{GBK, WINDOWS_1252};
 use crate::error::{AppError, Result};
 use crate::pcblib::{PcbLibrary, write_pcblib};
 use crate::schlib::{Component, write_schlib_library};
-use crate::util::{decode_ascii_numeric_character_references, repair_misdecoded_gbk_text};
+use crate::util::{
+    decode_ascii_numeric_character_references, legacy_misdecoded_gbk_text,
+    repair_misdecoded_gbk_text,
+};
 
 const PCBLIB_LIBRARY_DATA_TEMPLATE: &str = include_str!("pcblib_library_data_template.txt");
 
@@ -697,7 +700,27 @@ fn resolve_section_keys(
     // share an LCSC suffix and only one of their storage names is damaged.
     for (index, name) in names.iter().enumerate() {
         let explicit = explicit_sections.get(name).map(String::as_str);
-        let candidates = section_key_candidates(name, explicit, &derived_sections[index]);
+        let mut candidates = section_key_candidates(name, explicit, &derived_sections[index]);
+        let repaired_name = repair_misdecoded_gbk_text(name);
+        if repaired_name != *name {
+            for candidate in section_key_candidates(
+                &repaired_name,
+                None,
+                &section_key_from_name(&repaired_name),
+            ) {
+                push_unique_section_key(&mut candidates, candidate);
+            }
+        }
+        let legacy_name = legacy_misdecoded_gbk_text(name);
+        if legacy_name != *name {
+            for candidate in section_key_candidates(
+                &legacy_name,
+                None,
+                &section_key_from_name(&legacy_name),
+            ) {
+                push_unique_section_key(&mut candidates, candidate);
+            }
+        }
         if let Some(actual) = candidates.iter().find_map(|candidate| {
             available
                 .iter()
@@ -1439,6 +1462,70 @@ mod tests {
                 "U63D2U4EF6,D8xL9mm_C171434".to_string(),
             ]
         );
+        drop(compound);
+        fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn resolves_double_misdecoded_gbk_library_names_to_unicode_storages() {
+        let path = temp_path("npnp_legacy_gbk_section_key", "PcbLib");
+        let logical_names = vec!["6PINÁ¬½ÓÆ÷".to_string(), "12pÁ¬½Ó¶Ë×Ó".to_string()];
+        let derived = collect_sections(logical_names.iter().map(String::as_str));
+        let file = File::create(&path).expect("create compound file");
+        let mut compound = CompoundFile::create(file).expect("create compound storage");
+        for section in ["6PIN连接器", "12p连接端子"] {
+            compound
+                .create_storage(&format!("/{section}/"))
+                .expect("create component storage");
+            write_stream(&mut compound, &format!("/{section}/Header"), &[1, 0, 0, 0])
+                .expect("write component header");
+        }
+        compound.flush().expect("flush compound");
+        drop(compound);
+
+        let file = File::open(&path).expect("open compound file");
+        let mut compound = CompoundFile::open(file).expect("open compound file");
+        let resolved = resolve_section_keys(
+            &mut compound,
+            &logical_names,
+            &HashMap::new(),
+            &derived,
+            "Header",
+        )
+        .expect("resolve repaired component storages");
+        assert_eq!(resolved, ["6PIN连接器".to_string(), "12p连接端子".to_string()]);
+        drop(compound);
+        fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn resolves_unicode_library_names_to_misdecoded_gbk_storages() {
+        let path = temp_path("npnp_unicode_gbk_section_key", "PcbLib");
+        let logical_names = vec!["6p连接端子".to_string(), "12p连接端子".to_string()];
+        let derived = collect_sections(logical_names.iter().map(String::as_str));
+        let file = File::create(&path).expect("create compound file");
+        let mut compound = CompoundFile::create(file).expect("create compound storage");
+        for section in ["6pÁ¬½Ó¶Ë×Ó", "12pÁ¬½Ó¶Ë×Ó"] {
+            compound
+                .create_storage(&format!("/{section}/"))
+                .expect("create component storage");
+            write_stream(&mut compound, &format!("/{section}/Header"), &[1, 0, 0, 0])
+                .expect("write component header");
+        }
+        compound.flush().expect("flush compound");
+        drop(compound);
+
+        let file = File::open(&path).expect("open compound file");
+        let mut compound = CompoundFile::open(file).expect("open compound file");
+        let resolved = resolve_section_keys(
+            &mut compound,
+            &logical_names,
+            &HashMap::new(),
+            &derived,
+            "Header",
+        )
+        .expect("resolve legacy component storages");
+        assert_eq!(resolved, ["6pÁ¬½Ó¶Ë×Ó".to_string(), "12pÁ¬½Ó¶Ë×Ó".to_string()]);
         drop(compound);
         fs::remove_file(path).ok();
     }

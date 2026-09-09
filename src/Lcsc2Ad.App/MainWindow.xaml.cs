@@ -386,6 +386,7 @@ public partial class MainWindow : Window
             _showFootprintDimensions = preferences.ShowFootprintDimensions;
             FootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             QuadFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
+            CompactFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             QuadViewToggle.IsChecked = preferences.IsQuadView;
             WindowState = _standardWindowPlacement.State;
             SetAlwaysOnTop(preferences.AlwaysOnTop);
@@ -2117,6 +2118,7 @@ public partial class MainWindow : Window
         {
             FootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             QuadFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
+            CompactFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             TopFootprintDimensionsMenuItem.IsChecked = _showFootprintDimensions;
         }
         finally
@@ -2310,7 +2312,7 @@ public partial class MainWindow : Window
 
         var dialog = new Microsoft.Win32.OpenFolderDialog
         {
-            Title = "选择器件资源保存目录",
+            Title = "选择统一 AD 库所在目录",
             Multiselect = false
         };
         if (dialog.ShowDialog(this) != true)
@@ -2321,7 +2323,7 @@ public partial class MainWindow : Window
         try
         {
             var files = await _viewModel.ExportSelectedAsync(dialog.FolderName);
-            MessageBox.Show(this, $"已导出 {files.Count} 个文件到：\n{dialog.FolderName}\n\n目录中包含可直接导入 Altium Designer 的 SchLib 和 PcbLib。", "导出完成", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, $"已导出并合并 {files.Count} 个文件到：\n{dialog.FolderName}\n\n选定器件已写入该目录的 LCSC2AD.SchLib 和 LCSC2AD.PcbLib。", "导出完成", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception exception)
         {

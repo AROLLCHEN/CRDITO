@@ -169,23 +169,38 @@ public static class AltiumBridgeSerializer
         var sourceName = component.PackageName ?? $"{component.ManufacturerPartNumber}_Footprint";
         sourceName = RemoveSourcePartNumber(sourceName, component.SourcePartId);
         var associationKey = SanitizeFootprintIdentifier(sourceName);
-        if (!FootprintNameCompatibility.RequiresDisambiguation(sourceName))
+        if (FootprintNameCompatibility.RequiresDisambiguation(sourceName))
         {
-            return associationKey;
+            var model = component.ManufacturerPartNumber
+                .Replace(component.SourcePartId, string.Empty, StringComparison.OrdinalIgnoreCase)
+                .Trim(' ', '_', '-', '.');
+            if (!string.IsNullOrWhiteSpace(model))
+            {
+                var modelKey = SanitizeFootprintIdentifier(model);
+                if (!associationKey.EndsWith(modelKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    associationKey = CombineCompatibilityIdentifier(associationKey, modelKey);
+                }
+            }
         }
 
-        var model = component.ManufacturerPartNumber
-            .Replace(component.SourcePartId, string.Empty, StringComparison.OrdinalIgnoreCase)
-            .Trim(' ', '_', '-', '.');
-        var suffix = string.IsNullOrWhiteSpace(model)
-            ? $"MODEL-{component.ContentHash[..Math.Min(8, component.ContentHash.Length)]}"
-            : SanitizeFootprintIdentifier(model);
-        if (associationKey.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-        {
-            return associationKey;
-        }
+        // The PcbLib merger uses this exact model name as its component key.
+        // A normalized package title is not unique: for example, multiple
+        // connectors can legitimately be called "Connector" or normalize to
+        // the same English name while their pad geometry differs.  Replacing
+        // that shared key silently changes the footprint of an older symbol.
+        // Keep the readable package prefix, but add a stable content-derived
+        // discriminator.  It deliberately does not expose the LCSC part ID.
+        return CombineCompatibilityIdentifier(associationKey,
+            $"FP-{GetFootprintContentDiscriminator(component.ContentHash)}");
+    }
 
-        return CombineCompatibilityIdentifier(associationKey, suffix);
+    private static string GetFootprintContentDiscriminator(string contentHash)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contentHash);
+        var payload = $"LCSC2AD-FOOTPRINT-IDENTITY\0{contentHash}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)))[..8]
+            .ToLowerInvariant();
     }
 
     private static string CombineCompatibilityIdentifier(string associationKey, string suffix)
