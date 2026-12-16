@@ -26,7 +26,8 @@
       <Button Content="全选" Click="SelectAll_Click" Style="{StaticResource QuietButton}"/>
       <Button Content="取消全选" Click="Clear_Click" Style="{StaticResource QuietButton}"/>
      </StackPanel>
-     <TextBlock VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold" Text="选择器件"/>
+     <Button x:Name="RemoveQueued" DockPanel.Dock="Right" Content="移出勾选" Click="RemoveQueued_Click" Style="{StaticResource QuietButton}"/>
+     <TextBlock x:Name="ListTitle" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" Text="选择器件"/>
     </DockPanel>
     <StackPanel DockPanel.Dock="Bottom">
      <TextBlock Text="追加立创编号" FontWeight="SemiBold" Margin="0,12,0,6"/>
@@ -73,12 +74,33 @@
    </DockPanel>
    </Border>
    <Border Grid.Column="2" Style="{StaticResource Pane}">
+   <ScrollViewer VerticalScrollBarVisibility="Auto">
    <StackPanel>
-    <TextBlock Text="导出内容" FontSize="16" FontWeight="SemiBold" Margin="0,4,0,16"/>
+    <ComboBox x:Name="EdaTarget" SelectedIndex="0" Margin="0,0,0,10">
+     <ComboBoxItem Content="Altium Designer"/>
+     <ComboBoxItem Content="Cadence · OrCAD Capture / Allegro"/>
+    </ComboBox>
+    <StackPanel x:Name="AdControls">
     <CheckBox x:Name="Libraries" Content="AD 原理图库和封装库" IsChecked="True"/>
     <ComboBox x:Name="Mode" Margin="23,7,0,14" IsEnabled="{Binding IsChecked, ElementName=Libraries}">
      <ComboBoxItem Content="合并到统一库"/><ComboBoxItem Content="独立库（批量时按编号分目录）"/>
     </ComboBox>
+    </StackPanel>
+    <StackPanel x:Name="CadenceControls" Visibility="Collapsed">
+     <TextBlock Text="不编译时导出 Capture XML 和 Allegro SKILL" Margin="0,0,0,8"/>
+     <DockPanel Margin="0,0,0,8">
+      <Button DockPanel.Dock="Right" Style="{StaticResource QuietButton}" Content="更改…" Padding="6,2"
+              ToolTip="手动指定 Allegro 版本并记住路径" Click="ChooseAllegro_Click"/>
+      <CheckBox x:Name="CompileAllegro" Content="本机编译 Allegro 封装" Checked="CompileAllegro_Checked"/>
+     </DockPanel>
+     <CheckBox x:Name="DrawingOnly" Content="分目录保存 DRA / PAD（可选 STEP）" IsChecked="True"
+               IsEnabled="{Binding IsChecked, ElementName=CompileAllegro}" Margin="0,0,0,8"/>
+     <ComboBox x:Name="OlbMode" SelectedIndex="1" Margin="0,0,0,8">
+      <ComboBoxItem Content="不导出 OLB"/>
+      <ComboBoxItem Content="新建 OLB 原理图库…"/>
+      <ComboBoxItem Content="合并到已有 OLB（自动备份）…"/>
+     </ComboBox>
+    </StackPanel>
     <CheckBox x:Name="Step" Content="单独保存 STEP 模型"/>
     <CheckBox x:Name="Sources" Content="原始符号和封装文件（JSON）" Margin="0,12"/>
     <CheckBox x:Name="Keep" Content="保留 3D 模型上的立创 EDA 标志"/>
@@ -86,7 +108,7 @@
     <Grid>
      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
      <StackPanel Margin="0,0,12,0">
-      <TextBlock Text="AD 元数据语言" Margin="0,0,0,5"/>
+      <TextBlock Text="元数据语言" Margin="0,0,0,5"/>
       <ComboBox x:Name="Meta" SelectedIndex="0" IsEnabled="{Binding IsChecked, ElementName=Libraries}">
        <ComboBoxItem Content="自动（源数据）"/><ComboBoxItem Content="中文（源数据）"/><ComboBoxItem Content="英文（缺失时回退）"/>
       </ComboBox>
@@ -97,6 +119,7 @@
      </StackPanel>
     </Grid>
    </StackPanel>
+   </ScrollViewer>
    </Border>
   </Grid>
   <ProgressBar x:Name="Bar" Grid.Row="1" Height="4" Margin="16,12" BorderThickness="0" Background="{DynamicResource BorderBrush}" Foreground="{DynamicResource AccentBrush}"/>

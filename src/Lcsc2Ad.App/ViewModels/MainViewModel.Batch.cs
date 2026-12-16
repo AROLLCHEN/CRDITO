@@ -6,7 +6,9 @@ using Lcsc2Ad.Providers.Models;
 namespace Lcsc2Ad.App.ViewModels;
 
 public sealed record BatchOptions(bool Libraries, bool Separate, bool Step, bool Sources,
-    bool KeepLogo, string Language, int Parallelism, bool GroupById = false);
+    bool KeepLogo, string Language, int Parallelism, bool GroupById = false,
+    bool Cadence = false, string? AllegroPath = null, string? PadDirectory = null, string? StepDirectory = null,
+    string? OlbPath = null, bool MergeOlb = false);
 
 public sealed record BatchResult(string Id, string Notes, string? Error, string[] Files)
 {
@@ -33,6 +35,48 @@ public sealed partial class MainViewModel
         Exporting = true;
         try
         {
+            if (options.Cadence)
+            {
+                if (options.PadDirectory is { } pads)
+                {
+                    var (compiled, outputs) = await CadenceExporter.ExportDrawingPadsAsync(ids, destination, pads,
+                        options.Language, options.Parallelism, options.AllegroPath!, options.StepDirectory, options.KeepLogo, cancellation,
+                        options.OlbPath, options.MergeOlb);
+                    var details = $"DRA：{destination}\nPAD：{pads}\n已保存 {outputs.Length} 个文件。";
+                    if (options.OlbPath != null) details += $"\nOLB：{options.OlbPath}，符号 {compiled.Symbols} 个。";
+                    if (options.StepDirectory != null)
+                    {
+                        details += $"\nSTEP：{options.StepDirectory}，缺少模型 {compiled.Missing}。";
+                        if (compiled.Kept.Length > 0) details += "\n保留原始模型：" + string.Join(", ", compiled.Kept);
+                        foreach (var note in compiled.Notes.Where(n => n.Contains("could not map STEP"))) details += "\n" + note;
+                    }
+                    for (var i = 0; i < ids.Length; i++)
+                    {
+                        var failure = compiled.Errors.GetValueOrDefault(ids[i]);
+                        results[i] = new(ids[i], i == 0 ? details : "", failure, failure == null ? outputs : []);
+                        progress?.Report(results[i]);
+                    }
+                    return results;
+                }
+                var folder = Path.Combine(destination, $"CRDITO_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..6]}");
+                var report = await CadenceExporter.ExportAsync(ids, folder, options.Language, options.Parallelism,
+                    options.Step, options.KeepLogo, options.AllegroPath, cancellation);
+                var files = Directory.GetFiles(folder, "*", SearchOption.AllDirectories);
+                var info = $"输出：{folder}\nCapture：在 File → Import → Library XML 导入 CRDITO.xml 生成 .olb。\n" +
+                    (options.AllegroPath == null ? "封装：在独立 Allegro 会话加载 CRDITO_allegro/CRDITO.il。" :
+                        $"Allegro：已编译 {report.Footprints} 个封装，目录 CRDITO_allegro。") +
+                    $"\n符号 {report.Symbols}，STEP {report.Models}，缺少模型 {report.Missing}。";
+                if (report.Kept.Length > 0) info += "\n保留原始模型：" + string.Join(", ", report.Kept);
+                var warnings = report.Notes.Where(x => x.Contains("WARNING(") || x.Contains("could not map STEP"));
+                foreach (var warning in warnings) info += "\n" + warning.Trim();
+                for (var i = 0; i < ids.Length; i++)
+                {
+                    var error = report.Errors.GetValueOrDefault(ids[i]);
+                    results[i] = new(ids[i], i == 0 ? "\n" + info : "", error, error == null ? files : []);
+                    progress?.Report(results[i]);
+                }
+                return results;
+            }
             await Parallel.ForEachAsync(Enumerable.Range(0, ids.Length), settings, async (index, token) =>
             {
                 var id = ids[index];

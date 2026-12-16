@@ -18,6 +18,7 @@ public sealed record ComponentRecord
     public string? ProductUrl { get; init; }
     public string? ProductImageUrl { get; init; }
     public long? Stock { get; init; }
+    public IReadOnlyDictionary<string, string> SearchAttributes { get; init; } = new Dictionary<string, string>();
     public DateTimeOffset MetadataUpdatedAt { get; init; }
     public DateTimeOffset? SupplyDataUpdatedAt { get; init; }
     public IReadOnlyDictionary<string, string> Parameters { get; init; } = new Dictionary<string, string>();

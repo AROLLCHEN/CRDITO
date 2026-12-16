@@ -336,7 +336,7 @@ public static class NpnpDirectLibraryExporter
         };
     }
 
-    private static async Task<(string Output, string Error)> RunBackendAsync(
+    internal static async Task<(string Output, string Error)> RunBackendAsync(
         string backend,
         string workingDirectory,
         IReadOnlyCollection<string> arguments,

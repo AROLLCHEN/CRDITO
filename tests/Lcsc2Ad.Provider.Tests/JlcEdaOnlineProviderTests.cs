@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using Lcsc2Ad.Core.Models;
 using Lcsc2Ad.Core.Providers;
 using Lcsc2Ad.Providers.Models;
 
@@ -7,6 +8,36 @@ namespace Lcsc2Ad.Provider.Tests;
 
 public sealed class JlcEdaOnlineProviderTests
 {
+    [Fact]
+    public async Task SearchFacets_CombineAlternativesWithSpecsStockAndPrice()
+    {
+        var handler = new StaticResponseHandler("""
+            {"success":true,"result":{"total":51,
+            "paramList":[{"parameterCode":"queryProductGradePlateId","parameterValueList":["品牌A$123","品牌B$456"]}],
+            "productList":[{"code":"C123","model":"R1","standard":"0603","brandName":"品牌A",
+            "device_info":{"description":"阻值:10kΩ;精度:±1%;精度:±1%;"},"stockNumber":100,
+            "priceList":[{"startNumber":1,"price":0.5},{"startNumber":10,"price":0.2}]}]}}
+            """);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://pro.lceda.cn/api/") };
+        var root = Directory.CreateTempSubdirectory("crdito-facet-");
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(root.FullName, http);
+            var page = await provider.SearchPageAsync(new SearchQuery("R1", false, false), 1, default, 50);
+            Assert.True(page.HasMore);
+            Assert.Equal(new[] { "品牌A", "品牌B" }, page.Facets["品牌"]);
+            var part = Assert.Single(page.Items);
+            var filter = new ComponentFilter(new() { ["封装"] = ["0402", "0603"], ["阻值"] = ["10kΩ"] }, 100, 0.1m, 0.2m);
+            Assert.True(filter.Matches(part));
+            Assert.False(filter.Matches(part with { Stock = 99 }));
+            Assert.False(filter.Matches(part with { PriceTiers = [] }));
+            Assert.False(filter.Matches(part with { PackageName = "0805" }));
+            Assert.False(filter.Matches(part with { SearchAttributes = new Dictionary<string,string>() }));
+            Assert.False(part.Parameters.ContainsKey("阻值"));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public void ClearCachedFiles_PreservesUnrelatedFilesAndExternalModels()
     {

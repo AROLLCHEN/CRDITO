@@ -10,17 +10,14 @@ using Lcsc2Ad.Core.Versioning;
 using Lcsc2Ad.Ipc;
 using Lcsc2Ad.Persistence;
 using Lcsc2Ad.Preview;
-using Lcsc2Ad.Providers.Lcsc;
 using Lcsc2Ad.Providers.Models;
 
 namespace Lcsc2Ad.App.ViewModels;
 
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
-    private const int InitialOnlineSearchPages = 5;
     private const string JlcEdaDataSourceDisplayName = "嘉立创EDA在线模型";
     private readonly AppDataPaths _paths;
-    private readonly IComponentMetadataProvider _mockProvider;
     private readonly AtomicJobWriter _jobWriter;
     private readonly ImportJobQueue _jobQueue;
     private readonly IUnifiedAltiumLibraryMerger _manualExportLibraryMerger;
@@ -33,7 +30,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly Lazy<Task> _initialization;
     private readonly string _applicationVersion = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "unknown";
     private AppSettings _settings = new();
-    private IComponentMetadataProvider? _officialProvider;
     private CancellationTokenSource? _searchCancellation;
     private CancellationTokenSource? _moreResultsCancellation;
     private CancellationTokenSource? _modelCancellation;
@@ -80,11 +76,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _jobQueue = new ImportJobQueue(_paths);
         _manualExportLibraryMerger = new NpnpUnifiedAltiumLibraryMerger();
         _jlcEdaProvider = new JlcEdaOnlineProvider(_paths.CacheModels);
-        _mockProvider = new PersistentMetadataProvider(
-            new MockMetadataProvider(),
-            _cache,
-            "Mock",
-            TimeSpan.FromHours(24));
         _initialization = new Lazy<Task>(InitializeCoreAsync, true);
         ConflictPolicies =
         [
@@ -113,7 +104,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly HashSet<string> _favorites = new(StringComparer.OrdinalIgnoreCase);
     private (ComponentRecord Part, string Text)[]? _localIndex;
     private int _indexRevision;
-    public IReadOnlyList<string> DataSources { get; } = [JlcEdaDataSourceDisplayName, LocalSource, FavoritesSource, "LCSC 官方 API"];
+    public IReadOnlyList<string> DataSources { get; } = [JlcEdaDataSourceDisplayName, LocalSource, FavoritesSource];
     public bool IsLocal => SelectedDataSource is LocalSource or FavoritesSource;
     public bool CanFavorite => CanDownloadSelected && !IsLoadingSelectedModel && HasReusableModels(SelectedComponent!);
     public string FavoriteLabel => SelectedComponent is { } part && _favorites.Contains(part.SourcePartId) ? "★ 已收藏" : "☆ 收藏";
@@ -144,6 +135,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             if (SetProperty(ref _query, value))
             {
+                ClearFilters();
+                HasSearched = false;
+                _onlineSearchKey = null;
+                _onlineSearchHasMore = false;
                 if (string.IsNullOrWhiteSpace(value) && !IsLocal)
                 {
                     ResetSearch();
@@ -163,10 +158,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             if (DataSources.Contains(value) && SetProperty(ref _selectedDataSource, value))
             {
+                ClearFilters();
                 OnPropertyChanged(nameof(IsLocal));
                 if (!IsLocal)
                 {
-                    SetProperty(ref _hasEdaModelOnly, value == JlcEdaDataSourceDisplayName, nameof(HasEdaModelOnly));
+                    SetProperty(ref _hasEdaModelOnly, true, nameof(HasEdaModelOnly));
                 }
 
                 _ = SaveSettingsSafelyAsync();
@@ -367,7 +363,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
         }
     }
-    public string PlacementButtonText => IsPlacementInProgress ? "正在放置…" : ExportFirst ? "导出 AD 库…" : "放置到 AD";
+    public string PlacementButtonText => IsPlacementInProgress ? "正在放置…" :
+        CadenceMode ? (PendingParts.Count > 0 ? $"导出清单 ({PendingParts.Count})" : "导出 Cadence…") : ExportFirst ? "导出 AD 库…" : "放置到 AD";
     public string ValidationSummary
     {
         get => _validationSummary;
@@ -546,6 +543,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public UserInterfacePreferences UserInterfacePreferences => _settings.UserInterface;
 
+    public string? AllegroExecutable => _settings.AllegroExecutable;
+
+    public async Task RememberAllegroAsync(string path)
+    {
+        _settings = _settings with { AllegroExecutable = path };
+        await SaveSettingsSafelyAsync();
+    }
+
     public Task SaveUserInterfacePreferencesAsync(UserInterfacePreferences preferences)
     {
         ArgumentNullException.ThrowIfNull(preferences);
@@ -574,25 +579,21 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             IsLoadingMore = true;
             StatusMessage = $"正在加载更多器件…（当前 {Results.Count} 条）";
-            var page = await _jlcEdaProvider.SearchPageAsync(
-                new SearchQuery(Query, InStockOnly, HasEdaModelOnly),
-                _onlineSearchPage + 1,
-                cancellation.Token);
-            if (cancellation.IsCancellationRequested || !string.Equals(key, _onlineSearchKey, StringComparison.Ordinal))
+            var before = Results.Count;
+            for (var i = 0; i < 4 && _onlineSearchHasMore && Results.Count == before; i++)
             {
-                return;
-            }
-
-            foreach (var component in page.Items)
-            {
-                if (!Results.Any(existing => string.Equals(existing.SourcePartId, component.SourcePartId, StringComparison.OrdinalIgnoreCase)))
+                var page = await _jlcEdaProvider.SearchPageAsync(
+                    new SearchQuery(Query, InStockOnly, HasEdaModelOnly),
+                    _onlineSearchPage + 1, cancellation.Token, SearchBatchSize);
+                if (cancellation.IsCancellationRequested || key != _onlineSearchKey) return;
+                foreach (var component in page.Items)
                 {
-                    Results.Add(component);
+                    if (_candidates.TryAdd(component.SourcePartId, component) && Filter.Matches(component))
+                        Results.Add(component);
                 }
+                _onlineSearchPage = page.Page;
+                _onlineSearchHasMore = page.HasMore;
             }
-
-            _onlineSearchPage = page.Page;
-            _onlineSearchHasMore = page.HasMore;
             StatusMessage = _onlineSearchHasMore
                 ? $"已加载 {Results.Count} 个器件，继续向下滚动以加载更多。"
                 : $"已加载全部 {Results.Count} 个可获取器件。";
@@ -608,8 +609,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
         finally
         {
-            IsLoadingMore = false;
-            Interlocked.CompareExchange(ref _moreResultsCancellation, null, cancellation);
+            if (Interlocked.CompareExchange(ref _moreResultsCancellation, null, cancellation) == cancellation)
+                IsLoadingMore = false;
             cancellation.Dispose();
         }
     }
@@ -709,6 +710,18 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             var index = Results.IndexOf(current);
             if (index >= 0)
             {
+                if (_candidates.TryGetValue(sourcePartId, out var row))
+                {
+                    // A cached model can predate search facets or contain stale price and stock.
+                    var enriched = bundle.Component with
+                    {
+                        SearchAttributes = row.SearchAttributes.Count > 0 ? row.SearchAttributes : bundle.Component.SearchAttributes,
+                        Stock = row.Stock, PriceTiers = row.PriceTiers,
+                        Category = row.Category, Manufacturer = row.Manufacturer, PackageName = row.PackageName
+                    };
+                    _candidates[sourcePartId] = enriched;
+                    bundle = bundle with { Component = enriched };
+                }
                 Results[index] = bundle.Component;
             }
 
@@ -810,6 +823,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _onlineSearchKey = null;
         HasSearched = true;
         IsSearching = true;
+        _candidates.Clear();
+        _facets = [];
         var stopwatch = Stopwatch.StartNew();
         try
         {
@@ -821,7 +836,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             var local = IsLocal;
             var favoritesOnly = SelectedDataSource == FavoritesSource;
             ComponentRecord? hit = null;
-            if (!local && !forceRefresh && SelectedDataSource == JlcEdaDataSourceDisplayName)
+            if (!local && !forceRefresh)
             {
                 var candidate = _localIndex?.FirstOrDefault(row =>
                     row.Part.SourcePartId.Equals(normalizedQuery, StringComparison.OrdinalIgnoreCase)).Part;
@@ -858,43 +873,30 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
             else if (hit != null)
                 result = new SearchResult(InStockOnly && !(hit.Stock > 0) ? [] : [hit]);
-            else if (SelectedDataSource == JlcEdaDataSourceDisplayName)
+            else
             {
-                var page = await _jlcEdaProvider.SearchPageAsync(searchQuery, 1, cancellation.Token);
-                var items = page.Items.ToList();
-                while (page.HasMore && page.Page < InitialOnlineSearchPages)
-                {
-                    page = await _jlcEdaProvider.SearchPageAsync(searchQuery, page.Page + 1, cancellation.Token);
-                    foreach (var component in page.Items)
-                    {
-                        if (!items.Any(existing => string.Equals(existing.SourcePartId, component.SourcePartId, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            items.Add(component);
-                        }
-                    }
-                }
-
-                result = new SearchResult(items);
+                var page = await _jlcEdaProvider.SearchPageAsync(searchQuery, 1, cancellation.Token, SearchBatchSize);
+                result = new SearchResult(page.Items);
                 if (_searchCancellation == cancellation)
                 {
+                    _facets = page.Facets;
                     _onlineSearchPage = page.Page;
                     _onlineSearchHasMore = page.HasMore;
                     _onlineSearchKey = BuildOnlineSearchKey();
                 }
-            }
-            else
-            {
-                _onlineSearchPage = 0;
-                _onlineSearchHasMore = false;
-                _onlineSearchKey = null;
-                var provider = ResolveProvider();
-                result = await provider.SearchAsync(searchQuery, cancellation.Token);
             }
             if (_searchCancellation != cancellation)
             {
                 return;
             }
 
+            foreach (var part in result.Items) _candidates.TryAdd(part.SourcePartId, part);
+            if (Filter.Count > 0 && MoreCandidates && !Candidates.Any(Filter.Matches))
+            {
+                await FindMatchesAsync(Filter, cancellation.Token);
+                if (_searchCancellation != cancellation) return;
+            }
+            result = new SearchResult(Candidates.Where(Filter.Matches).ToArray(), result.IsFromCache);
             var localStatus = $"{(local ? SelectedDataSource : LocalSource)} · {result.Items.Count} 个器件";
             if ((local || hit != null) && Results.Count == result.Items.Count &&
                 Results.Zip(result.Items).All(pair => ReferenceEquals(pair.First, pair.Second)))
@@ -907,7 +909,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
             SelectedComponent = Results.FirstOrDefault();
             StatusMessage = local || hit != null ? localStatus : $"{SelectedDataSource} 返回 {Results.Count} 个器件" +
-                            (result.IsFromCache ? "（60 秒供应数据缓存）" : "（最新请求）") +
                             (_onlineSearchHasMore ? "；向下滚动可加载更多。" : "。");
             // SelectionChanged 可能在 ItemsSource 重建期间被 WPF 合并掉，
             // 搜索流程自己再确保首个在线器件完成模型加载。
@@ -933,15 +934,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             // 新搜索已取代旧搜索，不更新界面状态。
         }
-        catch (LcscApiException exception)
-        {
-            if (_searchCancellation != cancellation) return;
-            SearchFailed = true;
-            Results.Clear();
-            SelectedComponent = null;
-            StatusMessage = $"{exception.ErrorCode}：{exception.Message}";
-            await WriteFailureLogSafelyAsync("component.search", exception.ErrorCode, exception, stopwatch.ElapsedMilliseconds);
-        }
         catch (Exception exception)
         {
             if (_searchCancellation != cancellation) return;
@@ -963,6 +955,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void ResetSearch()
     {
+        _candidates.Clear();
+        _facets = [];
         Interlocked.Exchange(ref _searchCancellation, null)?.Cancel();
         Interlocked.Exchange(ref _moreResultsCancellation, null)?.Cancel();
         Interlocked.Exchange(ref _modelCancellation, null)?.Cancel();
@@ -1317,25 +1311,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool CanPlaceInAltium() => !IsPlacementInProgress &&
         (ExportFirst ? !Exporting : CanCreateJob());
 
-    private IComponentMetadataProvider ResolveProvider()
-    {
-        if (SelectedDataSource == "Mock 离线数据")
-        {
-            return _mockProvider;
-        }
-
-        if (SelectedDataSource == JlcEdaDataSourceDisplayName)
-        {
-            return _jlcEdaProvider;
-        }
-
-        return _officialProvider ??= new PersistentMetadataProvider(
-            LcscOfficialMetadataProvider.CreateDefault(),
-            _cache,
-            "LCSC",
-            TimeSpan.FromSeconds(60));
-    }
-
     private bool IsSameSelectedComponent(string sourcePartId) =>
         string.Equals(SelectedComponent?.SourcePartId, sourcePartId, StringComparison.OrdinalIgnoreCase);
 
@@ -1355,6 +1330,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         var settings = await _settingsStore.LoadAsync();
         _settings = settings;
         _preferExport = settings.PreferExport;
+        _cadenceMode = settings.CadenceMode;
+        OnPropertyChanged(nameof(CadenceMode));
+        NotifyMode();
         OnPropertyChanged(nameof(PreferExport));
         if (!string.IsNullOrWhiteSpace(settings.LocalLibraryPath))
         {
@@ -1369,7 +1347,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _favorites.UnionWith((settings.FavoriteIds ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries));
         _selectedDataSource = DataSources.Contains(settings.SelectedSource, StringComparer.Ordinal)
             ? settings.SelectedSource
-            : DataSources[0];
+            : JlcEdaDataSourceDisplayName;
         _inStockOnly = settings.InStockOnly;
         _hasEdaModelOnly = settings.EdaModelOnly;
         _showDebugInformation = settings.ShowDebugInformation;
@@ -1410,6 +1388,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         LocalLibraryPath = _unavailableLibraryPath ?? LocalLibraryPath,
         FavoriteFoldersJson = JsonSerializer.Serialize(new FolderState(Folders.ToArray(), _categories)),
         PreferExport = PreferExport,
+        CadenceMode = CadenceMode,
         SchematicDisplay = _schematicDisplay
     };
 

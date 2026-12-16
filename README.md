@@ -18,7 +18,7 @@
     <img src="https://img.shields.io/badge/license-Proprietary-555?style=flat-square" alt="专有许可证">
   </p>
   <p>
-    <a href="https://github.com/AROLLCHEN/CRDITO/releases/download/v1.0.12/CRDITO-Setup-1.0.12-win-x64.exe"><strong>下载 CRDITO 1.0.12</strong></a>
+    <a href="https://github.com/AROLLCHEN/CRDITO/releases/download/v1.0.13/CRDITO-Setup-1.0.13-win-x64.exe"><strong>下载 CRDITO 1.0.13</strong></a>
     ·
     <a href="https://github.com/AROLLCHEN/CRDITO/releases/latest">查看发行说明</a>
   </p>

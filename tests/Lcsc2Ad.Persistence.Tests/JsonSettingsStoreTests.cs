@@ -14,6 +14,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
 
         var settings = await store.LoadAsync();
 
+        Assert.Equal("嘉立创EDA在线模型", settings.SelectedSource);
         Assert.Equal(60, settings.SupplyCacheSeconds);
         Assert.Equal(24, settings.MetadataCacheHours);
         Assert.Equal(paths.Libraries, settings.LibraryRoot, ignoreCase: true);
@@ -31,6 +32,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
         var expected = new AppSettings
         {
             SelectedSource = "LCSC",
+            AllegroExecutable = @"D:\Cadence\SPB_17.4\tools\bin\allegro.exe",
             SupplyCacheSeconds = 120,
             MetadataCacheHours = 12,
             LibraryRoot = Path.Combine(_root, "libraries"),

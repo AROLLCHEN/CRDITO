@@ -8,6 +8,29 @@ use std::{env, fs, path::Path};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all: Vec<_> = env::args().skip(1).collect();
     match all.as_slice() {
+        [mode, input, output, language, parallel, step, keep] if mode == "--cadence" => {
+            use npnp::cadence::{CadenceBatchOptions, CadenceExportOptions, export_cadence_batch};
+            use std::sync::Arc;
+            let models = Arc::new(npnp::step_model::ModelCleanup::new(keep != "keep"));
+            let options = CadenceBatchOptions {
+                ids: fs::read_to_string(input)?.lines().map(str::to_owned).collect(),
+                output: output.into(), library_name: "CRDITO".into(),
+                export: CadenceExportOptions {
+                    symbol: true, footprint: true, model_3d: step == "step",
+                    full: false, force: false,
+                },
+                english_metadata: language == "en", parallel: parallel.parse()?,
+                continue_on_error: true, append: false, models: models.clone(), progress: None,
+            };
+            let summary = tokio::runtime::Runtime::new()?.block_on(export_cadence_batch(options))?;
+            println!("{}", serde_json::json!({
+                "Errors": summary.failed_ids.iter().zip(summary.failure_details.iter()).collect::<std::collections::BTreeMap<_,_>>(),
+                "Symbols": summary.symbols_written, "Footprints": summary.footprints_written,
+                "Models": summary.models_written, "Missing": summary.models_missing,
+                "Notes": summary.notes, "Kept": models.parts_with_logo()
+            }));
+            return Ok(());
+        }
         [mode, input, output] if mode == "--clean-step" => {
             use npnp::step_logo::{strip_logo, LogoOutcome};
             let data = fs::read(input)?;

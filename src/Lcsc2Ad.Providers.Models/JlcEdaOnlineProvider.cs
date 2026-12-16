@@ -19,7 +19,10 @@ public sealed record JlcEdaSearchPage(
     IReadOnlyList<ComponentRecord> Items,
     int Page,
     int Total,
-    bool HasMore);
+    bool HasMore)
+{
+    public Dictionary<string, string[]> Facets { get; init; } = [];
+}
 
 /// <summary>
 /// 用户主动选择后使用的实验性嘉立创 EDA 在线模型源。
@@ -70,7 +73,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         return new SearchResult(page.Items);
     }
 
-    public async Task<JlcEdaSearchPage> SearchPageAsync(SearchQuery query, int page, CancellationToken cancellationToken)
+    public async Task<JlcEdaSearchPage> SearchPageAsync(SearchQuery query, int page, CancellationToken cancellationToken,
+        int pageSize = SearchPageSize)
     {
         ArgumentNullException.ThrowIfNull(query);
         ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
@@ -80,7 +84,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
 
         var keyword = query.Text.Trim();
-        using var document = await SearchProductsWithRetryAsync(keyword, cancellationToken, page).ConfigureAwait(false);
+        using var document = await SearchProductsWithRetryAsync(keyword, cancellationToken, page, pageSize).ConfigureAwait(false);
         if (!TryGetSearchProducts(document.RootElement, out var products))
         {
             return new JlcEdaSearchPage([], page, 0, false);
@@ -93,7 +97,27 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             .Where(component => !query.HasEdaModelOnly || HasModelReference(component))
             .OrderByDescending(component => string.Equals(component.SourcePartId, keyword, StringComparison.OrdinalIgnoreCase))
             .ToArray();
-        return new JlcEdaSearchPage(items, page, total, page * SearchPageSize < total);
+        var result = new JlcEdaSearchPage(items, page, total, products.GetArrayLength() > 0 && page * pageSize < total);
+        if (page == 1 && document.RootElement.GetProperty("result").TryGetProperty("paramList", out var facets)
+            && facets.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var facet in facets.EnumerateArray())
+            {
+                var key = GetString(facet, "parameterCode") switch
+                {
+                    "queryProductTypeCode" => "分类",
+                    "queryProductStandard" => "封装",
+                    "queryProductGradePlateId" => "品牌",
+                    _ => null
+                };
+                if (key == null || !facet.TryGetProperty("parameterValueList", out var values)
+                    || values.ValueKind != JsonValueKind.Array) continue;
+                result.Facets[key] = values.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String)
+                    .Select(v => System.Text.RegularExpressions.Regex.Replace(v.GetString()!, @"\$[0-9]+$", ""))
+                    .Where(v => v.Length > 0).Distinct().ToArray();
+            }
+        }
+        return result;
     }
 
     public async Task<ComponentRecord> GetDetailsAsync(string sourcePartId, CancellationToken cancellationToken) =>
@@ -513,7 +537,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         return written;
     }
 
-    private async Task<JsonDocument> SearchProductsAsync(string keyword, CancellationToken cancellationToken, int page = 1) =>
+    private async Task<JsonDocument> SearchProductsAsync(string keyword, CancellationToken cancellationToken, int page, int pageSize) =>
         await PostFormAsync(
             "eda/product/search",
             new Dictionary<string, string>
@@ -521,13 +545,13 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
                 ["keyword"] = keyword,
                 ["needAggs"] = "true",
                 ["currPage"] = page.ToString(CultureInfo.InvariantCulture),
-                ["pageSize"] = SearchPageSize.ToString(CultureInfo.InvariantCulture)
+                ["pageSize"] = pageSize.ToString(CultureInfo.InvariantCulture)
             },
             cancellationToken).ConfigureAwait(false);
 
-    private async Task<JsonDocument> SearchProductsWithRetryAsync(string keyword, CancellationToken cancellationToken, int page = 1)
+    private async Task<JsonDocument> SearchProductsWithRetryAsync(string keyword, CancellationToken cancellationToken, int page = 1, int pageSize = SearchPageSize)
     {
-        var document = await SearchProductsAsync(keyword, cancellationToken, page).ConfigureAwait(false);
+        var document = await SearchProductsAsync(keyword, cancellationToken, page, pageSize).ConfigureAwait(false);
         if (!HasNullSearchResult(document.RootElement))
         {
             return document;
@@ -535,7 +559,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
 
         document.Dispose();
         await Task.Delay(TimeSpan.FromMilliseconds(350), cancellationToken).ConfigureAwait(false);
-        return await SearchProductsAsync(keyword, cancellationToken, page).ConfigureAwait(false);
+        return await SearchProductsAsync(keyword, cancellationToken, page, pageSize).ConfigureAwait(false);
     }
 
     private async Task<ComponentResource?> TryGetComponentResourceAsync(string uuid, CancellationToken cancellationToken)
@@ -729,6 +753,24 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
     }
 
+    private static Dictionary<string,string> ReadSearchAttributes(JsonElement product)
+    {
+        var fields = new Dictionary<string,string>();
+        if (GetString(product, "JLCPCB Part Class") is { Length: > 0 } smt)
+            fields["SMT 库"] = smt switch { "Basic Part" => "基础库", "Extended Part" => "扩展库", _ => smt };
+        if (product.TryGetProperty("device_info", out var device) && device.ValueKind == JsonValueKind.Object &&
+            GetString(device, "description") is { } text)
+        {
+            foreach (var entry in text.Split([';', '；'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var pair = entry.Split([':', '：'], 2, StringSplitOptions.TrimEntries);
+                if (pair.Length == 2 && pair[0].Length is > 0 and <= 30 && pair[1].Length is > 0 and <= 120)
+                    fields.TryAdd(pair[0], pair[1]);
+            }
+        }
+        return fields;
+    }
+
     private static ComponentRecord MapSearchProduct(JsonElement product)
     {
         var code = RequiredString(product, "code");
@@ -769,6 +811,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             SourcePartId = code,
             ManufacturerPartNumber = model,
             Manufacturer = GetString(product, "brandName") ?? "未知厂商",
+            SearchAttributes = ReadSearchAttributes(product),
             Name = model,
             Description = GetString(product, "name"),
             Category = GetString(product, "catalogName"),

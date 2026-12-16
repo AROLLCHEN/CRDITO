@@ -5,7 +5,7 @@ using Lcsc2Ad.Core.Models;
 public sealed record AppSettings
 {
     public int SchemaVersion { get; init; } = 5;
-    public string SelectedSource { get; init; } = "Mock";
+    public string SelectedSource { get; init; } = "嘉立创EDA在线模型";
     public int SupplyCacheSeconds { get; init; } = 60;
     public int MetadataCacheHours { get; init; } = 24;
     public string LibraryRoot { get; init; } = Path.Combine(
@@ -22,6 +22,8 @@ public sealed record AppSettings
     public string LocalLibraryPath { get; init; } = "";
     public string FavoriteFoldersJson { get; init; } = "{}";
     public bool PreferExport { get; init; }
+    public bool CadenceMode { get; init; }
+    public string? AllegroExecutable { get; init; }
     public AltiumSchematicDisplayOptions SchematicDisplay { get; init; } = new();
     public UserInterfacePreferences UserInterface { get; init; } = new();
 }

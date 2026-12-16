@@ -68,7 +68,13 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Visibility" Value="Collapsed"/>
             <Style.Triggers>
-                <DataTrigger Binding="{Binding Query}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Tag.Text, RelativeSource={RelativeSource Self}}" Value=""/>
+                        <Condition Binding="{Binding Tag.IsKeyboardFocusWithin, RelativeSource={RelativeSource Self}}" Value="False"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Visibility" Value="Visible"/>
+                </MultiDataTrigger>
             </Style.Triggers>
         </Style>
         <Style x:Key="ClearButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
@@ -103,7 +109,6 @@
                             <DataTrigger Binding="{Binding}" Value="嘉立创EDA在线模型"><Setter TargetName="Label" Property="Text" Value="在线搜索"/></DataTrigger>
                             <DataTrigger Binding="{Binding}" Value="本地库"><Setter TargetName="Icon" Property="Text" Value="&#xE8B7;"/></DataTrigger>
                             <DataTrigger Binding="{Binding}" Value="我的收藏"><Setter TargetName="Icon" Property="Text" Value="&#xE734;"/></DataTrigger>
-                            <DataTrigger Binding="{Binding}" Value="LCSC 官方 API"><Setter TargetName="Icon" Property="Text" Value="&#xE943;"/></DataTrigger>
                             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Body" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Body" Property="Background" Value="{DynamicResource SelectionBrush}"/>
@@ -196,7 +201,40 @@
         <Border Grid.Row="0" Background="{DynamicResource MenuBarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
             <DockPanel Margin="16,0,12,0">
                 <local:BrandLogo Width="158" Height="36" Margin="0,0,-16,0" VerticalAlignment="Center"/>
-                <Border Width="1" Background="{DynamicResource BorderBrush}" Margin="0,15,16,15"/>
+                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="7"
+                        Padding="2" VerticalAlignment="Center" Margin="-18,0,14,0">
+                    <StackPanel Orientation="Horizontal" AutomationProperties.Name="工作模式">
+                        <StackPanel.Resources>
+                            <Style TargetType="RadioButton">
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+                                <Setter Property="FontSize" Value="13"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="RadioButton">
+                                            <Border x:Name="Chip" Background="Transparent" CornerRadius="5" Padding="10,0" Height="26">
+                                                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Chip" Property="Background" Value="{DynamicResource HoverBrush}"/>
+                                                </Trigger>
+                                                <Trigger Property="IsChecked" Value="True">
+                                                    <Setter TargetName="Chip" Property="Background" Value="{DynamicResource SelectionBrush}"/>
+                                                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </StackPanel.Resources>
+                        <RadioButton Content="AD" ToolTip="Altium Designer" IsChecked="{Binding AdMode, Mode=OneWay}" Click="Mode_Click" Tag="AD"/>
+                        <RadioButton Content="Cadence" ToolTip="OrCAD Capture / Allegro" IsChecked="{Binding CadenceMode, Mode=OneWay}" Click="Mode_Click" Tag="Cadence"/>
+                    </StackPanel>
+                </Border>
+                <Border Width="1" Background="{DynamicResource BorderBrush}" Margin="0,15,12,15"/>
                 <ListBox x:Name="SourceNavigation" ItemsSource="{Binding DataSources}" SelectedItem="{Binding SelectedDataSource, Mode=TwoWay}"
                          ItemContainerStyle="{StaticResource SourceTab}" IsSynchronizedWithCurrentItem="False" Background="Transparent"
                          BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
@@ -229,6 +267,7 @@
                                   Click="TopFootprintMeasureMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                     </MenuItem>
                     <MenuItem Header="库管理" Style="{StaticResource TopMenuItem}">
+                        <MenuItem Header="编辑 Capture 符号库（OLB）…" Click="EditOlb_Click" Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                         <MenuItem Header="全部器件" Tag="本地库" Click="LibrarySource_OnClick"/>
                         <MenuItem Header="我的收藏" Tag="我的收藏" Click="LibrarySource_OnClick"/>
                         <MenuItem Header="按分类查看" Tag="view" SubmenuOpened="Folders_OnOpen"><MenuItem Header="全部收藏"/></MenuItem>
@@ -245,9 +284,9 @@
                     <MenuItem Header="操作" Style="{StaticResource TopMenuItem}">
                         <MenuItem x:Name="TopImportEasyEdaMenuItem" Header="导入 EasyEDA" Uid="ImportEasyEda" Click="ImportLocalEasyEda_OnClick"
                                   PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-                        <MenuItem x:Name="TopExportAdLibraryMenuItem" Header="批量导出器件…" Uid="ExportAdLibrary" Click="DownloadResources_OnClick"
+                        <MenuItem x:Name="TopExportAdLibraryMenuItem" Header="{Binding ExportTitle}" Uid="ExportAdLibrary" Click="DownloadResources_OnClick"
                                   PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
-                        <MenuItem Header="导出方式" SubmenuOpened="ExportModeMenu_OnSubmenuOpened">
+                        <MenuItem Header="导出方式" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" SubmenuOpened="ExportModeMenu_OnSubmenuOpened">
                             <MenuItem x:Name="TopUnifiedExportModeMenuItem" Header="合并到统一库" Tag="UnifiedLibrary" IsCheckable="True"
                                       Click="ExportModeMenuItem_OnClick" />
                             <MenuItem x:Name="TopSeparateExportModeMenuItem" Header="输出单独库文件和 3D 模型" Tag="SeparateLibraries" IsCheckable="True"
@@ -335,6 +374,7 @@
                     </CheckBox.Style>
                 </CheckBox>
                 <CheckBox DockPanel.Dock="Right" Content="仅看有货" IsChecked="{Binding InStockOnly}" Margin="0,0,20,0"/>
+                <Button DockPanel.Dock="Right" Content="{Binding FilterLabel}" Click="Filter_Click" Margin="0,0,10,0" ToolTip="按品牌、分类、封装、参数和价格筛选"/>
                 <Button DockPanel.Dock="Right" Content="搜索" Command="{Binding SearchCommand}" Style="{StaticResource PrimaryButton}"
                         FontSize="14" FontWeight="SemiBold" Width="88" Margin="8,0,22,0"/>
                 <Grid>
@@ -343,8 +383,8 @@
                              ToolTip="输入后自动搜索，按 Enter 立即搜索，按 ↓ 进入结果"/>
                     <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource MutedBrush}"
                                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0" IsHitTestVisible="False"/>
-                    <TextBlock Text="搜索立创编号、型号、厂商、封装或关键词" Style="{StaticResource SearchHint}" FontSize="14" Margin="42,0,82,0" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock Text="Ctrl + F" Style="{StaticResource SearchHint}" HorizontalAlignment="Right" Margin="0,0,16,0" FontSize="12"/>
+                    <TextBlock Tag="{Binding ElementName=SearchBox}" Text="搜索立创编号、型号、厂商、封装或关键词" Style="{StaticResource SearchHint}" FontSize="14" Margin="42,0,82,0" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Tag="{Binding ElementName=SearchBox}" Text="Ctrl + F" Style="{StaticResource SearchHint}" HorizontalAlignment="Right" Margin="0,0,16,0" FontSize="12"/>
                     <Button Style="{StaticResource ClearButton}" Click="ClearSearch_OnClick"/>
                 </Grid>
             </DockPanel>
@@ -862,11 +902,11 @@
                             Visibility="{Binding ShowSeparateExport, Converter={StaticResource BooleanToVisibilityConverter}}"
                             PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"
                             ToolTip="勾选多个器件或粘贴编号批量导出"/>
-                    <ComboBox DockPanel.Dock="Right" ItemsSource="{Binding ExportModes}" SelectedItem="{Binding SelectedExportMode, Mode=TwoWay}"
+                    <ComboBox DockPanel.Dock="Right" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" ItemsSource="{Binding ExportModes}" SelectedItem="{Binding SelectedExportMode, Mode=TwoWay}"
                               Width="198" Margin="0,0,12,0" ToolTip="选择导出时的默认文件组织方式">
                         <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding DisplayName}"/></DataTemplate></ComboBox.ItemTemplate>
                     </ComboBox>
-                    <TextBlock DockPanel.Dock="Right" Text="导出方式" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" Margin="16,0,10,0"/>
+                    <TextBlock DockPanel.Dock="Right" Text="导出方式" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" Margin="16,0,10,0"/>
                     <TextBlock Text="&#xE946;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" Margin="0,0,9,0"/>
                     <TextBlock Text="{Binding DisplayStatusMessage}" ToolTip="{Binding StatusMessage}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                 </DockPanel>
@@ -998,7 +1038,6 @@
                             <TextBlock x:Name="SourceText" Text="{Binding}" TextTrimming="CharacterEllipsis"/>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding}" Value="嘉立创EDA在线模型"><Setter TargetName="SourceText" Property="Text" Value="在线搜索"/></DataTrigger>
-                                <DataTrigger Binding="{Binding}" Value="LCSC 官方 API"><Setter TargetName="SourceText" Property="Text" Value="LCSC API"/></DataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>
                     </ComboBox.ItemTemplate>
@@ -1007,12 +1046,14 @@
                 <TextBox Padding="9,0,32,0" x:Name="CompactSearchBox" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}"
                          PreviewKeyDown="SearchBox_OnKeyDown" VerticalContentAlignment="Center"
                          ToolTip="立创编号、MPN、厂商、关键词或封装" />
-                <TextBlock Text="编号或型号" Margin="11,0" Style="{StaticResource SearchHint}"/>
+                <TextBlock Tag="{Binding ElementName=CompactSearchBox}" Text="编号或型号" Margin="11,0" Style="{StaticResource SearchHint}"/>
                 <Button Style="{StaticResource ClearButton}" Click="ClearSearch_OnClick"/>
                 </Grid>
                 </DockPanel>
-                <Button Grid.Column="1" Content="搜索" Command="{Binding SearchCommand}"
-                        Style="{StaticResource PrimaryButton}" Margin="7,0,0,0" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <Button Content="{Binding FilterLabel}" Click="Filter_Click" Padding="7,0" Margin="5,0,0,0"/>
+                    <Button Content="搜索" Command="{Binding SearchCommand}" Style="{StaticResource PrimaryButton}" Margin="5,0,0,0" />
+                </StackPanel>
             </Grid>
         </Border>
 
@@ -1282,7 +1323,8 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{Binding DisplayStatusMessage}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                            Style="{StaticResource DebugElement}" />
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                <Button Grid.Column="1" Content="{Binding ModeTitle}" Click="SwitchCompactMode_Click" ToolTip="切换 AD / Cadence" HorizontalAlignment="Left" Margin="0,0,6,0"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="56,0,0,0" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <CheckBox Content="位号" IsChecked="{Binding ShowSchematicDesignator, Mode=TwoWay}"
                               Style="{StaticResource CompactSchematicOptionStyle}" ToolTip="放置时显示位号" />
                     <CheckBox Content="注释" IsChecked="{Binding ShowSchematicComment, Mode=TwoWay}"

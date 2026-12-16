@@ -2432,6 +2432,25 @@ public partial class MainWindow : Window
     private async void DownloadResources_OnClick(object sender, RoutedEventArgs e)
         => await ExportLibraryAsync();
 
+    private async void Filter_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.IsSearching || _viewModel.IsLoadingMore)
+        {
+            MessageBox.Show(this, "请等待本次搜索完成。", "条件筛选");
+            return;
+        }
+        if (!_viewModel.IsLocal && string.IsNullOrWhiteSpace(_viewModel.Query))
+        {
+            ActiveSearchBox.Focus();
+            MessageBox.Show(this, "先搜索器件或品类，例如“贴片电阻”，再选择品牌、封装和参数。", "条件筛选");
+            return;
+        }
+        if (!_viewModel.HasSearched) await _viewModel.SearchAsync();
+        if (_viewModel.IsSearching) return;
+        var dialog = new FilterWindow(_viewModel) { Owner = this };
+        if (dialog.ShowDialog() == true) await _viewModel.ApplyFiltersAsync(dialog.Result);
+    }
+
     private Task ExportLibraryAsync()
     {
         if (!_viewModel.Exporting)

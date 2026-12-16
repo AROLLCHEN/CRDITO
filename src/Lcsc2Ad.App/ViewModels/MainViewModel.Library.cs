@@ -13,7 +13,27 @@ public sealed partial class MainViewModel
     public string? LibraryWarning { get; private set; }
     private bool _preferExport, _bridgeReady;
     public Func<Task>? ExportRequested { get; set; }
-    public bool ExportFirst => PreferExport || !_bridgeReady;
+    private bool _cadenceMode;
+    public bool CadenceMode
+    {
+        get => _cadenceMode;
+        set
+        {
+            if (!SetProperty(ref _cadenceMode, value)) return;
+            NotifyMode();
+            _ = SaveSettingsSafelyAsync();
+        }
+    }
+    public bool AdMode => !CadenceMode;
+    public string ModeTitle => CadenceMode ? "Cadence" : "AD";
+    public bool ExportFirst => CadenceMode || PreferExport || !_bridgeReady;
+    public Dictionary<string,string> PendingParts { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public string ExportTitle => PendingParts.Count == 0 ? "批量导出器件…" : $"待导出器件（{PendingParts.Count}）…";
+    public void RefreshQueue()
+    {
+        OnPropertyChanged(nameof(ExportTitle));
+        OnPropertyChanged(nameof(PlacementButtonText));
+    }
     public bool ShowSeparateExport => !ExportFirst;
     public bool PreferExport
     {
@@ -30,6 +50,13 @@ public sealed partial class MainViewModel
     {
         try { EnsureAltiumPlacementExtensionReady(); _bridgeReady = true; }
         catch (ImportJobPolicyException) { _bridgeReady = false; }
+        NotifyMode();
+    }
+
+    private void NotifyMode()
+    {
+        OnPropertyChanged(nameof(AdMode));
+        OnPropertyChanged(nameof(ModeTitle));
         OnPropertyChanged(nameof(ExportFirst));
         OnPropertyChanged(nameof(ShowSeparateExport));
         OnPropertyChanged(nameof(PlacementButtonText));
