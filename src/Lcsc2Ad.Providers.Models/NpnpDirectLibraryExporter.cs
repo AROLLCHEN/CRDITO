@@ -11,7 +11,7 @@ using CorePinElectricalType = Lcsc2Ad.Core.Models.PinElectricalType;
 namespace Lcsc2Ad.Providers.Models;
 
 /// <summary>
-/// Invokes the bundled Apache-2.0 npnp backend to create Altium-compatible
+/// Invokes the bundled npnp by Ref42 backend to create Altium-compatible
 /// compound binary libraries without requiring Altium Designer to be running.
 /// </summary>
 public static class NpnpDirectLibraryExporter
@@ -76,7 +76,8 @@ public static class NpnpDirectLibraryExporter
         string? stepPath = null,
         string? componentName = null,
         string? footprintName = null,
-        AltiumSchematicDisplayOptions? schematicDisplay = null)
+        AltiumSchematicDisplayOptions? schematicDisplay = null,
+        string? linkedPcbLibraryFileName = null)
     {
         ArgumentNullException.ThrowIfNull(component);
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
@@ -86,7 +87,6 @@ public static class NpnpDirectLibraryExporter
             throw new InvalidDataException("器件必须同时包含原理图符号和 PCB 封装才能导出 AD 库。");
         }
 
-        var backend = ResolveBackendPath();
         var destination = Path.GetFullPath(destinationDirectory);
         Directory.CreateDirectory(destination);
         var staging = Path.Combine(destination, $".lcsc2ad-npnp-{Guid.NewGuid():N}");
@@ -97,9 +97,10 @@ public static class NpnpDirectLibraryExporter
         var resolvedFootprintName = string.IsNullOrWhiteSpace(footprintName)
             ? SanitizeFileName(component.PackageName ?? component.SourcePartId)
             : footprintName.Trim();
-        // Every placement is published into the persistent unified PcbLib.
-        // The SchLib data-file link must therefore be stable across imports.
-        const string linkedPcbLibraryFile = "LCSC2AD.PcbLib";
+        // Placement jobs use the persistent unified PcbLib. Standalone exports
+        // override this link so the generated SchLib remains usable beside its
+        // independent PcbLib file.
+        var linkedPcbLibraryFile = ResolveLinkedPcbLibraryFileName(linkedPcbLibraryFileName);
         var sourceMode = !string.IsNullOrWhiteSpace(symbolSourcePath) ||
                          !string.IsNullOrWhiteSpace(footprintSourcePath);
         schematicDisplay ??= new AltiumSchematicDisplayOptions();
@@ -115,6 +116,7 @@ public static class NpnpDirectLibraryExporter
             string generatedSchLib;
             string generatedPcbLib;
             string outputLog;
+            var pcbEncoder = "compat";
             if (sourceMode)
             {
                 var metadataPath = Path.Combine(staging, "schlib-metadata.json");
@@ -122,9 +124,7 @@ public static class NpnpDirectLibraryExporter
                     metadataPath,
                     JsonSerializer.Serialize(AltiumComponentMetadata.BuildParameters(component)),
                     cancellationToken).ConfigureAwait(false);
-                var schResult = await RunBackendAsync(
-                    backend,
-                    staging,
+                string[] schArguments =
                     [
                         "export-schlib-source", "--input", Path.GetFullPath(symbolSourcePath!),
                         "--component-name", resolvedComponentName,
@@ -137,8 +137,8 @@ public static class NpnpDirectLibraryExporter
                         "--show-pin-names", schematicDisplay.ShowPinNames.ToString().ToLowerInvariant(),
                         "--show-pin-numbers", schematicDisplay.ShowPinNumbers.ToString().ToLowerInvariant(),
                         "--output", staging, "--force"
-                    ],
-                    cancellationToken).ConfigureAwait(false);
+                    ];
+                (string Output, string Error) schResult = ("", "");
 
                 var pcbArguments = new List<string>
                 {
@@ -158,11 +158,28 @@ public static class NpnpDirectLibraryExporter
                     }
                 }
 
-                var pcbResult = await RunBackendAsync(
-                    backend,
-                    staging,
-                    pcbArguments,
-                    cancellationToken).ConfigureAwait(false);
+                var modern = Path.Combine(AppContext.BaseDirectory, "crdito-pcb.exe");
+                var pcbOutput = Path.Combine(staging, $"{SanitizeFileName(resolvedFootprintName)}.PcbLib");
+                (string Output, string Error) pcbResult;
+                try
+                {
+                    if (!File.Exists(modern)) throw new InvalidOperationException("Missing combined encoder");
+                    var args = new List<string> { Path.GetFullPath(footprintSourcePath!), resolvedFootprintName, pcbOutput };
+                    if (File.Exists(stepPath)) args.Add(Path.GetFullPath(stepPath));
+                    if (pcbArguments.Contains("--model-transform")) args.Add(pcbArguments[^1]);
+                    pcbResult = await RunBackendAsync(modern, staging, [..args, "--schlib", ..schArguments], cancellationToken).ConfigureAwait(false);
+                    ValidateLibraries(component, Path.Combine(staging, $"{SanitizeFileName(resolvedComponentName)}.SchLib"),
+                        pcbOutput, resolvedComponentName, resolvedFootprintName, linkedPcbLibraryFile);
+                    if (args.Count >= 4) ValidateEmbeddedStepModel(pcbOutput);
+                    pcbEncoder = "3.1.0 kurveno/npnp@75484d2 combined";
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException)
+                {
+                    pcbEncoder = "compat " + ex.Message;
+                    var backend = ResolveBackendPath();
+                    schResult = await RunBackendAsync(backend, staging, schArguments, cancellationToken).ConfigureAwait(false);
+                    pcbResult = await RunBackendAsync(backend, staging, pcbArguments, cancellationToken).ConfigureAwait(false);
+                }
                 generatedSchLib = RequireSingle(
                     staging,
                     $"{SanitizeFileName(resolvedComponentName)}.SchLib",
@@ -185,7 +202,7 @@ public static class NpnpDirectLibraryExporter
                     component.SourcePartId.Trim() + Environment.NewLine,
                     cancellationToken).ConfigureAwait(false);
                 var batchResult = await RunBackendAsync(
-                    backend,
+                    ResolveBackendPath(),
                     staging,
                     [
                         "batch", "--input", inputPath, "--output", staging, "--full", "--force",
@@ -219,7 +236,7 @@ public static class NpnpDirectLibraryExporter
                 $"{SanitizeFileName(component.SourcePartId)}.direct-export.validation.txt");
             await File.WriteAllTextAsync(
                 reportPath,
-                $"backend=npnp{Environment.NewLine}source={component.SourcePartId}{Environment.NewLine}" +
+                $"backend=npnp{Environment.NewLine}pcbEncoder={pcbEncoder}{Environment.NewLine}source={component.SourcePartId}{Environment.NewLine}" +
                 $"schlib={Path.GetFileName(targetSchLib)}{Environment.NewLine}units={counts.UnitCount}{Environment.NewLine}" +
                 $"pins={counts.PinCount}{Environment.NewLine}pcblib={Path.GetFileName(targetPcbLib)}{Environment.NewLine}" +
                 $"pads={counts.PadCount}{Environment.NewLine}embedded3d={(expectsEmbeddedStep ? "present" : "not-requested")}{Environment.NewLine}" +
@@ -240,6 +257,23 @@ public static class NpnpDirectLibraryExporter
                 Directory.Delete(staging, recursive: true);
             }
         }
+    }
+
+    private static string ResolveLinkedPcbLibraryFileName(string? requestedName)
+    {
+        if (string.IsNullOrWhiteSpace(requestedName))
+        {
+            return "LCSC2AD.PcbLib";
+        }
+
+        var fileName = Path.GetFileName(requestedName.Trim());
+        if (string.IsNullOrWhiteSpace(fileName) ||
+            !fileName.EndsWith(".PcbLib", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("独立导出的 PcbLib 文件名必须以 .PcbLib 结尾。", nameof(requestedName));
+        }
+
+        return fileName;
     }
 
     public static string ResolveBackendPath()
@@ -274,6 +308,32 @@ public static class NpnpDirectLibraryExporter
 #endif
                throw new FileNotFoundException(
                    "未找到 npnp.exe 直接写库后端。请重新构建应用或设置 LCSC2AD_NPNP_PATH。");
+    }
+
+    public static async Task<string> PrepareStepAsync(string input, string output, CancellationToken token)
+    {
+        var result = await RunBackendAsync(Path.Combine(AppContext.BaseDirectory, "crdito-pcb.exe"),
+            AppContext.BaseDirectory, ["--clean-step", input, output], token).ConfigureAwait(false);
+        return result.Output.Trim();
+    }
+
+    private sealed record EnglishMetadata(string? Description, string? Manufacturer, string? Category,
+        string? Datasheet, Dictionary<string,string> Properties);
+
+    public static async Task<ComponentRecord> EnglishAsync(ComponentRecord part, CancellationToken token)
+    {
+        var result = await RunBackendAsync(Path.Combine(AppContext.BaseDirectory, "crdito-pcb.exe"),
+            AppContext.BaseDirectory, ["--english", part.SourcePartId], token).ConfigureAwait(false);
+        var meta = JsonSerializer.Deserialize<EnglishMetadata>(result.Output) ?? throw new InvalidDataException();
+        var parameters = new Dictionary<string,string>(part.Parameters);
+        foreach (var pair in meta.Properties)
+            if (!string.IsNullOrWhiteSpace(pair.Value)) parameters[pair.Key] = pair.Value;
+        return part with
+        {
+            Description = meta.Description ?? part.Description, Category = meta.Category ?? part.Category,
+            Manufacturer = meta.Manufacturer ?? part.Manufacturer, DatasheetUrl = meta.Datasheet ?? part.DatasheetUrl,
+            Parameters = parameters
+        };
     }
 
     private static async Task<(string Output, string Error)> RunBackendAsync(
@@ -553,7 +613,7 @@ public static class NpnpDirectLibraryExporter
             !line.StartsWith("For more information, try", StringComparison.OrdinalIgnoreCase))
         .LastOrDefault() ?? "没有更多日志";
 
-    private static string SanitizeFileName(string value)
+    public static string SanitizeFileName(string value)
     {
         var invalid = Path.GetInvalidFileNameChars().ToHashSet();
         var sanitized = new string(value

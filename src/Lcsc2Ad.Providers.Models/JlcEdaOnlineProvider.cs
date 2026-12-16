@@ -104,6 +104,50 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
     /// restart. The caller owns freshness policy; this method only accepts a
     /// complete cache entry whose source files are still available.
     /// </summary>
+    public bool HasLocalFiles(ComponentRecord component)
+    {
+        var id = SanitizeFileName(component.SourcePartId.Trim().ToUpperInvariant());
+        var folder = Path.Combine(_cacheRoot, id);
+        static bool Ready(string path) => new FileInfo(path) is { Exists: true, Length: > 0 };
+        return Ready(Path.Combine(folder, $"{id}.symbol.easyeda-pro.jsonl")) &&
+               Ready(Path.Combine(folder, $"{id}.footprint.easyeda-pro.jsonl")) &&
+               (component.ThreeDModel is null ||
+                component.ThreeDModel.LocalPath is { Length: > 0 } model && Ready(model));
+    }
+
+    public void ClearCachedFiles(ComponentRecord part)
+    {
+        var id = part.SourcePartId;
+        if (part.Source != SourceName || !System.Text.RegularExpressions.Regex.IsMatch(id, @"\AC[0-9]+\z"))
+            throw new InvalidDataException("无效的本地器件编号。");
+        var directory = Path.Combine(_cacheRoot, id);
+        if (!Directory.Exists(directory)) return;
+        if (new DirectoryInfo(directory).Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException("已跳过链接目录 " + directory);
+        var names = new List<string>
+        {
+            $"{id}.symbol.easyeda-pro.jsonl", $"{id}.footprint.easyeda-pro.jsonl", $"{id}.altium-preview.json"
+        };
+        foreach (var key in new[] { "Symbol", "Footprint" })
+            if (part.Parameters.TryGetValue($"JLC EDA {key} UUID", out var uuid) && !string.IsNullOrWhiteSpace(uuid))
+                names.Add($"{id}.{key.ToLowerInvariant()}.{SanitizeFileName(uuid)}.json");
+        if (part.ThreeDModel?.LocalPath is { Length: > 0 } step &&
+            string.Equals(Path.GetDirectoryName(Path.GetFullPath(step)), directory, StringComparison.OrdinalIgnoreCase) &&
+            Path.GetFileName(step).StartsWith(id + "-", StringComparison.OrdinalIgnoreCase) &&
+            step.EndsWith(".step", StringComparison.OrdinalIgnoreCase))
+            names.Add(Path.GetFileName(step));
+        foreach (var name in names)
+        {
+            var file = new FileInfo(Path.Combine(directory, name));
+            if (file.Exists && !file.Attributes.HasFlag(FileAttributes.ReparsePoint)) file.Delete();
+        }
+    }
+
+    public void Forget(string id)
+    {
+        lock (_bundles) _bundles.Remove(id);
+    }
+
     public bool TryRestoreCachedBundle(ComponentRecord component)
     {
         ArgumentNullException.ThrowIfNull(component);
@@ -118,8 +162,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         var componentCache = Path.Combine(_cacheRoot, SanitizeFileName(normalized));
         var symbolPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.symbol.easyeda-pro.jsonl");
         var footprintPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.footprint.easyeda-pro.jsonl");
-        if (!File.Exists(symbolPath) || !File.Exists(footprintPath) ||
-            component.ThreeDModel?.LocalPath is { Length: > 0 } modelPath && !File.Exists(modelPath))
+        if (!HasLocalFiles(component))
         {
             return false;
         }
@@ -149,6 +192,12 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             }
         }
 
+        var (baseComponent, deviceUuid, attributes) = await ResolveDeviceAsync(normalized, cancellationToken).ConfigureAwait(false);
+        return await LoadDeviceAsync(normalized, baseComponent, deviceUuid, attributes, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<(ComponentRecord, string, JsonElement)> ResolveDeviceAsync(string normalized, CancellationToken cancellationToken)
+    {
         using var search = await SearchProductsWithRetryAsync(normalized, cancellationToken).ConfigureAwait(false);
         var product = GetRequiredResult(search.RootElement).GetProperty("productList").EnumerateArray()
             .FirstOrDefault(item => string.Equals(GetString(item, "code"), normalized, StringComparison.OrdinalIgnoreCase));
@@ -173,6 +222,60 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             ? attributeElement
             : throw new InvalidDataException($"器件 {normalized} 的 Device 响应缺少 attributes。");
 
+        return (baseComponent, deviceUuid, attributes.Clone());
+    }
+
+    public async Task<string?> ExportResourcesAsync(string id, ComponentRecord? cached, string directory,
+        bool sources, bool model, CancellationToken token)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"\AC[0-9]+\z"))
+            throw new ArgumentException("无效的立创编号。");
+        var root = Path.Combine(_cacheRoot, id);
+        Directory.CreateDirectory(root);
+        string? step = model && File.Exists(cached?.ThreeDModel?.LocalPath) ? cached.ThreeDModel.LocalPath : null;
+        JsonElement? attributes = null;
+        async Task<string?> Uuid(string key)
+        {
+            if (cached?.Parameters.TryGetValue("JLC EDA " + key + " UUID", out var uuid) == true &&
+                !string.IsNullOrWhiteSpace(uuid)) return uuid;
+            attributes ??= (await ResolveDeviceAsync(id, token).ConfigureAwait(false)).Item3;
+            return GetString(attributes.Value, key);
+        }
+        if (sources)
+        {
+            foreach (var key in new[] { "Symbol", "Footprint" })
+            {
+                var uuid = await Uuid(key);
+                if (string.IsNullOrWhiteSpace(uuid)) throw new InvalidDataException($"缺少 {key} UUID");
+                var file = Path.Combine(root, $"{id}.{key.ToLowerInvariant()}.{SanitizeFileName(uuid)}.json");
+                if (!File.Exists(file))
+                {
+                    var resource = await TryGetComponentResourceAsync(uuid, token).ConfigureAwait(false)
+                        ?? throw new InvalidDataException($"缺少 {key} 源数据");
+                    await WriteTextIfChangedAsync(file, resource.Raw, token).ConfigureAwait(false);
+                }
+                File.Copy(file, Path.Combine(directory, $"{id}_{key.ToLowerInvariant()}_easyeda.json"));
+            }
+        }
+        if (model && step == null)
+        {
+            var uuid = await Uuid("3D Model");
+            if (!string.IsNullOrWhiteSpace(uuid) && await TryGetComponentResourceAsync(uuid, token) is { } resource)
+            {
+                using var data = JsonDocument.Parse(resource.DataStr);
+                if (GetString(data.RootElement, "model") is { Length: > 0 } name)
+                {
+                    step = Path.Combine(root, $"{id}-{SanitizeFileName(name)}.step");
+                    await DownloadStepIfNeededAsync(new Uri(ModelRoot + Uri.EscapeDataString(name)), step, token);
+                }
+            }
+        }
+        return step;
+    }
+
+    private async Task<JlcEdaResourceBundle> LoadDeviceAsync(string normalized, ComponentRecord baseComponent,
+        string deviceUuid, JsonElement attributes, CancellationToken cancellationToken)
+    {
         var symbolUuid = GetString(attributes, "Symbol");
         var footprintUuid = GetString(attributes, "Footprint");
         var modelUuid = GetString(attributes, "3D Model");
@@ -210,6 +313,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             symbolPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.symbol.easyeda-pro.jsonl");
             if (symbolResource is not null)
             {
+                await WriteTextIfChangedAsync(Path.Combine(componentCache, $"{normalized}.symbol.{SanitizeFileName(symbolUuid)}.json"), symbolResource.Raw, cancellationToken).ConfigureAwait(false);
                 symbol = EasyEdaProParser.ParseSymbol(symbolResource.DataStr);
                 await WriteTextIfChangedAsync(symbolPath, symbolResource.DataStr, cancellationToken).ConfigureAwait(false);
                 contentHashes.Add(Sha256(symbolResource.DataStr));
@@ -234,6 +338,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             footprintPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.footprint.easyeda-pro.jsonl");
             if (footprintResource is not null)
             {
+                await WriteTextIfChangedAsync(Path.Combine(componentCache, $"{normalized}.footprint.{SanitizeFileName(footprintUuid)}.json"), footprintResource.Raw, cancellationToken).ConfigureAwait(false);
                 footprint = EasyEdaProParser.ParseFootprint(footprintResource.DataStr);
                 await WriteTextIfChangedAsync(footprintPath, footprintResource.DataStr, cancellationToken).ConfigureAwait(false);
                 contentHashes.Add(Sha256(footprintResource.DataStr));
@@ -362,7 +467,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         CancellationToken cancellationToken = default,
         string? componentName = null,
         string? footprintName = null,
-        AltiumSchematicDisplayOptions? schematicDisplay = null)
+        AltiumSchematicDisplayOptions? schematicDisplay = null,
+        bool standaloneLibraries = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
         var destination = Path.GetFullPath(destinationDirectory);
@@ -370,6 +476,12 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         var bundle = await GetBundleAsync(sourcePartId, cancellationToken).ConfigureAwait(false);
         var stem = SanitizeFileName(bundle.Component.SourcePartId);
         var written = new List<string>();
+        var resolvedFootprintName = string.IsNullOrWhiteSpace(footprintName)
+            ? SanitizeFileName(bundle.Component.PackageName ?? bundle.Component.SourcePartId)
+            : footprintName.Trim();
+        var linkedPcbLibraryFileName = standaloneLibraries
+            ? $"{SanitizeFileName(resolvedFootprintName)}.PcbLib"
+            : null;
 
         CopyResource(bundle.SymbolSourcePath, Path.Combine(destination, $"{stem}.symbol.easyeda-pro.jsonl"), written);
         CopyResource(bundle.FootprintSourcePath, Path.Combine(destination, $"{stem}.footprint.easyeda-pro.jsonl"), written);
@@ -393,7 +505,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             bundle.StepPath,
             componentName,
             footprintName,
-            schematicDisplay).ConfigureAwait(false);
+            schematicDisplay,
+            linkedPcbLibraryFileName).ConfigureAwait(false);
         written.Add(altium.SchematicLibraryPath);
         written.Add(altium.PcbLibraryPath);
         written.Add(altium.ValidationReportPath);
@@ -452,7 +565,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             GetString(resource, "title") ?? uuid,
             dataStr,
             GetString(resource, "3d_model_uuid"),
-            GetString(resource, "path"));
+            GetString(resource, "path"), resource.GetRawText());
     }
 
     private static SymbolModel? TryReadCachedSymbol(string path)
@@ -847,7 +960,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
     }
 
-    private sealed record ComponentResource(string Title, string DataStr, string? ModelFileUuid, string? ModelPath);
+    private sealed record ComponentResource(string Title, string DataStr, string? ModelFileUuid, string? ModelPath, string Raw);
 }
 
 public static class EasyEdaProParser
@@ -1005,6 +1118,12 @@ public static class EasyEdaProParser
                         var size = new SizeUm(
                             Scale(width, FootprintUnitUm),
                             Scale(height, FootprintUnitUm));
+                        var customOutline = IsCustomPadGeometry(sourceShape)
+                            ? ParseCustomPadOutline(shapeData[1])
+                            : null;
+                        var padShape = customOutline is { Count: >= 3 }
+                            ? PadShape.Custom
+                            : ToPadShape(sourceShape);
                         // EasyEDA Pro currently emits both PAD layouts in production data:
                         // older records store the drill after the copper shape (item 11), while
                         // newer through-hole records store it before the copper shape (item 9).
@@ -1025,13 +1144,14 @@ public static class EasyEdaProParser
                             center,
                             size,
                             kind,
-                            ToPadShape(sourceShape),
+                            padShape,
                             rotation,
                             hole,
                             mechanical,
                             HasCustomGeometry: IsCustomPadGeometry(sourceShape),
                             HoleRotationDegrees: hole is null ? null : drillDirection,
-                            CopperLayer: copperLayer);
+                            CopperLayer: copperLayer,
+                            CustomOutline: customOutline);
                         pads.Add(pad);
                         AddPadBounds(bounds, pad);
                         break;
@@ -1428,6 +1548,20 @@ public static class EasyEdaProParser
         }
 
         return points;
+    }
+
+    private static IReadOnlyList<PointUm>? ParseCustomPadOutline(JsonElement path)
+    {
+        var points = ReadPadPathPoints(path);
+        if (points.Count < 3)
+        {
+            return null;
+        }
+
+        var result = points
+            .Select(point => Point(point.X, point.Y, FootprintUnitUm, invertY: false))
+            .ToArray();
+        return result.Length >= 3 ? result : null;
     }
 
     private static void AddPadBounds(ICollection<PointUm> bounds, PadModel pad)

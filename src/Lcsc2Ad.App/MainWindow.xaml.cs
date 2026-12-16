@@ -123,7 +123,6 @@ public partial class MainWindow : Window
     private int _cachedFootprintMeasurementRevision = -1;
     private bool _preferencesReady;
     private bool _restoringUserInterfacePreferences;
-    private bool _normalizingResultSelection;
     private bool _shortcutSettingsOpen;
     private bool _syncingAlwaysOnTop;
     private bool _changingInterfaceMode;
@@ -146,6 +145,10 @@ public partial class MainWindow : Window
         InitializeComponent();
         _updateClient = new GitHubReleaseUpdateClient(_updateHttpClient);
         DataContext = _viewModel;
+        _viewModel.ExportRequested = ExportLibraryAsync;
+        var bridgeTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(4) };
+        bridgeTimer.Tick += (_, _) => _viewModel.RefreshBridge();
+        Activated += (_, _) => _viewModel.RefreshBridge();
         _preferencesSaveTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(500)
@@ -176,13 +179,21 @@ public partial class MainWindow : Window
         Loaded += async (_, _) =>
         {
             await _viewModel.InitializeAsync();
+            UpdateLibrarySelectionMode();
+            _viewModel.RefreshBridge();
+            bridgeTimer.Start();
+            if (_viewModel.LibraryWarning != null) MessageBox.Show(this, _viewModel.LibraryWarning, "本地库");
             RestoreUserInterfacePreferences(_viewModel.UserInterfacePreferences);
+            SyncExportModeMenuState();
             _preferencesReady = true;
+            if (_interfaceMode == InterfaceMode.Standard) SearchBox.Focus();
+            if (_viewModel.IsLocal) await _viewModel.SearchAsync();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             _ = CheckForUpdatesAsync(showCurrentVersionMessage: false);
         };
         Closed += async (_, _) =>
         {
+            bridgeTimer.Stop();
             _preferencesSaveTimer.Stop();
             _preferencesSaveTimer.Tick -= PreferencesSaveTimer_OnTick;
             _settingsMenuDismissTimer.Stop();
@@ -369,6 +380,8 @@ public partial class MainWindow : Window
             SetResultColumnVisibility(PackageNameColumn, "PackageName", preferences.ShowPackageNameColumn);
             SetResultColumnVisibility(StockColumn, "Stock", preferences.ShowStockColumn);
             SetResultColumnVisibility(PriceColumn, "Price", preferences.ShowPriceColumn);
+            if (ResultsGrid.Columns.All(c => c.Visibility != Visibility.Visible))
+                SetResultColumnVisibility(ManufacturerPartNumberColumn, "ManufacturerPartNumber", true);
             _measurementToolShortcut = NormalizeShortcut(preferences.MeasurementToolShortcut, "M");
             _quadViewShortcut = NormalizeShortcut(preferences.QuadViewShortcut, "F4");
             _symbolViewShortcut = NormalizeShortcut(preferences.SymbolViewShortcut, "1");
@@ -457,12 +470,67 @@ public partial class MainWindow : Window
         }
     }
 
+    private void Workspace_OnSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width > 0 && sender is Grid workspace)
+            ResultsPaneColumn.MaxWidth = Math.Max(ResultsPaneColumn.MinWidth,
+                e.NewSize.Width - workspace.ColumnDefinitions[1].Width.Value - 560);
+    }
+
+    private TextBox ActiveSearchBox => _interfaceMode == InterfaceMode.Compact ? CompactSearchBox : SearchBox;
+
     private async void SearchBox_OnKeyDown(object sender, KeyEventArgs e)
     {
+        if (Keyboard.Modifiers != ModifierKeys.None) return;
         if (e.Key == Key.Enter)
         {
+            e.Handled = true;
             await _viewModel.SearchAsync();
         }
+        else if (e.Key == Key.Down && _viewModel.Results.Count > 0 && !_viewModel.IsSearching)
+        {
+            e.Handled = true;
+            var item = _viewModel.SelectedComponent ?? _viewModel.Results[0];
+            if (_interfaceMode == InterfaceMode.Compact)
+            {
+                CompactResultsList.ScrollIntoView(item);
+                CompactResultsList.UpdateLayout();
+                (CompactResultsList.ItemContainerGenerator.ContainerFromItem(item) as ListBoxItem)?.Focus();
+            }
+            else
+            {
+                var column = ResultsGrid.Columns.Where(c => c.Visibility == Visibility.Visible).MinBy(c => c.DisplayIndex);
+                if (column == null) return;
+                ResultsGrid.ScrollIntoView(item, column);
+                ResultsGrid.UpdateLayout();
+                ResultsGrid.CurrentCell = new DataGridCellInfo(item, column);
+                if (column.GetCellContent(item)?.Parent is DataGridCell cell) cell.Focus();
+                else ResultsGrid.Focus();
+            }
+        }
+    }
+
+    private void ClearSearch_OnClick(object sender, RoutedEventArgs e)
+    {
+        ActiveSearchBox.Clear();
+        ActiveSearchBox.Focus();
+    }
+
+    private async void ExampleSearch_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string query }) return;
+        _viewModel.Query = query;
+        SearchBox.Focus();
+        SearchBox.SelectAll();
+        await _viewModel.SearchAsync();
+    }
+
+    private void ResultColumns_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (ResultsGrid.Resources["ResultColumnMenu"] is not ContextMenu menu) return;
+        menu.PlacementTarget = (Button)sender;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
     }
 
     private async void CheckForUpdatesMenuItem_OnClick(object sender, RoutedEventArgs e) =>
@@ -605,31 +673,12 @@ public partial class MainWindow : Window
 
     private async void Results_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_normalizingResultSelection)
-        {
-            return;
-        }
-
         if (sender is not Selector selector)
         {
             return;
         }
 
         var selectedItem = selector.SelectedItem as ComponentRecord;
-        if (selector is DataGrid grid && selectedItem is not null && grid.SelectedItems.Count != 1)
-        {
-            _normalizingResultSelection = true;
-            try
-            {
-                grid.SelectedItems.Clear();
-                grid.SelectedItem = selectedItem;
-            }
-            finally
-            {
-                _normalizingResultSelection = false;
-            }
-        }
-
         var selected = selectedItem is not null
             ? _viewModel.Results.FirstOrDefault(item =>
                 string.Equals(item.Source, selectedItem.Source, StringComparison.Ordinal) &&
@@ -1103,6 +1152,48 @@ public partial class MainWindow : Window
         StartSettingsMenuAutoDismiss();
     }
 
+    private void LibrarySource_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string source }) return;
+        _viewModel.ShowLibrary(source);
+    }
+
+    private async void Favorite_OnClick(object sender, RoutedEventArgs e)
+    {
+        try { await _viewModel.ToggleFavoriteAsync(); }
+        catch (Exception ex) { System.Windows.MessageBox.Show(this, ex.Message, "本地库"); }
+    }
+
+    private void ExportModeMenu_OnSubmenuOpened(object sender, RoutedEventArgs e)
+    {
+        SyncExportModeMenuState();
+    }
+
+    private void ExportModeMenuItem_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string value } ||
+            !Enum.TryParse<ManualExportMode>(value, ignoreCase: true, out var mode))
+        {
+            return;
+        }
+
+        var option = _viewModel.ExportModes.FirstOrDefault(candidate => candidate.Value == mode);
+        if (option is null)
+        {
+            return;
+        }
+
+        _viewModel.SelectedExportMode = option;
+        SyncExportModeMenuState();
+    }
+
+    private void SyncExportModeMenuState()
+    {
+        var mode = _viewModel.SelectedExportMode.Value;
+        TopUnifiedExportModeMenuItem.IsChecked = mode == ManualExportMode.UnifiedLibrary;
+        TopSeparateExportModeMenuItem.IsChecked = mode == ManualExportMode.SeparateLibraries;
+    }
+
     private void ShortcutSettingsMenuItem_OnClick(object sender, RoutedEventArgs e)
     {
         MeasurementShortcutTextBox.Text = ShortcutEditorText(_measurementToolShortcut);
@@ -1434,9 +1525,27 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_viewModel.IsLocal && e.Key == Key.Delete && Keyboard.Modifiers == ModifierKeys.None &&
+            (ResultsGrid.IsKeyboardFocusWithin || CompactResultsList.IsKeyboardFocusWithin) &&
+            Keyboard.FocusedElement is not TextBoxBase)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) RemoveLocal_OnClick(this, new RoutedEventArgs());
+            return;
+        }
+
         if (e.Key == Key.Escape && _footprintMeasurementToolEnabled)
         {
             SetFootprintMeasurementTool(false);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control &&
+            !ShortcutSettingsPanel.IsVisible && !CurrentShortcutBindings().Any(binding => MatchesShortcut(e, binding.Shortcut)))
+        {
+            ActiveSearchBox.Focus();
+            ActiveSearchBox.SelectAll();
             e.Handled = true;
             return;
         }
@@ -1491,7 +1600,7 @@ public partial class MainWindow : Window
             ImportLocalEasyEda_OnClick(this, new RoutedEventArgs());
             e.Handled = true;
         }
-        else if (MatchesShortcut(e, _exportAdLibraryShortcut) && _viewModel.CanDownloadSelected)
+        else if (MatchesShortcut(e, _exportAdLibraryShortcut))
         {
             DownloadResources_OnClick(this, new RoutedEventArgs());
             e.Handled = true;
@@ -1670,6 +1779,7 @@ public partial class MainWindow : Window
 
     private void ViewModel_OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.IsLocal)) UpdateLibrarySelectionMode();
         if (e.PropertyName == nameof(MainViewModel.IsPlacementInProgress))
         {
             if (_viewModel.IsPlacementInProgress)
@@ -1705,6 +1815,12 @@ public partial class MainWindow : Window
         {
             TopDebugInformationMenuItem.IsChecked = _viewModel.ShowDebugInformation;
             UpdateThreeDStatus();
+            return;
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.SelectedExportMode))
+        {
+            SyncExportModeMenuState();
             return;
         }
 
@@ -1841,6 +1957,8 @@ public partial class MainWindow : Window
         };
         if (column is not null)
         {
+            if (!isVisible && ResultsGrid.Columns.Count(c => c.Visibility == Visibility.Visible) == 1)
+                isVisible = true;
             SetResultColumnVisibility(column, columnKey, isVisible);
             ScheduleUserInterfacePreferenceSave();
         }
@@ -1885,6 +2003,7 @@ public partial class MainWindow : Window
         _cachedSymbolCanvas = null;
         _cachedFootprintCanvas = null;
         DrawPreviews();
+        QueuePreviewRedrawAfterLayout();
         await DrawThreeDPreviewAsync();
         TopQuadViewMenuItem.IsChecked = IsQuadView;
         ScheduleUserInterfacePreferenceSave();
@@ -1894,6 +2013,7 @@ public partial class MainWindow : Window
     {
         if (ReferenceEquals(e.Source, PreviewTabs))
         {
+            QueuePreviewRedrawAfterLayout();
             ScheduleUserInterfacePreferenceSave();
         }
     }
@@ -1973,6 +2093,11 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if (bytes.Length == 0)
+            {
+                SetProductPhotoPlaceholder("本地暂无实物图");
+                return;
+            }
             using var stream = new MemoryStream(bytes, writable: false);
             var bitmap = new BitmapImage();
             bitmap.BeginInit();
@@ -2046,6 +2171,7 @@ public partial class MainWindow : Window
             return await File.ReadAllBytesAsync(cachePath, cancellationToken);
         }
 
+        if (_viewModel.IsLocal) return [];
         using var response = await _productPhotoClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength is > 12 * 1024 * 1024)
@@ -2093,8 +2219,8 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
         {
             _previewRedrawQueued = false;
-            var footprintCanvas = ActiveFootprintCanvas;
-            if (footprintCanvas.ActualWidth <= 1 || footprintCanvas.ActualHeight <= 1)
+            // A single preview tab only measures its visible canvas.
+            if (!ActiveSymbolCanvas.IsVisible && !ActiveFootprintCanvas.IsVisible)
             {
                 return;
             }
@@ -2304,31 +2430,13 @@ public partial class MainWindow : Window
     }
 
     private async void DownloadResources_OnClick(object sender, RoutedEventArgs e)
+        => await ExportLibraryAsync();
+
+    private Task ExportLibraryAsync()
     {
-        if (!_viewModel.CanDownloadSelected)
-        {
-            return;
-        }
-
-        var dialog = new Microsoft.Win32.OpenFolderDialog
-        {
-            Title = "选择统一 AD 库所在目录",
-            Multiselect = false
-        };
-        if (dialog.ShowDialog(this) != true)
-        {
-            return;
-        }
-
-        try
-        {
-            var files = await _viewModel.ExportSelectedAsync(dialog.FolderName);
-            MessageBox.Show(this, $"已导出并合并 {files.Count} 个文件到：\n{dialog.FolderName}\n\n选定器件已写入该目录的 LCSC2AD.SchLib 和 LCSC2AD.PcbLib。", "导出完成", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-        catch (Exception exception)
-        {
-            MessageBox.Show(this, exception.Message, "下载失败", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
+        if (!_viewModel.Exporting)
+            new BatchExportWindow(_viewModel) { Owner = this }.ShowDialog();
+        return Task.CompletedTask;
     }
 
     private void DrawPreviews()
@@ -2761,7 +2869,7 @@ public partial class MainWindow : Window
                 Content = label,
                 Tag = view,
                 ToolTip = tooltip,
-                Padding = new Thickness(6, 1, 6, 1),
+                Padding = new Thickness(4, 1, 4, 1),
                 MinHeight = 22,
                 Margin = new Thickness(0, 0, 2, 0)
             };

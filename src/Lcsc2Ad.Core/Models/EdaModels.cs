@@ -39,7 +39,8 @@ public sealed record PadModel(
     bool IsMechanical = false,
     bool HasCustomGeometry = false,
     long? HoleRotationDegrees = null,
-    PadCopperLayer CopperLayer = PadCopperLayer.Top);
+    PadCopperLayer CopperLayer = PadCopperLayer.Top,
+    IReadOnlyList<PointUm>? CustomOutline = null);
 
 public sealed record FootprintModel(
     IReadOnlyList<PadModel> Pads,

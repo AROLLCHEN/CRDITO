@@ -11,16 +11,16 @@
     <a href="README.md">简体中文</a> · English · <a href="README.ja.md">日本語</a>
   </p>
   <p>
-    <a href="https://github.com/AROLLCHEN/CRDITO-Releases/releases/latest"><img src="https://img.shields.io/github/v/release/AROLLCHEN/CRDITO-Releases?display_name=tag&style=flat-square&color=0969da" alt="Latest release"></a>
-    <a href="https://github.com/AROLLCHEN/CRDITO-Releases/releases"><img src="https://img.shields.io/github/downloads/AROLLCHEN/CRDITO-Releases/total?style=flat-square&color=1f883d" alt="Downloads"></a>
+    <a href="https://github.com/AROLLCHEN/CRDITO/releases/latest"><img src="https://img.shields.io/github/v/release/AROLLCHEN/CRDITO?display_name=tag&style=flat-square&color=0969da" alt="Latest release"></a>
+    <a href="https://github.com/AROLLCHEN/CRDITO/releases"><img src="https://img.shields.io/github/downloads/AROLLCHEN/CRDITO/total?style=flat-square&color=1f883d" alt="Downloads"></a>
     <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square" alt="Windows 10/11">
     <img src="https://img.shields.io/badge/Altium-22%20%7C%2026-a35c00?style=flat-square" alt="Altium Designer 22/26">
     <img src="https://img.shields.io/badge/license-Proprietary-555?style=flat-square" alt="Proprietary license">
   </p>
   <p>
-    <a href="https://github.com/AROLLCHEN/CRDITO-Releases/releases/download/v1.0.11/CRDITO-Setup-1.0.11-win-x64.exe"><strong>Download CRDITO 1.0.11</strong></a>
+    <a href="https://github.com/AROLLCHEN/CRDITO/releases/download/v1.0.12/CRDITO-Setup-1.0.12-win-x64.exe"><strong>Download CRDITO 1.0.12</strong></a>
     ·
-    <a href="https://github.com/AROLLCHEN/CRDITO-Releases/releases/latest">Release notes</a>
+    <a href="https://github.com/AROLLCHEN/CRDITO/releases/latest">Release notes</a>
   </p>
 </div>
 
@@ -93,7 +93,7 @@ CRDITO is a Windows desktop tool for electronics design workflows. It converts J
 
 ## Quick start
 
-1. Download and install the latest build from [Releases](https://github.com/AROLLCHEN/CRDITO-Releases/releases/latest).
+1. Download and install the latest build from [Releases](https://github.com/AROLLCHEN/CRDITO/releases/latest).
 2. Search for a component and inspect its schematic, PCB footprint, and 3D views.
 3. Export standalone libraries, or choose **Place in AD** to start the Altium Designer placement workflow.
 
@@ -115,8 +115,8 @@ Before publishing a library, CRDITO independently reads the generated binary fil
 
 ## More information
 
-- [Versions and release notes](https://github.com/AROLLCHEN/CRDITO-Releases/releases)
-- [Issue tracker](https://github.com/AROLLCHEN/CRDITO-Releases/issues)
+- [Versions and release notes](https://github.com/AROLLCHEN/CRDITO/releases)
+- [Issue tracker](https://github.com/AROLLCHEN/CRDITO/issues)
 - [Software license](LICENSE)
 - [Third-party notices](docs/THIRD-PARTY-NOTICES.md)
 
@@ -124,6 +124,6 @@ Before publishing a library, CRDITO independently reads the generated binary fil
 
 Online component data is fetched only in response to explicit user searches. CRDITO does not perform unattended bulk crawling or bypass login and CAPTCHA controls. Users must comply with the terms of JLC, LCSC, EasyEDA, Altium Designer, and the relevant content owners.
 
-CRDITO is an independent interoperability tool and is not affiliated with, sponsored by, or endorsed by those companies. CRDITO is proprietary software. Copyright © 2026 AROLLCHEN. See [LICENSE](LICENSE) for the complete terms. The source repository remains private; official installers and update metadata are distributed only through the public [CRDITO-Releases](https://github.com/AROLLCHEN/CRDITO-Releases) repository.
+CRDITO is an independent interoperability tool and is not affiliated with, sponsored by, or endorsed by those companies. CRDITO is proprietary software. Copyright © 2026 AROLLCHEN. See [LICENSE](LICENSE) for the complete terms. [Releases](https://github.com/AROLLCHEN/CRDITO/releases) · [Third-party notices](docs/THIRD-PARTY-NOTICES.md)
 
 <p align="right"><a href="#crdito">Back to top</a></p>

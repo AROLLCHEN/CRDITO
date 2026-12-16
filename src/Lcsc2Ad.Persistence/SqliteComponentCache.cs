@@ -15,15 +15,19 @@ public sealed class SqliteComponentCache
     private static readonly Lazy<bool> NativeLibrary = new(InitializeNativeLibrary, true);
     private readonly string _connectionString;
 
-    public SqliteComponentCache(AppDataPaths paths)
+    public SqliteComponentCache(AppDataPaths paths) : this(Path.Combine(paths.Database, "lcsc2ad.db"))
     {
-        ArgumentNullException.ThrowIfNull(paths);
-        _ = NativeLibrary.Value;
         paths.EnsureCreated();
+    }
+
+    public SqliteComponentCache(string databaseFile)
+    {
+        _ = NativeLibrary.Value;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(databaseFile))!);
 
         var builder = new SqliteConnectionStringBuilder
         {
-            DataSource = Path.Combine(paths.Database, "lcsc2ad.db"),
+            DataSource = databaseFile,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Shared,
             Pooling = true
@@ -120,6 +124,25 @@ public sealed class SqliteComponentCache
         command.Parameters.AddWithValue("$contentHash", component.ContentHash);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task DeleteAsync(string source, string id) => DeleteManyAsync(source, [id]);
+
+    public async Task DeleteManyAsync(string source, IReadOnlyCollection<string> ids)
+    {
+        await using var connection = await OpenConnectionAsync(default);
+        using var transaction = connection.BeginTransaction();
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "DELETE FROM components WHERE source = $source AND source_part_id = $id";
+        command.Parameters.AddWithValue("$source", source);
+        var key = command.Parameters.Add("$id", SqliteType.Text);
+        foreach (var id in ids.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            key.Value = id;
+            await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+        }
+        transaction.Commit();
     }
 
     public async Task<CachedComponent?> GetAsync(

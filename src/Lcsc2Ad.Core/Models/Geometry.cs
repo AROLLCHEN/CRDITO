@@ -39,5 +39,6 @@ public enum PadShape
     Rectangle,
     RoundedRectangle,
     Circle,
-    Oval
+    Oval,
+    Custom
 }

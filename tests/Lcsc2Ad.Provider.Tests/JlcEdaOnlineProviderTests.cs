@@ -8,6 +8,70 @@ namespace Lcsc2Ad.Provider.Tests;
 public sealed class JlcEdaOnlineProviderTests
 {
     [Fact]
+    public void ClearCachedFiles_PreservesUnrelatedFilesAndExternalModels()
+    {
+        var root = Directory.CreateTempSubdirectory("crdito-delete-");
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(root.FullName);
+            var dir = root.CreateSubdirectory("C123").FullName;
+            var external = Path.Combine(root.FullName, "C123-other.step");
+            File.WriteAllText(external, "external");
+            var part = MockComponentFactory.CreateAll()[0] with
+            {
+                Source = JlcEdaOnlineProvider.SourceName, SourcePartId = "C123",
+                Parameters = new Dictionary<string,string> { ["JLC EDA Symbol UUID"] = "sym" },
+                ThreeDModel = new("C123-other.step", "", external)
+            };
+            foreach (var name in new[] { "C123.symbol.sym.json", "C123.symbol.easyeda-pro.jsonl",
+                "C123.altium-preview.json", "C123-other.step", "user.PcbLib", "user.SchLib" })
+                File.WriteAllText(Path.Combine(dir, name), "test");
+            provider.ClearCachedFiles(part);
+            Assert.True(File.Exists(external));
+            Assert.Equal(3, Directory.GetFiles(dir).Length);
+            provider.ClearCachedFiles(part with { ThreeDModel = new("C123-other.step", "", Path.Combine(dir, "C123-other.step")) });
+            Assert.Equal(2, Directory.GetFiles(dir).Length);
+            Assert.True(File.Exists(Path.Combine(dir, "user.PcbLib")));
+            Assert.True(File.Exists(Path.Combine(dir, "user.SchLib")));
+            Assert.Throws<InvalidDataException>(() => provider.ClearCachedFiles(part with { SourcePartId = ".." }));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task SourceOnly_PreservesRawFieldsAndReusesBothDocuments()
+    {
+        var handler = new StaticResponseHandler(
+            """{"success":true,"result":{"productList":[{"code":"C123","model":"part","hasDevice":"dev"}]}}""",
+            """{"success":true,"result":[{"attributes":{"Symbol":"sym","Footprint":"fp"}}]}""",
+            """{"success":true,"result":[{"uuid":"sym","title":"中文","dataStr":"symbol","extra":123}]}""",
+            """{"success":true,"result":[{"uuid":"fp","dataStr":"footprint"}]}""");
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://pro.lceda.cn/api/") };
+        var root = Directory.CreateTempSubdirectory("crdito-json-");
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(root.FullName, http);
+            var first = root.CreateSubdirectory("first").FullName;
+            Assert.Null(await provider.ExportResourcesAsync("C123", null, first, true, false, default));
+            Assert.Equal(2, Directory.GetFiles(first).Length);
+            Assert.Contains("\"extra\":123", File.ReadAllText(Path.Combine(first, "C123_symbol_easyeda.json")));
+            Assert.Contains("footprint", File.ReadAllText(Path.Combine(first, "C123_footprint_easyeda.json")));
+            var cached = MockComponentFactory.CreateAll()[0] with
+            {
+                SourcePartId = "C123",
+                Parameters = new Dictionary<string,string>
+                {
+                    ["JLC EDA Symbol UUID"] = "sym", ["JLC EDA Footprint UUID"] = "fp"
+                }
+            };
+            await provider.ExportResourcesAsync("C123", cached, root.CreateSubdirectory("second").FullName,
+                true, false, default);
+            Assert.Equal(4, handler.RequestCount);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task SearchAsync_ReturnsEmptyResult_WhenSuccessfulResponseContainsNullResult()
     {
         var handler = new StaticResponseHandler("""

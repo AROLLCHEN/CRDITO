@@ -1,5 +1,5 @@
 param(
-    [string]$Repository = 'AROLLCHEN/CRDITO-Releases',
+    [string]$Repository = 'AROLLCHEN/CRDITO',
     [string]$ReleaseNotes = ''
 )
 

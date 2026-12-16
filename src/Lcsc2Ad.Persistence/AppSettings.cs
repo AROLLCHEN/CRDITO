@@ -17,6 +17,11 @@ public sealed record AppSettings
     public bool ShowDebugInformation { get; init; }
     public bool DeletePlacedComponentOnEscape { get; init; } = true;
     public bool ContinuousPlacement { get; init; }
+    public string ExportMode { get; init; } = "UnifiedLibrary";
+    public string FavoriteIds { get; init; } = "";
+    public string LocalLibraryPath { get; init; } = "";
+    public string FavoriteFoldersJson { get; init; } = "{}";
+    public bool PreferExport { get; init; }
     public AltiumSchematicDisplayOptions SchematicDisplay { get; init; } = new();
     public UserInterfacePreferences UserInterface { get; init; } = new();
 }

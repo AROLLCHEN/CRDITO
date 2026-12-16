@@ -1,0 +1,120 @@
+<Window x:Class="Lcsc2Ad.App.BatchExportWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="CRDITO  ·  导出器件" Width="850" Height="654" MinWidth="780" MinHeight="602"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontSize="13" FontFamily="Segoe UI, Microsoft YaHei UI" UseLayoutRounding="True"
+ Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}">
+ <Grid Background="{DynamicResource WindowBrush}">
+  <Grid.Resources>
+   <Style x:Key="Pane" TargetType="Border">
+    <Setter Property="CornerRadius" Value="9"/>
+    <Setter Property="Padding" Value="16"/>
+    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+   </Style>
+  </Grid.Resources>
+  <Grid.RowDefinitions>
+   <RowDefinition Height="2.8*" MinHeight="348"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+  <Grid x:Name="Options" Margin="14,14,14,0">
+   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+   <Border Style="{StaticResource Pane}">
+   <DockPanel>
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+      <Button Content="全选" Click="SelectAll_Click" Style="{StaticResource QuietButton}"/>
+      <Button Content="取消全选" Click="Clear_Click" Style="{StaticResource QuietButton}"/>
+     </StackPanel>
+     <TextBlock VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold" Text="选择器件"/>
+    </DockPanel>
+    <StackPanel DockPanel.Dock="Bottom">
+     <TextBlock Text="追加立创编号" FontWeight="SemiBold" Margin="0,12,0,6"/>
+     <Grid>
+      <TextBox x:Name="Additional" Height="66" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
+      <TextBlock Text="输入或粘贴编号，用空格、逗号或换行分隔" Foreground="{DynamicResource MutedBrush}"
+                 Margin="10,8" TextWrapping="Wrap" IsHitTestVisible="False">
+       <TextBlock.Style>
+        <Style TargetType="TextBlock">
+         <Setter Property="Visibility" Value="Collapsed"/>
+         <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=Additional}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+        </Style>
+       </TextBlock.Style>
+      </TextBlock>
+     </Grid>
+    </StackPanel>
+    <Grid>
+     <TextBlock x:Name="NoResults" Text="没有可勾选的器件，请在下方粘贴编号" VerticalAlignment="Center"
+                HorizontalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+     <ListBox x:Name="Choices" ScrollViewer.HorizontalScrollBarVisibility="Disabled" BorderThickness="0">
+     <ListBox.ItemContainerStyle>
+      <Style TargetType="ListBoxItem">
+       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+       <Setter Property="Focusable" Value="False"/>
+       <Setter Property="Template">
+        <Setter.Value>
+         <ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="Row" CornerRadius="5" Background="Transparent"><ContentPresenter/></Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate>
+        </Setter.Value>
+       </Setter>
+      </Style>
+     </ListBox.ItemContainerStyle>
+     <ListBox.ItemTemplate><DataTemplate>
+      <CheckBox IsChecked="{Binding Included, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Click="Choice_Click" Margin="6,7">
+       <TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" TextTrimming="CharacterEllipsis"/>
+      </CheckBox>
+     </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+    </Grid>
+   </DockPanel>
+   </Border>
+   <Border Grid.Column="2" Style="{StaticResource Pane}">
+   <StackPanel>
+    <TextBlock Text="导出内容" FontSize="16" FontWeight="SemiBold" Margin="0,4,0,16"/>
+    <CheckBox x:Name="Libraries" Content="AD 原理图库和封装库" IsChecked="True"/>
+    <ComboBox x:Name="Mode" Margin="23,7,0,14" IsEnabled="{Binding IsChecked, ElementName=Libraries}">
+     <ComboBoxItem Content="合并到统一库"/><ComboBoxItem Content="独立库（批量时按编号分目录）"/>
+    </ComboBox>
+    <CheckBox x:Name="Step" Content="单独保存 STEP 模型"/>
+    <CheckBox x:Name="Sources" Content="原始符号和封装文件（JSON）" Margin="0,12"/>
+    <CheckBox x:Name="Keep" Content="保留 3D 模型上的立创 EDA 标志"/>
+    <TextBlock Text="默认去除标志，无法安全重建时保留原模型。" Foreground="{DynamicResource MutedBrush}" Margin="23,6,0,12" FontSize="12" TextWrapping="Wrap"/>
+    <Grid>
+     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
+     <StackPanel Margin="0,0,12,0">
+      <TextBlock Text="AD 元数据语言" Margin="0,0,0,5"/>
+      <ComboBox x:Name="Meta" SelectedIndex="0" IsEnabled="{Binding IsChecked, ElementName=Libraries}">
+       <ComboBoxItem Content="自动（源数据）"/><ComboBoxItem Content="中文（源数据）"/><ComboBoxItem Content="英文（缺失时回退）"/>
+      </ComboBox>
+     </StackPanel>
+     <StackPanel Grid.Column="1">
+      <TextBlock Text="并发数" Margin="0,0,0,5"/>
+      <ComboBox x:Name="Workers"/>
+     </StackPanel>
+    </Grid>
+   </StackPanel>
+   </Border>
+  </Grid>
+  <ProgressBar x:Name="Bar" Grid.Row="1" Height="4" Margin="16,12" BorderThickness="0" Background="{DynamicResource BorderBrush}" Foreground="{DynamicResource AccentBrush}"/>
+  <Border Grid.Row="2" Style="{StaticResource Pane}" Margin="14,0,14,12" Padding="12,8">
+   <DockPanel>
+    <TextBlock DockPanel.Dock="Top" Text="导出记录" FontWeight="SemiBold" Margin="4,2,0,5"/>
+    <TextBox x:Name="Log" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="Transparent"
+             BorderThickness="0" Padding="4,2" Foreground="{DynamicResource MutedBrush}"
+             Text="重复编号只处理一次。导出独立文件时，同名文件会被覆盖。"/>
+   </DockPanel>
+  </Border>
+  <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
+  <DockPanel Margin="18,12" Height="38">
+   <Button x:Name="Start" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="选择目录并导出…" Click="Start_Click"/>
+   <Button x:Name="Stop" DockPanel.Dock="Right" Content="取消任务" Click="Stop_Click" IsEnabled="False" Margin="0,0,8,0"/>
+   <Button x:Name="Retry" DockPanel.Dock="Right" Content="重试失败项" Click="Retry_Click" IsEnabled="False" Margin="0,0,8,0"/>
+   <TextBlock x:Name="Summary" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold"/>
+  </DockPanel>
+  </Border>
+ </Grid>
+</Window>

@@ -10,6 +10,36 @@ public sealed class SqliteComponentCacheTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "lcsc2ad-tests", Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task DeleteMany_RemovesOnlyRequestedParts()
+    {
+        var cache = new SqliteComponentCache(new AppDataPaths(_root));
+        await cache.InitializeAsync();
+        var sample = MockComponentFactory.CreateAll()[0];
+        foreach (var id in new[] { "C1", "C2", "C3" })
+            await cache.UpsertAsync(sample with { SourcePartId = id }, DateTimeOffset.MaxValue);
+        await cache.DeleteManyAsync(sample.Source, ["C1", "C2", "C1"]);
+        Assert.Equal("C3", Assert.Single(await cache.SearchAsync("")).Component.SourcePartId);
+    }
+
+    [Fact]
+    public async Task Delete_OnlyAffectsSelectedLibraryAndSource()
+    {
+        var first = new SqliteComponentCache(Path.Combine(_root, "库一", ".crdito-library.db"));
+        var second = new SqliteComponentCache(Path.Combine(_root, "库二", ".crdito-library.db"));
+        var part = MockComponentFactory.CreateAll()[0];
+        foreach (var cache in new[] { first, second })
+        {
+            await cache.InitializeAsync();
+            await cache.UpsertAsync(part, DateTimeOffset.MaxValue);
+        }
+        await first.DeleteAsync("other", part.SourcePartId);
+        Assert.NotNull(await first.GetAsync(part.Source, part.SourcePartId));
+        await first.DeleteAsync(part.Source, part.SourcePartId);
+        Assert.Null(await first.GetAsync(part.Source, part.SourcePartId));
+        Assert.NotNull(await second.GetAsync(part.Source, part.SourcePartId));
+    }
+
+    [Fact]
     public async Task UpsertGetAndSearch_RoundTripsCompleteComponent()
     {
         var cache = new SqliteComponentCache(new AppDataPaths(_root));

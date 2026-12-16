@@ -1,13 +1,20 @@
 # 脱离 Altium 的库导出
 
-LCSC2AD 可在未安装、未启动 Altium Designer 的环境中直接生成二进制
-`SchLib` 和 `PcbLib`。点击“下载当前器件”后，同一目录会得到：
+转换后端基于 [npnp by Ref42](https://github.com/ref42/npnp)，对应 [kurveno/npnp 75484d2](https://github.com/kurveno/npnp/tree/75484d27e9727cbef1eacc9b6cc7366d6d1828e8)。CRDITO 在同一进程中调用定制的原理图写入器和 3.1.0 封装写入器，保留椭圆焊盘、孔金属化和 3D 定位修正。验证失败时重试兼容后端。
 
-- `<立创编号>.SchLib`：原理图符号及完整引脚信息；
-- `<立创编号>.PcbLib`：PCB 封装、焊盘、孔和顶层丝印；
+该版本受 [npnp 非商业相同方式共享许可证](../external/npnp310/LICENSE) 约束。商业用途须取得 Ref42 事先书面许可。分发修改版须保留署名、许可证和变更说明，以同一许可证免费提供修改版对应的完整源码。
+
+LCSC2AD 可在未安装、未启动 Altium Designer 的环境中直接生成二进制
+`SchLib` 和 `PcbLib`。手动导出时可在“导出方式”中选择文件组织方式：
+
+- **合并到统一库**：将当前器件追加到所选目录的 `LCSC2AD.SchLib` 和 `LCSC2AD.PcbLib`，导出目录不保留源 JSON、临时库或 STEP 文件。
+- **输出单独库文件和 3D 模型**：保留当前器件独立的 `SchLib`、`PcbLib` 和可用的 `STEP` 文件；原始 EasyEDA Pro JSON 和临时验证文件会自动清理，SchLib 内的 PCB 关联指向同目录的独立 PcbLib。
+
+独立模式下同一目录会得到：
+
+- `<器件名称>.SchLib`：原理图符号及完整引脚信息；
+- `<封装名称>.PcbLib`：PCB 封装、焊盘、孔和顶层丝印；
 - `<立创编号>.step`：独立 3D 模型；
-- `<立创编号>.validation.json`：严格回读验证报告；
-- 原始 EasyEDA Pro JSONL、统一组件 JSON 和两个 SVG 预览文件。
 
 ## 发布门禁
 

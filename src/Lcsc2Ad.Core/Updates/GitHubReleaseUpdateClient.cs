@@ -10,7 +10,7 @@ namespace Lcsc2Ad.Core.Updates;
 public sealed class GitHubReleaseUpdateClient
 {
     public const string DefaultOwner = "AROLLCHEN";
-    public const string DefaultRepository = "CRDITO-Releases";
+    public const string DefaultRepository = "CRDITO";
 
     private static readonly Regex Sha256Pattern = new(
         "(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])",

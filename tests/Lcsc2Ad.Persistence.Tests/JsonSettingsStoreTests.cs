@@ -37,6 +37,7 @@ public sealed class JsonSettingsStoreTests : IDisposable
             InStockOnly = true,
             EdaModelOnly = true,
             ShowDebugInformation = true,
+            ExportMode = "SeparateLibraries",
             UserInterface = new UserInterfacePreferences
             {
                 ThemeName = "Dark",

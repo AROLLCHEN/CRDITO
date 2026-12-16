@@ -63,6 +63,8 @@ dotnet publish (Join-Path $workspaceRoot 'src\Lcsc2Ad.App\Lcsc2Ad.App.csproj') `
     -p:PublishReadyToRun=true
 if ($LASTEXITCODE -ne 0) { throw 'Application publish failed.' }
 Assert-FileExists -Path (Join-Path $appOutput 'Lcsc2Ad.App.exe')
+Assert-FileExists -Path (Join-Path $appOutput 'crdito-pcb.exe')
+Assert-FileExists -Path (Join-Path $appOutput 'licenses\npnp310.txt')
 Assert-FileExists -Path (Join-Path $appOutput 'hostfxr.dll')
 Assert-FileExists -Path (Join-Path $appOutput 'coreclr.dll')
 

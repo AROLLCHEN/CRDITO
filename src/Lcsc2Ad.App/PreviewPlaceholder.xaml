@@ -1,0 +1,62 @@
+<UserControl x:Class="Lcsc2Ad.App.PreviewPlaceholder"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10">
+        <Grid>
+            <Border Margin="6" Opacity="0.52">
+                <Border.Background>
+                    <DrawingBrush TileMode="Tile" Viewport="0,0,20,20" ViewportUnits="Absolute"
+                                  Viewbox="0,0,20,20" ViewboxUnits="Absolute">
+                        <DrawingBrush.Drawing>
+                            <GeometryDrawing Brush="{DynamicResource ControlBorderBrush}">
+                                <GeometryDrawing.Geometry><EllipseGeometry Center="10,10" RadiusX="0.9" RadiusY="0.9"/></GeometryDrawing.Geometry>
+                            </GeometryDrawing>
+                        </DrawingBrush.Drawing>
+                    </DrawingBrush>
+                </Border.Background>
+            </Border>
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,24">
+                <Canvas Width="330" Height="164">
+                    <Canvas.Resources>
+                        <Style TargetType="Path">
+                            <Setter Property="StrokeLineJoin" Value="Round"/>
+                            <Setter Property="StrokeStartLineCap" Value="Round"/>
+                            <Setter Property="StrokeEndLineCap" Value="Round"/>
+                        </Style>
+                        <PathGeometry x:Key="Traces" Figures="M112,65 L71,42 42,42 M102,77 L69,59 12,59 M108,90 L76,90 57,101 26,101 M111,98 L69,122 50,122 M130,108 L83,135"/>
+                        <PathGeometry x:Key="Vias" Figures="M42,42 h.1 M12,59 h.1 M26,101 h.1 M50,122 h.1 M83,135 h.1"/>
+                        <PathGeometry x:Key="Pins" Figures="M105,78 l-13,7 v7 l-5,3 M115,84 l-13,7 v7 l-5,3 M125,90 l-13,7 v7 l-5,3 M135,96 l-13,7 v7 l-5,3 M145,102 l-13,7 v7 l-5,3 M155,108 l-13,7 v7 l-5,3"/>
+                    </Canvas.Resources>
+                    <Path Data="{StaticResource Traces}" Stroke="{DynamicResource SelectionBorderBrush}" StrokeThickness="1.5"/>
+                    <Path Data="{StaticResource Vias}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="6"/>
+                    <Path Data="{StaticResource Pins}" Stroke="{DynamicResource SelectionBorderBrush}" StrokeThickness="5" RenderTransform="1,0,0,-1,0,152"/>
+                    <Canvas RenderTransform="-1,0,0,1,330,0">
+                        <Path Data="{StaticResource Traces}" Stroke="{DynamicResource SelectionBorderBrush}" StrokeThickness="1.5"/>
+                        <Path Data="{StaticResource Vias}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="6"/>
+                        <Path Data="{StaticResource Pins}" Stroke="{DynamicResource SelectionBorderBrush}" StrokeThickness="5" RenderTransform="1,0,0,-1,0,152"/>
+                    </Canvas>
+                    <Path Data="M165,50 L248,98 165,146 82,98 Z" Fill="{DynamicResource SelectionBrush}"/>
+                    <Path Data="M95,68 L165,109 235,68 V88 L165,129 95,88 Z" Fill="#183D96"/>
+                    <Path Data="M165,109 L235,68 V88 L165,129 Z" Fill="#112D71"/>
+                    <Path Data="{StaticResource Pins}" Stroke="{DynamicResource SelectionBorderBrush}" StrokeThickness="5"/>
+                    <Path Data="{StaticResource Pins}" Stroke="{DynamicResource SelectionBorderBrush}" StrokeThickness="5" RenderTransform="-1,0,0,1,330,0"/>
+                    <Path Data="M165,26 L235,67 165,108 95,67 Z" Stroke="#89BAFF" StrokeThickness="1.5">
+                        <Path.Fill>
+                            <LinearGradientBrush StartPoint="0.1,0" EndPoint="0.8,1">
+                                <GradientStop Color="#69AEFF" Offset="0"/>
+                                <GradientStop Color="#235FDB" Offset="0.7"/>
+                                <GradientStop Color="#1847B3" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Path.Fill>
+                    </Path>
+                    <Path Data="M183,60 C171,53 150,55 145,64 C140,74 166,82 183,73" Stroke="White" StrokeThickness="5"/>
+                    <Ellipse Canvas.Left="172" Canvas.Top="64" Fill="#92EBFF" Width="8" Height="5"/>
+                    <Ellipse Canvas.Left="110" Canvas.Top="65" Fill="#BEDCFF" Width="7" Height="4"/>
+                </Canvas>
+                <TextBlock Text="器件预览" HorizontalAlignment="Center" FontSize="21" FontWeight="SemiBold" Margin="0,8,0,8"/>
+                <TextBlock Text="选择器件后，在这里查看原理图、PCB 封装、3D 模型和参数"
+                           Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" FontSize="14"/>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

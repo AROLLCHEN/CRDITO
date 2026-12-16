@@ -1,43 +1,43 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- Low-saturation dark palette with the same semantic keys as Light.xaml. -->
-    <Color x:Key="WindowColor">#171B1F</Color>
-    <Color x:Key="SurfaceColor">#20262B</Color>
-    <Color x:Key="SurfaceAltColor">#262D33</Color>
-    <Color x:Key="SurfaceElevatedColor">#2A3238</Color>
-    <Color x:Key="InputColor">#181D21</Color>
-    <Color x:Key="MenuBarColor">#1B2126</Color>
+    <Color x:Key="WindowColor">#101723</Color>
+    <Color x:Key="SurfaceColor">#192332</Color>
+    <Color x:Key="SurfaceAltColor">#1D293A</Color>
+    <Color x:Key="SurfaceElevatedColor">#222F43</Color>
+    <Color x:Key="InputColor">#131D2B</Color>
+    <Color x:Key="MenuBarColor">#192332</Color>
 
-    <Color x:Key="TextColor">#EDF2F5</Color>
-    <Color x:Key="MutedColor">#A6B2BA</Color>
-    <Color x:Key="DisabledTextColor">#6F7B83</Color>
+    <Color x:Key="TextColor">#EAF1FC</Color>
+    <Color x:Key="MutedColor">#A5B7CE</Color>
+    <Color x:Key="DisabledTextColor">#8C9CB3</Color>
 
-    <Color x:Key="BorderColor">#39434B</Color>
-    <Color x:Key="SubtleBorderColor">#303941</Color>
-    <Color x:Key="ControlBorderColor">#4B5963</Color>
-    <Color x:Key="GridLineColor">#303941</Color>
-    <Color x:Key="GridHeaderColor">#252C31</Color>
-    <Color x:Key="GridAlternateColor">#242A2F</Color>
-    <Color x:Key="SplitterColor">#39434B</Color>
+    <Color x:Key="BorderColor">#304055</Color>
+    <Color x:Key="SubtleBorderColor">#2C3B50</Color>
+    <Color x:Key="ControlBorderColor">#475E7D</Color>
+    <Color x:Key="GridLineColor">#2A384D</Color>
+    <Color x:Key="GridHeaderColor">#202D41</Color>
+    <Color x:Key="GridAlternateColor">#1C2738</Color>
+    <Color x:Key="SplitterColor">#354866</Color>
 
-    <Color x:Key="HoverColor">#2A3740</Color>
-    <Color x:Key="SelectionColor">#1F465C</Color>
-    <Color x:Key="SelectionBorderColor">#5798BE</Color>
-    <Color x:Key="DisabledSurfaceColor">#2A3035</Color>
+    <Color x:Key="HoverColor">#283E5B</Color>
+    <Color x:Key="SelectionColor">#23436A</Color>
+    <Color x:Key="SelectionBorderColor">#4985DC</Color>
+    <Color x:Key="DisabledSurfaceColor">#273345</Color>
 
-    <Color x:Key="AccentColor">#5FA9D6</Color>
-    <Color x:Key="AccentHoverColor">#75B8DE</Color>
-    <Color x:Key="AccentPressedColor">#438CB5</Color>
-    <Color x:Key="AccentBorderColor">#438AB4</Color>
-    <Color x:Key="AccentForegroundColor">#10212B</Color>
+    <Color x:Key="AccentColor">#86B7FF</Color>
+    <Color x:Key="AccentHoverColor">#9FC7FF</Color>
+    <Color x:Key="AccentPressedColor">#6BA9FF</Color>
+    <Color x:Key="AccentBorderColor">#86B7FF</Color>
+    <Color x:Key="AccentForegroundColor">#0A1D39</Color>
 
-    <Color x:Key="WarningColor">#F2B05E</Color>
-    <Color x:Key="ErrorColor">#FF8792</Color>
-    <Color x:Key="SuccessColor">#65CA8A</Color>
+    <Color x:Key="WarningColor">#F1B75C</Color>
+    <Color x:Key="ErrorColor">#FF8999</Color>
+    <Color x:Key="SuccessColor">#58D5AE</Color>
     <Color x:Key="ScrimColor">#99000000</Color>
     <Color x:Key="OverlaySurfaceColor">#EE20262B</Color>
     <Color x:Key="LoadingOverlayColor">#C420262B</Color>
 
     <Color x:Key="BrandTextColor">#F0F4F6</Color>
-    <Color x:Key="BrandAccentColor">#5FA9D6</Color>
+    <Color x:Key="BrandAccentColor">#86B7FF</Color>
 </ResourceDictionary>

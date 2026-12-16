@@ -13,19 +13,19 @@ public sealed class GitHubReleaseUpdateClientTests
         var digest = new string('a', 64);
         using var httpClient = new HttpClient(new DelegateHandler(request =>
         {
-            Assert.Equal("https://api.github.com/repos/AROLLCHEN/CRDITO-Releases/releases/latest", request.RequestUri?.AbsoluteUri);
+            Assert.Equal("https://api.github.com/repos/AROLLCHEN/CRDITO/releases/latest", request.RequestUri?.AbsoluteUri);
             Assert.Contains(request.Headers.UserAgent, value => value.Product?.Name == "CRDITO-Updater");
             return JsonResponse($$"""
                 {
                   "tag_name": "v1.2.0",
                   "name": "CRDITO 1.2.0",
                   "body": "更新说明",
-                  "html_url": "https://github.com/AROLLCHEN/CRDITO-Releases/releases/tag/v1.2.0",
+                  "html_url": "https://github.com/AROLLCHEN/CRDITO/releases/tag/v1.2.0",
                   "published_at": "2026-07-31T10:00:00Z",
                   "assets": [
                     {
                       "name": "CRDITO-Setup-1.2.0-win-x64.exe",
-                      "browser_download_url": "https://github.com/AROLLCHEN/CRDITO-Releases/releases/download/v1.2.0/CRDITO-Setup-1.2.0-win-x64.exe",
+                      "browser_download_url": "https://github.com/AROLLCHEN/CRDITO/releases/download/v1.2.0/CRDITO-Setup-1.2.0-win-x64.exe",
                       "size": 1234,
                       "digest": "sha256:{{digest}}"
                     }
@@ -53,7 +53,7 @@ public sealed class GitHubReleaseUpdateClientTests
         using var httpClient = new HttpClient(new DelegateHandler(_ => JsonResponse($$"""
             {
               "tag_name": "{{tag}}",
-              "html_url": "https://github.com/AROLLCHEN/CRDITO-Releases/releases/tag/{{tag}}",
+              "html_url": "https://github.com/AROLLCHEN/CRDITO/releases/tag/{{tag}}",
               "assets": []
             }
             """)));
@@ -81,7 +81,7 @@ public sealed class GitHubReleaseUpdateClientTests
                 {
                     RequestMessage = new HttpRequestMessage(
                         HttpMethod.Get,
-                        "https://github.com/AROLLCHEN/CRDITO-Releases/releases/tag/v1.0.5")
+                        "https://github.com/AROLLCHEN/CRDITO/releases/tag/v1.0.5")
                 };
             }
 
@@ -184,7 +184,7 @@ public sealed class GitHubReleaseUpdateClientTests
         "v1.1.0",
         "CRDITO 1.1.0",
         "测试更新",
-        new Uri("https://github.com/AROLLCHEN/CRDITO-Releases/releases/tag/v1.1.0"),
+        new Uri("https://github.com/AROLLCHEN/CRDITO/releases/tag/v1.1.0"),
         DateTimeOffset.UtcNow,
         "CRDITO-Setup-1.1.0-win-x64.exe",
         new Uri("https://github.com/update.exe"),

@@ -258,8 +258,9 @@ public sealed class EasyEdaProParserTests
 
         var pad = Assert.Single(footprint.Pads);
         Assert.Equal(PadKind.SurfaceMount, pad.Kind);
-        Assert.Equal(PadShape.Rectangle, pad.Shape);
+        Assert.Equal(PadShape.Custom, pad.Shape);
         Assert.True(pad.HasCustomGeometry);
+        Assert.Equal(4, pad.CustomOutline!.Count);
         Assert.Equal(new SizeUm(508, 1016), pad.Size);
         Assert.Equal(0, pad.RotationDegrees);
     }

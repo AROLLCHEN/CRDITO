@@ -11,16 +11,16 @@
     简体中文 · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a>
   </p>
   <p>
-    <a href="https://github.com/AROLLCHEN/CRDITO-Releases/releases/latest"><img src="https://img.shields.io/github/v/release/AROLLCHEN/CRDITO-Releases?display_name=tag&style=flat-square&color=0969da" alt="最新版本"></a>
-    <a href="https://github.com/AROLLCHEN/CRDITO-Releases/releases"><img src="https://img.shields.io/github/downloads/AROLLCHEN/CRDITO-Releases/total?style=flat-square&color=1f883d" alt="下载量"></a>
+    <a href="https://github.com/AROLLCHEN/CRDITO/releases/latest"><img src="https://img.shields.io/github/v/release/AROLLCHEN/CRDITO?display_name=tag&style=flat-square&color=0969da" alt="最新版本"></a>
+    <a href="https://github.com/AROLLCHEN/CRDITO/releases"><img src="https://img.shields.io/github/downloads/AROLLCHEN/CRDITO/total?style=flat-square&color=1f883d" alt="下载量"></a>
     <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?style=flat-square" alt="Windows 10/11">
     <img src="https://img.shields.io/badge/Altium-22%20%7C%2026-a35c00?style=flat-square" alt="Altium Designer 22/26">
     <img src="https://img.shields.io/badge/license-Proprietary-555?style=flat-square" alt="专有许可证">
   </p>
   <p>
-    <a href="https://github.com/AROLLCHEN/CRDITO-Releases/releases/download/v1.0.11/CRDITO-Setup-1.0.11-win-x64.exe"><strong>下载 CRDITO 1.0.11</strong></a>
+    <a href="https://github.com/AROLLCHEN/CRDITO/releases/download/v1.0.12/CRDITO-Setup-1.0.12-win-x64.exe"><strong>下载 CRDITO 1.0.12</strong></a>
     ·
-    <a href="https://github.com/AROLLCHEN/CRDITO-Releases/releases/latest">查看发行说明</a>
+    <a href="https://github.com/AROLLCHEN/CRDITO/releases/latest">查看发行说明</a>
   </p>
 </div>
 
@@ -93,7 +93,7 @@ CRDITO 是一款面向电子设计流程的 Windows 桌面工具。它将嘉立�
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/AROLLCHEN/CRDITO-Releases/releases/latest) 下载并安装最新版。
+1. 从 [Releases](https://github.com/AROLLCHEN/CRDITO/releases/latest) 下载并安装最新版。
 2. 搜索并选择器件，在原理图、PCB 封装和 3D 视图中检查结果。
 3. 导出独立库文件，或点击“放置到 AD”进入 Altium Designer 放置流程。
 
@@ -115,8 +115,8 @@ CRDITO 会在发布库文件前进行独立二进制回读。引脚缺失、编�
 
 ## 更多信息
 
-- [版本与发行说明](https://github.com/AROLLCHEN/CRDITO-Releases/releases)
-- [问题反馈](https://github.com/AROLLCHEN/CRDITO-Releases/issues)
+- [版本与发行说明](https://github.com/AROLLCHEN/CRDITO/releases)
+- [问题反馈](https://github.com/AROLLCHEN/CRDITO/issues)
 - [软件许可](LICENSE)
 - [第三方组件声明](docs/THIRD-PARTY-NOTICES.md)
 
@@ -124,6 +124,6 @@ CRDITO 会在发布库文件前进行独立二进制回读。引脚缺失、编�
 
 在线器件数据仅在用户主动查询时获取，不进行后台批量抓取，也不绕过登录或验证码。请遵守嘉立创、LCSC、EasyEDA、Altium Designer 及相关内容权利人的条款。
 
-CRDITO 是独立的互操作工具，与上述公司不存在隶属、赞助或背书关系。CRDITO 为专有软件，版权所有 © 2026 AROLLCHEN。完整条款见 [LICENSE](LICENSE)。源码仓库保持私有，官方安装包和更新元数据仅通过公开的 [CRDITO-Releases](https://github.com/AROLLCHEN/CRDITO-Releases) 仓库分发。
+CRDITO 是独立的互操作工具，与上述公司不存在隶属、赞助或背书关系。CRDITO 为专有软件，版权所有 © 2026 AROLLCHEN。完整条款见 [LICENSE](LICENSE)。[安装包与更新](https://github.com/AROLLCHEN/CRDITO/releases) · [第三方许可](docs/THIRD-PARTY-NOTICES.md)
 
 <p align="right"><a href="#crdito">返回顶部</a></p>
