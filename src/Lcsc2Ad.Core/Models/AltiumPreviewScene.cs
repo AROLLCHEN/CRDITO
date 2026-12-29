@@ -19,6 +19,12 @@ public sealed record AltiumPreviewScene
 
 public sealed record AltiumSchematicPreviewScene
 {
+    [JsonIgnore]
+    public bool HasPositionedPinLabels { get; init; }
+    // Capture stores reference and value positions per section, not per package.
+    [JsonIgnore]
+    public IReadOnlyDictionary<int, CaptureSectionFields> CaptureSections { get; init; } =
+        new Dictionary<int, CaptureSectionFields>();
     [JsonPropertyName("part_count")]
     public int PartCount { get; init; } = 1;
 
@@ -46,6 +52,8 @@ public sealed record AltiumSchematicPreviewScene
     [JsonPropertyName("labels")]
     public IReadOnlyList<AltiumPreviewLabel> Labels { get; init; } = [];
 }
+
+public sealed record CaptureSectionFields(AltiumPreviewText? Reference, AltiumPreviewText? Value);
 
 public sealed record AltiumFootprintPreviewScene
 {

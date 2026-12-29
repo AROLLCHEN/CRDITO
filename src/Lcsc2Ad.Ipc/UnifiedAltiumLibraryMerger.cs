@@ -30,20 +30,46 @@ public interface IUnifiedAltiumLibraryMerger
 /// </summary>
 public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
 {
+    // Preserve the strong validation even if a project is recreated with exactly
+    // the same names, file sizes and timestamps. Keep only links, not graphics.
+    private sealed record Link(string[] Patterns, string[] SourceHashes);
+    private sealed record LinkIndex(byte[] Hash, Dictionary<string, Link?> Symbols);
+    private LinkIndex? _lastIndex;
+
+    private Link? LookupLink(string path, string symbol)
+    {
+        using var file = File.OpenRead(path);
+        var hash = SHA256.HashData(file);
+        var existing = Volatile.Read(ref _lastIndex);
+        if (existing != null && hash.AsSpan().SequenceEqual(existing.Hash))
+            return existing.Symbols.GetValueOrDefault(symbol);
+
+        file.Position = 0;
+        var symbols = new Dictionary<string, Link?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in new SchLibReader().Read(file).Components.OfType<SchComponent>())
+        {
+            if (string.IsNullOrEmpty(part.Name)) continue;
+            var patterns = part.Implementations.OfType<SchImplementation>()
+                .Where(m => m.IsCurrent && string.Equals(m.ModelType, "PCBLIB", StringComparison.OrdinalIgnoreCase))
+                .Select(m => System.Net.WebUtility.HtmlDecode(m.ModelName) ?? "").ToArray();
+            var hashes = part.Parameters.OfType<SchParameter>().Where(p => p.Name == "Source Model Hash")
+                .Select(p => p.Value ?? "").ToArray();
+            if (!symbols.TryAdd(part.Name, new Link(patterns, hashes)))
+                symbols[part.Name] = null; // Ambiguous symbol names are not reusable.
+        }
+        Volatile.Write(ref _lastIndex, new LinkIndex(hash, symbols));
+        return symbols.GetValueOrDefault(symbol);
+    }
+
     public bool ContainsPlacement(string schematic, string pcb, string symbol, string footprint, string? sourceHash)
     {
         // A receipt identifies mutable files, not a snapshot. The project may
         // have been recreated under the same path since the last placement.
         try
         {
-            var part = ReadSchLib(schematic).Components.OfType<SchComponent>().SingleOrDefault(c =>
-                string.Equals(c.Name, symbol, StringComparison.OrdinalIgnoreCase));
-            if (part == null || !part.Implementations.OfType<SchImplementation>().Any(m =>
-                m.IsCurrent && string.Equals(m.ModelType, "PCBLIB", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(System.Net.WebUtility.HtmlDecode(m.ModelName), footprint, StringComparison.OrdinalIgnoreCase)))
-                return false;
-            if (sourceHash != null && !part.Parameters.OfType<SchParameter>().Any(p =>
-                p.Name == "Source Model Hash" && string.Equals(p.Value, sourceHash, StringComparison.OrdinalIgnoreCase)))
+            var link = LookupLink(schematic, symbol);
+            if (link == null || !link.Patterns.Contains(footprint, StringComparer.OrdinalIgnoreCase) ||
+                sourceHash != null && !link.SourceHashes.Contains(sourceHash, StringComparer.OrdinalIgnoreCase))
                 return false;
 
             // Storage aliases may be shorter than PATTERN. Read only the small

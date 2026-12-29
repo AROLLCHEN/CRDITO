@@ -69,6 +69,12 @@ public sealed class JlcEdaOnlineProviderTests
             Assert.Equal(symbol.dataStr, File.ReadAllText(bundle.SymbolSourcePath!));
             Assert.Equal(footprint.dataStr, File.ReadAllText(bundle.FootprintSourcePath!));
             Assert.Same(bundle, await provider.GetBundleAsync("C123"));
+            Assert.True(provider.MatchesSelection(row,bundle.Component));
+            Assert.False(provider.MatchesSelection(row,bundle.Component with
+            {
+                Parameters = new Dictionary<string,string>(bundle.Component.Parameters)
+                    { ["JLC EDA Footprint UUID"] = "other-footprint" }
+            }));
             Assert.Equal(partial ? 3 : 2, handler.RequestCount);
         }
         finally { root.Delete(true); }
@@ -401,6 +407,35 @@ public sealed class JlcEdaOnlineProviderTests
             Assert.Equal(cancel ? 5 : 3, handler.RequestCount);
         }
         finally { cts.Cancel(); gate.TrySetResult(); root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task RecentPages_RespectFiltersCancellationExplicitRefreshAndRemoval()
+    {
+        var handler = new StaticResponseHandler(
+            """{"success":true,"result":{"total":1,"productList":[{"code":"C123","model":"OPA"}]}}""");
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://pro.lceda.cn/api/") };
+        var root = Directory.CreateTempSubdirectory("crdito-search-");
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(root.FullName, http);
+            var query = new SearchQuery("OPA");
+            var first = await provider.SearchPageAsync(query, 1, default, 50);
+            Assert.Single(first.Items);
+            Assert.Same(first, await provider.SearchPageAsync(query with { Text=" OPA " }, 1, default, 50));
+            Assert.True(provider.HasRecentSearch(query, 50));
+            Assert.False(provider.HasRecentSearch(query, 10));
+            Assert.False(provider.HasRecentSearch(query with { InStockOnly=true }, 50));
+            Assert.False(provider.HasRecentSearch(query with { HasEdaModelOnly=true }, 50));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                provider.SearchPageAsync(query, 1, new CancellationToken(true), 50));
+            Assert.Equal(1, handler.RequestCount);
+            Assert.NotSame(first, await provider.SearchPageAsync(query with { ForceRefresh=true }, 1, default, 50));
+            Assert.Equal(2, handler.RequestCount);
+            provider.Forget("C123");
+            Assert.False(provider.HasRecentSearch(query, 50));
+        }
+        finally { root.Delete(true); }
     }
 
     private sealed class StaticResponseHandler(params string[] responses) : HttpMessageHandler

@@ -37,6 +37,7 @@ public sealed partial class MainViewModel
 
     private readonly Dictionary<string,WidthEdit> _widthEdits = new(StringComparer.OrdinalIgnoreCase);
     private bool _editingWidth;
+    internal JlcEdaOnlineProvider PreviewProvider => _jlcEdaProvider;
     private WidthEdit? WidthFor(ComponentRecord part) =>
         _widthEdits.TryGetValue(part.SourcePartId, out var edit) && edit.BaseHash == part.ContentHash ? edit : null;
 
@@ -144,14 +145,16 @@ public sealed partial class MainViewModel
         {
             var library = _library;
             var local = IsLocal;
-            var persisted = local ? await LocalPreviewAsync(selected).WaitAsync(cancellation.Token)
-                : await Task.Run(() => library.GetAsync(
-                JlcEdaOnlineProvider.SourceName, sourcePartId, cancellation.Token), cancellation.Token);
+            var persisted = local
+                ? (await LocalPreviewAsync(selected).WaitAsync(cancellation.Token))?.Component
+                : _jlcEdaProvider.RecentModel(selected) ?? (await Task.Run(() => library.GetAsync(
+                    JlcEdaOnlineProvider.SourceName, sourcePartId, cancellation.Token), cancellation.Token))?.Component;
             cancellation.Token.ThrowIfCancellationRequested();
             if (!IsSameSelectedComponent(sourcePartId)) return;
             var restoredFromCache = persisted is not null &&
-                                    HasReusableModels(persisted.Component) &&
-                                    _jlcEdaProvider.TryRestoreCachedBundle(persisted.Component);
+                                    HasReusableModels(persisted) &&
+                                    _jlcEdaProvider.MatchesSelection(selected,persisted) &&
+                                    _jlcEdaProvider.TryRestoreCachedBundle(persisted);
             if (local && !restoredFromCache)
                 throw new InvalidDataException("器件已移除或缓存不完整，请刷新本地库。");
             if (!restoredFromCache && persisted is not null)

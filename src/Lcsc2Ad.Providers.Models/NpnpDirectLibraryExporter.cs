@@ -37,13 +37,17 @@ public static class NpnpDirectLibraryExporter
             throw new FileNotFoundException("生成精确预览需要有效的原理图和封装源文件。");
         }
 
-        var backend = ResolveBackendPath();
+        var native = Path.Combine(AppContext.BaseDirectory, "crdito-pcb.exe");
+        var modern = File.Exists(native);
+        var backend = modern ? native : ResolveBackendPath();
         var fullOutputPath = Path.GetFullPath(outputPath);
         var workingDirectory = Path.GetDirectoryName(fullOutputPath) ?? Directory.GetCurrentDirectory();
         Directory.CreateDirectory(workingDirectory);
         await RunBackendAsync(
             backend,
             workingDirectory,
+            modern ? ["--native-preview", Path.GetFullPath(symbolSourcePath),
+                Path.GetFullPath(footprintSourcePath), componentName.Trim(), fullOutputPath] :
             [
                 "export-preview-source",
                 "--symbol", Path.GetFullPath(symbolSourcePath),
@@ -123,6 +127,23 @@ public static class NpnpDirectLibraryExporter
             var pcbEncoder = "compat";
             if (sourceMode)
             {
+                var amplifier = AmplifierProjection.TryLayout(component.PreviewScene?.Schematic, schematicDisplay.ShowPinNames);
+                if (amplifier != null)
+                {
+                    var raw = await File.ReadAllTextAsync(symbolSourcePath!, cancellationToken).ConfigureAwait(false);
+                    var adjusted = AmplifierProjection.WriteSource(raw, amplifier);
+                    var symbol = EasyEdaProParser.ParseSymbol(adjusted);
+                    static object Identity(SymbolPin pin) => (pin.Number, pin.Name, pin.UnitIndex,
+                        pin.Orientation, pin.ElectricalType, pin.IsVisible);
+                    if (!component.Symbol.Pins.Select(Identity).SequenceEqual(symbol.Pins.Select(Identity)))
+                        throw new InvalidDataException("运放重新排版后的引脚属性不一致，已停止导出。");
+                    symbolSourcePath = Path.Combine(staging, "amplifier.symbol.jsonl");
+                    await File.WriteAllTextAsync(symbolSourcePath, adjusted, cancellationToken).ConfigureAwait(false);
+                    component = component with { Symbol = symbol, Parameters = new Dictionary<string,string>(component.Parameters)
+                    {
+                        [AmplifierProjection.LayoutParameter]=AmplifierProjection.LayoutName
+                    } };
+                }
                 var metadataPath = Path.Combine(staging, "schlib-metadata.json");
                 await File.WriteAllTextAsync(
                     metadataPath,
@@ -138,7 +159,7 @@ public static class NpnpDirectLibraryExporter
                         "--metadata-json", metadataPath,
                         "--show-designator", schematicDisplay.ShowDesignator.ToString().ToLowerInvariant(),
                         "--show-comment", schematicDisplay.ShowComment.ToString().ToLowerInvariant(),
-                        "--show-pin-names", schematicDisplay.ShowPinNames.ToString().ToLowerInvariant(),
+                        "--show-pin-names", (schematicDisplay.ShowPinNames && amplifier == null).ToString().ToLowerInvariant(),
                         "--show-pin-numbers", schematicDisplay.ShowPinNumbers.ToString().ToLowerInvariant(),
                         "--output", staging, "--force"
                     ];

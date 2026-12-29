@@ -3,26 +3,15 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              SnapsToDevicePixels="True"
              UseLayoutRounding="True">
-    <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
-        <Grid Width="166" Height="36">
-            <Canvas Width="30" Height="30" VerticalAlignment="Center" HorizontalAlignment="Left">
-                <Canvas Width="30" Height="30" RenderTransform="1.15,0,0,1.15,-1,-2.25">
-                    <Path Stroke="{DynamicResource TextBrush}"
-                          StrokeThickness="3.1"
-                          StrokeStartLineCap="Round"
-                          StrokeEndLineCap="Round"
-                          Data="M21,9 C19.2,7.2 16.9,6.3 14.6,6.3 C9.8,6.3 6.5,10.3 6.5,15 C6.5,19.7 9.8,23.7 14.6,23.7 C16.9,23.7 19.2,22.8 21,21" />
-                    <Ellipse Width="3.6" Height="3.6" Canvas.Left="18.5" Canvas.Top="13.2"
-                             Fill="{DynamicResource BrandAccentBrush}" />
-                </Canvas>
-            </Canvas>
-            <TextBlock Text="CRDITO"
-                       Margin="41,0,0,0"
-                       VerticalAlignment="Center"
-                       FontFamily="Segoe UI Variable Display, Bahnschrift, Segoe UI"
-                       FontSize="19"
-                       FontWeight="SemiBold"
-                       Foreground="{DynamicResource TextBrush}" />
-        </Grid>
+    <Viewbox Stretch="Uniform" HorizontalAlignment="Left">
+        <Canvas Width="136" Height="32" SnapsToDevicePixels="False" UseLayoutRounding="False">
+            <Path Data="M24 9 L21.7 6.7 Q20 5 17.3 5 H12 Q9.5 5 7.8 6.7 L5.7 8.8 Q4 10.5 4 13 V19 Q4 21.5 5.7 23.2 L7.8 25.3 Q9.5 27 12 27 H17.3 Q20 27 21.7 25.3 L24 23" Stroke="{DynamicResource BrandTextBrush}"
+                  StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            <Path Data="M15 16 H28" Stroke="{DynamicResource BrandAccentBrush}"
+                  StrokeThickness="3.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            <Ellipse Width="7" Height="7" Canvas.Left="11.5" Canvas.Top="12.5" Fill="{DynamicResource BrandAccentBrush}"/>
+            <Path Data="M54 10 A7 7 0 1 0 54 22 M60 23 V9 H66 A4.2 4.2 0 0 1 66 17.4 H60 M66 17.4 L71 23 M77 9 H82 A7 7 0 0 1 82 23 H77 Z M95 9 V23 M101 9 H113 M107 9 V23 M132 16 A7 7 0 1 0 118 16 A7 7 0 1 0 132 16 Z" Stroke="{DynamicResource BrandTextBrush}"
+                  StrokeThickness="2.65" StrokeLineJoin="Round" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/>
+        </Canvas>
     </Viewbox>
 </UserControl>

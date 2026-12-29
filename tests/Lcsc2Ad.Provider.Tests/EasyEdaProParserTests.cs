@@ -41,6 +41,34 @@ public sealed class EasyEdaProParserTests
         Assert.True(symbol.Pins[0].ConnectionPoint.Y < symbol.Pins[1].ConnectionPoint.Y);
     }
 
+    [Theory]
+    [InlineData("IN", CorePinElectricalType.Passive, CorePinElectricalType.Passive)]
+    [InlineData("Passive", CorePinElectricalType.Passive, CorePinElectricalType.Passive)]
+    [InlineData("OUT", CorePinElectricalType.Input, CorePinElectricalType.Output)]
+    [InlineData("Power", CorePinElectricalType.Input, CorePinElectricalType.Power)]
+    [InlineData("IO", CorePinElectricalType.Input, CorePinElectricalType.Bidirectional)]
+    public void TwoTerminalInputsDefaultToPassiveWithoutLosingDirectedPairs(string other,
+        CorePinElectricalType first, CorePinElectricalType second)
+    {
+        var source = $$"""
+            ["PART","Pair.1",{}]
+            ["PIN","a",1,null,-15,0,10,0,null,0,0,1]
+            ["ATTR","n1","a","NUMBER","1"]
+            ["ATTR","t1","a","Pin Type","INPUT"]
+            ["PIN","b",1,null,15,0,10,180,null,0,0,1]
+            ["ATTR","n2","b","NUMBER","2"]
+            ["ATTR","t2","b","Pin Type","{{other}}"]
+            """;
+        var model = EasyEdaProParser.ParseSymbol(source);
+        Assert.Equal([first,second],model.Pins.Select(p=>p.ElectricalType));
+        Assert.Equal(["1","2"],model.Pins.Select(p=>p.Number));
+        var legacy = model with { Pins=[model.Pins[0] with {ElectricalType=CorePinElectricalType.Input},model.Pins[1]] };
+        var part=MockComponentFactory.Create0603Resistor() with { Symbol=legacy };
+        Assert.Equal(first,ComponentRecordTextNormalizer.Normalize(part).Symbol!.Pins[0].ElectricalType);
+        var multi=legacy with { UnitCount=2 };
+        Assert.Same(multi,multi.WithTerminalDefaults());
+    }
+
     [Fact]
     public void ParseSymbol_MapsEasyEdaPinTypeAliases()
     {

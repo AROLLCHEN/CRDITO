@@ -3,6 +3,16 @@
                     xmlns:system="clr-namespace:System;assembly=mscorlib"
                     xmlns:theming="clr-namespace:Lcsc2Ad.App.Theming"
                     xmlns:local="clr-namespace:Lcsc2Ad.App">
+    <DataTemplate x:Key="StudioTextIconTemplate">
+        <DockPanel>
+            <local:StudioIcon DockPanel.Dock="Right" Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}"
+                              Margin="5,0,0,0" FontSize="12" VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="StudioIconTemplate">
+        <local:StudioIcon Text="{Binding}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+    </DataTemplate>
     <!-- Stable brush proxies also update legacy StaticResource consumers at runtime. -->
     <SolidColorBrush x:Key="WindowBrush" Color="{DynamicResource WindowColor}" />
     <SolidColorBrush x:Key="SurfaceBrush" Color="{DynamicResource SurfaceColor}" />
@@ -612,11 +622,11 @@
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition x:Name="ArrowColumn" Width="14" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="MenuGlyph" Text="{TemplateBinding Icon}"
-                                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"
+                                <local:StudioIcon x:Name="MenuGlyph" Text="{TemplateBinding Icon}"
+                                           FontSize="14"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                            Foreground="{DynamicResource MutedBrush}"/>
-                                <TextBlock x:Name="CheckMark" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                <local:StudioIcon x:Name="CheckMark"
                                            Text="&#xE73E;"
                                            Foreground="{DynamicResource AccentBrush}"
                                            HorizontalAlignment="Center"

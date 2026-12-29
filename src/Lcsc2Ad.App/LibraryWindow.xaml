@@ -135,7 +135,7 @@
          <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=Search}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
         </Style></TextBlock.Style>
        </TextBlock>
-       <Button Content="×" HorizontalAlignment="Right" VerticalAlignment="Center" Width="30" ToolTip="清空搜索" Click="Clear_Click" Style="{StaticResource QuietButton}"/>
+       <Button Content="&#xE711;" ContentTemplate="{StaticResource StudioIconTemplate}" HorizontalAlignment="Right" VerticalAlignment="Center" Width="30" ToolTip="清空搜索" Click="Clear_Click" Style="{StaticResource QuietButton}"/>
       </Grid>
      </DockPanel>
      <DockPanel x:Name="CacheActions" DockPanel.Dock="Top" Margin="12,0,12,10">
@@ -148,7 +148,7 @@
         </Style>
        </Button.Style>
       </Button>
-      <Button x:Name="Move" Content="收藏分类  ▾" Padding="7,0" Click="Move_Click"/>
+      <Button x:Name="Move" Content="收藏分类" Tag="&#xE70D;" ContentTemplate="{StaticResource StudioTextIconTemplate}" Padding="7,0" Click="Move_Click"/>
       <Button x:Name="Remove" Content="移出收藏" Padding="7,0" Margin="6,0,0,0" Click="Remove_Click"/>
       <Button x:Name="Queue" Content="加入待导出" Padding="7,0" Margin="6,0,0,0" HorizontalAlignment="Left" Click="Queue_Click"/>
      </DockPanel>
@@ -194,9 +194,9 @@
                     VerticalAlignment="Center" Margin="5,0,0,0" Visibility="Collapsed" Click="Dimensions_Click"/>
       <StackPanel x:Name="UnitNavigation" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                   Visibility="Collapsed" Margin="6,0,0,0">
-       <Button x:Name="PreviousUnit" Content="◀" ToolTip="上一页" Padding="5,0" MinHeight="26" Style="{StaticResource QuietButton}" Click="PreviousUnit_Click"/>
+       <Button x:Name="PreviousUnit" Content="&#xE76B;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="上一页" Padding="5,0" MinHeight="26" Style="{StaticResource QuietButton}" Click="PreviousUnit_Click"/>
        <ComboBox x:Name="UnitChoice" ToolTip="切换原理图图页" MinHeight="26" MinWidth="72" MaxWidth="106" SelectionChanged="Unit_Changed"/>
-       <Button x:Name="NextUnit" Content="▶" ToolTip="下一页" Padding="5,0" MinHeight="26" Style="{StaticResource QuietButton}" Click="NextUnit_Click"/>
+       <Button x:Name="NextUnit" Content="&#xE76C;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="下一页" Padding="5,0" MinHeight="26" Style="{StaticResource QuietButton}" Click="NextUnit_Click"/>
       </StackPanel>
       <TextBlock x:Name="DetailTitle" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                  Text="器件详情" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>

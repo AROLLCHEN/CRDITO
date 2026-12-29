@@ -220,7 +220,7 @@ public partial class FilterWindow
             Stock.Clear();Low.Clear();High.Clear();
             _resetting=false;
             if (field!=null) _selected[field]=[value];
-            ScopeName.Text=value+"  ▾";
+            ScopeName.Text=value;
             ChangeScope.ToolTip="更换筛选范围："+value;
             DirectoryPanel.Visibility=Visibility.Collapsed;
             FilterBody.Visibility=Visibility.Visible;

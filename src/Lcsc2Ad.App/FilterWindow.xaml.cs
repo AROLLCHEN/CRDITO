@@ -43,8 +43,6 @@ public partial class FilterWindow : Window
         _initial=filter;
         _selected=filter.Choices.ToDictionary(p=>p.Key,p=>p.Value.ToHashSet());
         InitializeComponent();
-        Width=Math.Min(Width,SystemParameters.WorkArea.Width-24);
-        Height=Math.Min(Height,SystemParameters.WorkArea.Height-24);
         Supply.Visibility=supply?Visibility.Visible:Visibility.Collapsed;
         HasStock.IsChecked=filter.Stock==1;
         Stock.Text=filter.Stock==1?"":filter.Stock?.ToString() ?? "";
@@ -60,7 +58,7 @@ public partial class FilterWindow : Window
         if(vm is {IsLocal:false})
         {
             ChangeScope.Visibility=Visibility.Visible;
-            ScopeName.Text=vm.Query.Trim()+"  ▾";
+            ScopeName.Text=vm.Query.Trim();
             if(string.IsNullOrWhiteSpace(vm.Query))
             {
                 ShowDirectory();
@@ -392,10 +390,10 @@ public partial class FilterWindow : Window
             Chips.Children.Clear();
             void Chip(string label,Action remove)
             {
-                var chip=Link(label+"  ×",remove);
+                var chip=Link(label,remove);
                 chip.MaxWidth=234;chip.ToolTip="移除 "+label;
                 chip.Margin=new Thickness(0,6,6,0);
-                chip.Content=new TextBlock{Text=label+"  ×",TextTrimming=TextTrimming.CharacterEllipsis};
+                chip.Tag="\uE711"; chip.SetResourceReference(ContentControl.ContentTemplateProperty,"StudioTextIconTemplate");
                 Chips.Children.Add(chip);
             }
             foreach(var (key,choices) in Result.Choices)

@@ -15,11 +15,13 @@ internal sealed class LibrarySymbolReader
     private readonly List<AltiumPreviewEllipse> _ellipses = [];
     private readonly List<AltiumPreviewArc> _arcs = [];
     private readonly List<AltiumPreviewLabel> _labels = [];
+    private readonly Dictionary<int,CaptureSectionFields> _sections = [];
 
     public AltiumSchematicPreviewScene Build(int units) => new()
     {
         PartCount = Math.Max(1, units), Pins = _pins, Polylines = _lines,
-        Rectangles = _rects, Ellipses = _ellipses, Arcs = _arcs, Labels = _labels
+        Rectangles = _rects, Ellipses = _ellipses, Arcs = _arcs, Labels = _labels,
+        CaptureSections = _sections
     };
 
     private static AltiumPreviewPoint Point(CoordPoint p) => new(p.X.ToRaw(),p.Y.ToRaw());
@@ -97,14 +99,30 @@ internal sealed class LibrarySymbolReader
             s._arcs.Add(new(){Part=a.OwnerPartId,Center=Point(a.Center),Radius=a.Radius.ToRaw(),StartAngle=a.StartAngle,EndAngle=a.EndAngle,ColorBgr=Ink,Width=1});
         foreach(var e in c.Ellipses.OfType<SchEllipse>())
             s._ellipses.Add(new(){Part=e.OwnerPartId,Center=Point(e.Center),RadiusX=e.RadiusX.ToRaw(),RadiusY=e.RadiusY.ToRaw(),ColorBgr=Ink,LineWidth=1});
+        var positioned = c.Parameters.OfType<SchParameter>().Any(p =>
+            p.Name==AmplifierProjection.LayoutParameter && p.Value==AmplifierProjection.LayoutName);
         foreach(var label in c.Labels.OfType<SchLabel>().Where(l=>!l.IsHidden))
-            s._labels.Add(new(){Part=label.OwnerPartId,Location=Point(label.Location),Text=label.Text ?? "",ColorBgr=Ink});
-        return s.Build(c.PartCount);
+        {
+            var location=Point(label.Location);
+            // SchLib stores a baseline, whereas the preview uses top-left text origins.
+            if (positioned) location = location with { Y=location.Y+AmplifierProjection.TextBaseline*100_000L };
+            s._labels.Add(new(){Part=label.OwnerPartId,Location=location,Text=label.Text ?? "",ColorBgr=Ink});
+        }
+        return s.Build(c.PartCount) with { HasPositionedPinLabels=positioned };
     }
 
     public void CaptureUnit(XElement view,int unit, IEnumerable<XElement> numbers)
     {
         static long Raw(XElement d,string attribute) => (long?)d.Attribute(attribute)*100000 ?? 0;
+        AltiumPreviewText? Field(string name,string element,string suffix)
+        {
+            var prop=view.Elements("SymbolDisplayProp").Elements("Defn").FirstOrDefault(p=>(string?)p.Attribute("name")==name);
+            var value=(string?)view.Element(element)?.Element("Defn")?.Attribute("name");
+            if(prop==null || string.IsNullOrEmpty(value))return null;
+            return new AltiumPreviewText{Text=value.TrimEnd('?')+suffix,ColorBgr=Ink,
+                Location=new(Raw(prop,"locX"),-Raw(prop,"locY"))};
+        }
+        _sections[unit]=new(Field("Part Reference","Reference","?"),Field("Value","PartValue",""));
         var mapping=numbers.ToLookup(x=>(string?)x.Attribute("position"),x=>(string?)x.Attribute("number"));
         var showNames = (string?)view.Element("IsPinNamesVisible")?.Element("Defn")?.Attribute("val") != "0";
         var showNumbers = (string?)view.Element("IsPinNumbersVisible")?.Element("Defn")?.Attribute("val") != "0";

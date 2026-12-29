@@ -654,6 +654,18 @@ fn build_component(
         }
     }
 
+    // Some two-terminal sources (e.g. C76939) mark the terminals IN.
+    // Never coerce an input paired with a real output, bidirectional or power
+    // pin; also count the whole device rather than each unit separately.
+    if component.part_count == 1
+        && component.pins.len() == 2
+        && component.pins.iter().all(|p| matches!(p.electrical_type, 0 | PIN_ELECTRICAL_PASSIVE))
+    {
+        for pin in &mut component.pins {
+            pin.electrical_type = PIN_ELECTRICAL_PASSIVE;
+        }
+    }
+
     let is_two_pin_passive =
         is_two_pin_passive_designator(&component.designator_text) && component.pins.len() == 2;
     if is_two_pin_passive {
@@ -2320,6 +2332,25 @@ mod tests {
             );
             assert!(component.pins.iter().all(|pin| !pin.show_designator));
             assert!(component.pins.iter().all(|pin| pin.show_name));
+        }
+    }
+
+    #[test]
+    fn two_terminal_inputs_are_passive_without_changing_pin_identity() {
+        let payload = json!({"dataStr": r#"["DOCTYPE","SYMBOL","1.1"]
+["PART","MLCC.1",{"BBOX":[-5,-8,5,8]}]
+["ATTR","d","","Designator","C?",false,false,0,0,0,"st3",0]
+["PIN","p1",1,null,-15,0,10,0,null,0,0,1]
+["ATTR","a","p1","NUMBER","1",false,true,0,0,0,"st",0]
+["ATTR","b","p1","Pin Type","IN",false,false,0,0,0,"st",0]
+["PIN","p2",1,null,15,0,10,180,null,0,0,1]
+["ATTR","c","p2","NUMBER","2",false,true,0,0,0,"st",0]
+["ATTR","e","p2","Pin Type","INPUT",false,false,0,0,0,"st",0]"#});
+        let component = build_component_from_payload(&payload, "MLCC").unwrap();
+        assert_eq!(component.pins.len(), 2);
+        for (index, pin) in component.pins.iter().enumerate() {
+            assert_eq!(pin.designator, (index + 1).to_string());
+            assert_eq!(pin.electrical_type, super::PIN_ELECTRICAL_PASSIVE);
         }
     }
 

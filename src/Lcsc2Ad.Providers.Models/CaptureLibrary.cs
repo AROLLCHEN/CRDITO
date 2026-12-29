@@ -44,6 +44,20 @@ public static class CaptureLibrary
     public static string Name(XElement package) => (string?)package.Element("Defn")?.Attribute("name")
         ?? throw new InvalidDataException("缺少符号名。");
 
+    // Capture's electrical-type codes are not the numeric values of the
+    // application's PinElectricalType enum. 0 = input, 4 = passive.
+    internal static bool ApplyTerminalDefaults(XElement package)
+    {
+        var units = package.Elements("LibPart").Take(2).ToArray();
+        if (units.Length != 1) return false;
+        var pins = units[0].Elements("NormalView").Elements("SymbolPinScalar")
+            .Elements("Defn").Take(3).ToArray();
+        if (pins.Length != 2 || pins.Any(p => (string?)p.Attribute("type") is not ("0" or "4")) ||
+            !pins.Any(p => (string?)p.Attribute("type") == "0")) return false;
+        foreach (var pin in pins) pin.SetAttributeValue("type", "4");
+        return true;
+    }
+
     // Pin positions restart in each unit, but Capture checks names across the package.
     public static bool QualifyDuplicatePins(XElement package)
     {

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -123,7 +124,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public IReadOnlyDictionary<string,string>? DisplayFields => SelectedComponent is { } part
         ? JlcSearchAttributes.DisplayFields(part, ShowDebugInformation) : null;
     private bool IsFavorite => SelectedComponent is { } part && _favorites.Contains(part.SourcePartId);
-    public string FavoriteLabel => IsFavorite ? "★ 已收藏" : "☆ 收藏";
+    public string FavoriteLabel => IsFavorite ? "已收藏" : "收藏";
     public string FavoriteAction => IsFavorite ? "移出收藏" : "收藏当前器件";
 
     public async Task ToggleFavoriteAsync()
@@ -741,7 +742,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             [AltiumSchematicDisplayOptions.ProfileParameter] = display.ToProfileKey()
         };
-        return component with { Parameters = parameters };
+        var revision = component.Symbol?.IsPassivePair() == true ? "terminal-passive-1|"
+            : AmplifierProjection.TryLayout(component.PreviewScene?.Schematic, display.ShowPinNames) != null
+                ? "amp-layout-1|" : null;
+        return component with { Parameters = parameters, ContentHash = revision != null
+            ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(revision + component.ContentHash)))
+            : component.ContentHash };
     }
 
     private Task SaveSettingsSafelyAsync() => ExecuteSafelyAsync(() => _settingsStore.SaveAsync(BuildCurrentSettings()));

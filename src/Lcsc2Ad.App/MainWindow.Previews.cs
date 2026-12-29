@@ -90,7 +90,8 @@ public partial class MainWindow
 
     private static void ConfigureSymbolUnitNavigation(Button previous, Button next)
     {
-        previous.FontFamily = next.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+        previous.SetResourceReference(ContentControl.ContentTemplateProperty, "StudioIconTemplate");
+        next.SetResourceReference(ContentControl.ContentTemplateProperty, "StudioIconTemplate");
         previous.Content = "\uE76B";
         next.Content = "\uE76C";
         previous.ToolTip = "上一页";
@@ -335,7 +336,7 @@ public partial class MainWindow
     {
         if (_viewModel.SelectedComponent?.Symbol is { } symbol)
         {
-            var unitCount = _viewModel.SelectedComponent.PreviewScene?.Schematic?.PartCount ?? symbol.UnitCount;
+            var unitCount = _capturePreview?.PartCount ?? _viewModel.SelectedComponent.PreviewScene?.Schematic?.PartCount ?? symbol.UnitCount;
             _selectedSymbolUnit = Math.Min(unitCount, _selectedSymbolUnit + 1);
         }
 
@@ -385,7 +386,7 @@ public partial class MainWindow
         var symbolTextZoom = Math.Round(symbolPreview.TargetZoom * 20, MidpointRounding.AwayFromZero) / 20;
         if (_viewModel.SymbolForPreview is { Symbol: { } symbol } component)
         {
-            var altiumSymbol = component.PreviewScene?.Schematic;
+            var altiumSymbol = _capturePreview ?? component.PreviewScene?.Schematic;
             var unitCount = Math.Max(1, altiumSymbol?.PartCount ?? symbol.UnitCount);
             _selectedSymbolUnit = Math.Clamp(_selectedSymbolUnit, 1, unitCount);
             UpdateSymbolUnitNavigation(unitCount);
@@ -421,9 +422,10 @@ public partial class MainWindow
             }
         }
 
-        if (_viewModel.SelectedComponent?.Footprint is { } footprint)
+        if (_viewModel.SelectedComponent?.Footprint is { } footprint &&
+            (_viewModel.PlacementPattern?.File == null || _patternPreview != null))
         {
-            var altiumFootprint = _viewModel.SelectedComponent.PreviewScene?.Footprint;
+            var altiumFootprint = _patternPreview ?? _viewModel.SelectedComponent.PreviewScene?.Footprint;
             var size = new Size(footprintCanvas.ActualWidth, footprintCanvas.ActualHeight);
             var showPadLabels = altiumFootprint is null
                 ? ShouldShowFootprintPadLabels(footprint, footprintCanvas, footprintPreview.Zoom)
@@ -475,6 +477,16 @@ public partial class MainWindow
         string? libraryPrefix = null)
     {
         canvas.SetGridOrigin(default);
+        if (component != null && scene is { CaptureSections.Count:0 } && AmplifierProjection.TryLayout(scene,display.ShowPinNames) is {} plan)
+        {
+            scene = plan;
+            display = display with { ShowPinNames = false };
+        }
+        else if (scene?.HasPositionedPinLabels == true)
+        {
+            // Native libraries with positioned text already carry their labels.
+            display = display with { ShowPinNames = false };
+        }
         if (scene != null && component == null && scene.Designator == null && display.ShowDesignator)
         {
             var bounds = CalculateAltiumReferenceBounds(scene, unit, CalculateAltiumSymbolBounds(scene, unit));

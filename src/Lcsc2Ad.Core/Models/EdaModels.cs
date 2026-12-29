@@ -19,7 +19,17 @@ public sealed record SymbolModel(
     IReadOnlyList<GraphicLine> Lines,
     IReadOnlyList<GraphicRectangle> Rectangles,
     BoundingBoxUm BoundingBox,
-    int UnitCount = 1);
+    int UnitCount = 1)
+{
+    // Inspect the complete device, never two pins isolated from a multi-unit symbol.
+    public bool IsPassivePair() => UnitCount == 1 && Pins.Count == 2 && Pins.All(p =>
+        p.UnitIndex == 1 && p.ElectricalType is PinElectricalType.Input or PinElectricalType.Passive);
+
+    public SymbolModel WithTerminalDefaults() =>
+        IsPassivePair() && Pins.Any(p => p.ElectricalType == PinElectricalType.Input)
+            ? this with { Pins = Pins.Select(p => p with { ElectricalType = PinElectricalType.Passive }).ToArray() }
+            : this;
+}
 
 public enum PadCopperLayer
 {

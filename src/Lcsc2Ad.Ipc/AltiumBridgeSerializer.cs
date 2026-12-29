@@ -71,6 +71,7 @@ public static class AltiumBridgeSerializer
             throw new InvalidOperationException("Published libraries can only be reused for CreateNewVersion placement jobs without prebuilt files.");
         }
 
+        symbol = symbol.WithTerminalDefaults();
         var designItemId = GetDesignItemId(component);
         var footprintName = selectedFootprint ?? GetFootprintName(component);
         var libraryContentHash = ComputeLibraryContentHash(

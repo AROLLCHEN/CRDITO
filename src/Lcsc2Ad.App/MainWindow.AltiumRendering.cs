@@ -42,6 +42,7 @@ public partial class MainWindow
         var bounds = CalculateAltiumSymbolBounds(scene, unitIndex);
         var map = CreateAltiumTransform(canvas, bounds, 72, new PreviewViewState());
         var pins = scene.Pins.Where(pin => BelongsToPart(pin.Part, unitIndex)).ToArray();
+        var capture = scene.CaptureSections.GetValueOrDefault(unitIndex);
         var showPinNames = display.ShowPinNames;
         var showPinNumbers = display.ShowPinNumbers;
         var showPinLabels = showPinNames || showPinNumbers;
@@ -68,7 +69,29 @@ public partial class MainWindow
         if (display.ShowDesignator && scene.Designator is { Text.Length: > 0 } designator)
             AddField(SchematicUnitDesignator.ForCurrentUnit(designator.Text, unitIndex, scene.PartCount),
                 BrushFromBgr(designator.ColorBgr));
-        if (fields.Count > 0)
+        if (capture != null)
+        {
+            var positioned = new List<(string Text, AltiumPreviewText Field)>();
+            if (display.ShowDesignator && capture.Reference is {} reference)
+                positioned.Add((SchematicUnitDesignator.ForCurrentUnit(reference.Text,unitIndex,scene.PartCount),reference));
+            if (display.ShowComment && capture.Value is {} value)
+                positioned.Add((value.Text,value));
+            var fit = new PreviewBounds();
+            fit.Include(new AltiumPreviewPoint(bounds.MinimumX,bounds.MinimumY));
+            fit.Include(new AltiumPreviewPoint(bounds.MaximumX,bounds.MaximumY));
+            foreach(var (text,field) in positioned)
+            {
+                fit.Include(field.Location);
+                fit.Include(new AltiumPreviewPoint(field.Location.X + text.Length*610000L,field.Location.Y-1000000L));
+            }
+            map = CreateAltiumTransform(canvas,fit.Finish(),72,new PreviewViewState());
+            foreach(var (text,field) in positioned)
+            {
+                var point=map(field.Location);
+                DrawAltiumText(drawing,text,BrushFromBgr(field.ColorBgr),DetermineAltiumSymbolLabelFontSize(map)*1.65,point.X,point.Y);
+            }
+        }
+        else if (fields.Count > 0)
         {
             var reference = CalculateAltiumReferenceBounds(scene, unitIndex, bounds);
             var gap = Math.Max(3, fieldSize * 0.25);
@@ -128,7 +151,8 @@ public partial class MainWindow
         foreach (var label in scene.Labels.Where(item => BelongsToPart(item.Part, unitIndex)))
         {
             var location = map(label.Location);
-            DrawAltiumText(drawing, label.Text, BrushFromBgr(label.ColorBgr), pinFontSize, location.X, location.Y, rotationDegrees: -90 * label.Orientation);
+            var labelSize = scene.HasPositionedPinLabels || capture != null ? pinFontSize * 1.65 : pinFontSize;
+            DrawAltiumText(drawing, label.Text, BrushFromBgr(label.ColorBgr), labelSize, location.X, location.Y, rotationDegrees: -90 * label.Orientation);
         }
 
         foreach (var pin in pins)
@@ -145,8 +169,8 @@ public partial class MainWindow
                     connection,
                     nameFontSize,
                     numberFontSize,
-                    showPinNames,
-                    showPinNumbers);
+                    showPinNames && (capture == null || pin.ShowName),
+                    showPinNumbers && (capture == null || pin.ShowDesignator));
             }
         }
     }

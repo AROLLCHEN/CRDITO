@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Lcsc2Ad.App"
-        Title="CRDITO" Height="760" Width="1180" MinHeight="700" MinWidth="1080"
+        Title="CRDITO" Height="760" Width="1180" MinHeight="520" MinWidth="840"
         Icon="/Lcsc2Ad.App;component/Assets/Crdito.ico"
         Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
@@ -83,9 +83,9 @@
                     </Border>
                 </Popup>
                 <StackPanel Grid.Column="4" Orientation="Horizontal">
-                <Button Content="&#xE70F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Width="28" Padding="0" Margin="4,0,0,0"
+                <Button Content="&#xE70F;" ContentTemplate="{StaticResource StudioIconTemplate}" Width="28" Padding="0" Margin="4,0,0,0"
                         Click="EditPlacementName" ToolTip="指定封装名称，优先复用工程库同名封装" AutomationProperties.Name="指定封装名称"/>
-                <Button Content="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Width="28" Padding="0" Margin="4,0,0,0"
+                <Button Content="&#xE8B7;" ContentTemplate="{StaticResource StudioIconTemplate}" Width="28" Padding="0" Margin="4,0,0,0"
                         Click="BrowsePlacementLibrary" ToolTip="{Binding PatternSource, TargetNullValue=选择封装库}" AutomationProperties.Name="选择封装库"/>
                 </StackPanel>
             </Grid>
@@ -183,7 +183,7 @@
             <Setter Property="Content" Value="&#xE711;"/>
             <Setter Property="ToolTip" Value="清空搜索"/>
             <Setter Property="AutomationProperties.Name" Value="清空搜索"/>
-            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+            <Setter Property="ContentTemplate" Value="{StaticResource StudioIconTemplate}"/>
             <Setter Property="FontSize" Value="11"/>
             <Setter Property="HorizontalAlignment" Value="Right"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
@@ -201,7 +201,7 @@
                         <Grid Background="Transparent" Margin="2,0" ToolTip="{Binding}">
                             <Border x:Name="Body" Padding="8,0" CornerRadius="5" Height="32" VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                    <TextBlock x:Name="Icon" Text="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"
+                                    <local:StudioIcon x:Name="Icon" Text="&#xE774;" FontSize="15"
                                                VerticalAlignment="Center" Margin="0,0,7,0" Foreground="{DynamicResource MutedBrush}"/>
                                     <TextBlock x:Name="Label" Text="{Binding}" VerticalAlignment="Center" FontSize="13"/>
                                 </StackPanel>
@@ -301,8 +301,8 @@
                 <Setter.Value>
                     <DataTemplate>
                         <StackPanel>
-                            <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}"
-                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" HorizontalAlignment="Center"/>
+                            <local:StudioIcon Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Button}}"
+                                       FontSize="18" HorizontalAlignment="Center"/>
                             <TextBlock Text="{Binding}" FontSize="12" HorizontalAlignment="Center" Margin="0,4,0,0"/>
                         </StackPanel>
                     </DataTemplate>
@@ -320,7 +320,7 @@
                             <Border x:Name="Mark" Width="3" Height="24" Background="{DynamicResource AccentBrush}"
                                     CornerRadius="1.5" HorizontalAlignment="Left" Visibility="Collapsed"/>
                             <StackPanel VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}">
-                                <TextBlock x:Name="Icon" Text="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" HorizontalAlignment="Center"/>
+                                <local:StudioIcon x:Name="Icon" Text="&#xE774;" FontSize="18" HorizontalAlignment="Center"/>
                                 <TextBlock x:Name="Title" Text="在线" FontSize="12" HorizontalAlignment="Center" Margin="0,4,0,0"/>
                             </StackPanel>
                         </Grid>
@@ -349,7 +349,7 @@
             <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
         </Style>
         <Style TargetType="Button" x:Key="ToolIcon" BasedOn="{StaticResource QuietButton}">
-            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+            <Setter Property="ContentTemplate" Value="{StaticResource StudioIconTemplate}"/>
             <Setter Property="FontSize" Value="15"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Width" Value="32"/>
@@ -411,7 +411,7 @@
             </Grid>
         </DataTemplate>
     </Window.Resources>
-    <Grid>
+    <Grid SizeChanged="ClientArea_OnSizeChanged">
     <Grid x:Name="StandardWorkspace" Background="{DynamicResource WindowBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="48"/>
@@ -420,11 +420,11 @@
         </Grid.RowDefinitions>
         <Border Background="{DynamicResource MenuBarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
             <DockPanel Margin="12,0">
-                <local:BrandLogo Width="140" Height="31" Margin="0,0,-12,0" VerticalAlignment="Center"/>
+                <local:BrandLogo Width="114" Height="27" Margin="0,0,14,0" VerticalAlignment="Center"/>
                 <Border Width="1" Height="20" Background="{DynamicResource BorderBrush}" Margin="0,0,8,0"/>
                 <ToggleButton x:Name="AlwaysOnTopToggle" DockPanel.Dock="Right" Uid="AlwaysOnTop"
                               Style="{StaticResource AlwaysOnTopToggleStyle}" Content="&#xE718;"
-                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"
+                              ContentTemplate="{StaticResource StudioIconTemplate}" FontSize="14"
                               Checked="AlwaysOnTopToggle_OnChanged" Unchecked="AlwaysOnTopToggle_OnChanged"
                               PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                 <Button DockPanel.Dock="Right" Content="&#xE8A7;" Click="EnterCompactWorkspace_OnClick"
@@ -467,7 +467,7 @@
                     <StackPanel Orientation="Horizontal">
                         <Ellipse Style="{StaticResource ConnectionDot}"/>
                         <TextBlock Text="{Binding ConnectionLabel}" Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0"/>
-                        <TextBlock Text="&#xE70D;" FontSize="10" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <local:StudioIcon Text="&#xE70D;" FontSize="10" VerticalAlignment="Center" Margin="8,0,0,0"/>
                     </StackPanel>
                 </Button>
                 <Menu x:Name="FunctionMenu" HorizontalAlignment="Left" VerticalAlignment="Center" Background="Transparent" Margin="0,0,10,0">
@@ -552,6 +552,11 @@
                                       Click="ThemeMenuItem_OnClick" />
                             <MenuItem x:Name="TopDarkThemeMenuItem" Header="深色" Tag="Dark" IsCheckable="True" StaysOpenOnClick="True"
                                       Click="ThemeMenuItem_OnClick" />
+                            <Separator/>
+                            <MenuItem Header="青瓷" Tag="Jade" IsCheckable="True" StaysOpenOnClick="True" Click="ThemeMenuItem_OnClick" />
+                            <MenuItem Header="暖砂" Tag="Sand" IsCheckable="True" StaysOpenOnClick="True" Click="ThemeMenuItem_OnClick" />
+                            <MenuItem Header="深海" Tag="Ocean" IsCheckable="True" StaysOpenOnClick="True" Click="ThemeMenuItem_OnClick" />
+                            <MenuItem Header="鸢尾" Tag="Iris" IsCheckable="True" StaysOpenOnClick="True" Click="ThemeMenuItem_OnClick" />
                         </MenuItem>
                         <MenuItem Header="键盘快捷键…" Icon="&#xE765;" Click="ShortcutSettingsMenuItem_OnClick"/>
                         <MenuItem x:Name="TopAutoCompactMenuItem" Header="置顶时进入轻量模式" IsCheckable="True"
@@ -637,7 +642,7 @@
                     <DockPanel Margin="12,12,12,4">
                         <Button DockPanel.Dock="Right" Click="Filter_Click" Margin="8,0,0,0" Padding="10,0" ToolTip="按分类、品牌、封装、参数或价格筛选">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE71C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <local:StudioIcon Text="&#xE71C;" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                 <TextBlock Text="{Binding FilterLabel}"/>
                             </StackPanel>
                         </Button>
@@ -680,7 +685,7 @@
                                 </Menu.Style>
                                 <MenuItem Tag="view" SubmenuOpened="Folders_OnOpen" ToolTip="{Binding FolderFilter}">
                                     <MenuItem.Header>
-                                        <DockPanel><TextBlock DockPanel.Dock="Right" Text="⌄" Margin="6,0,0,0"/><TextBlock Text="{Binding FolderFilter}" MaxWidth="82" TextTrimming="CharacterEllipsis"/></DockPanel>
+                                        <DockPanel><local:StudioIcon DockPanel.Dock="Right" Text="&#xE70D;" VerticalAlignment="Center" Margin="6,0,0,0"/><TextBlock Text="{Binding FolderFilter}" MaxWidth="82" TextTrimming="CharacterEllipsis"/></DockPanel>
                                     </MenuItem.Header>
                                     <MenuItem Header="全部收藏"/>
                                 </MenuItem>
@@ -840,7 +845,7 @@
                                     <TextBlock Text="搜索示例" Style="{StaticResource SectionTitle}" Margin="4,0,0,8"/>
                                     <Button Tag="C2040" Click="ExampleSearch_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Stretch" Padding="4,10">
                                         <DockPanel>
-                                            <TextBlock DockPanel.Dock="Right" Text="&#xE72A;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                            <local:StudioIcon DockPanel.Dock="Right" Text="&#xE72A;" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                             <TextBlock Text="立创编号" Foreground="{DynamicResource MutedBrush}" Width="80"/>
                                             <TextBlock Text="C2040" FontWeight="SemiBold"/>
                                         </DockPanel>
@@ -848,7 +853,7 @@
                                     <Border Height="1" Background="{DynamicResource SubtleBorderBrush}" Margin="4,0"/>
                                     <Button Tag="STM32F103C8T6" Click="ExampleSearch_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Stretch" Padding="4,10">
                                         <DockPanel>
-                                            <TextBlock DockPanel.Dock="Right" Text="&#xE72A;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                            <local:StudioIcon DockPanel.Dock="Right" Text="&#xE72A;" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                             <TextBlock Text="型号" Foreground="{DynamicResource MutedBrush}" Width="80"/>
                                             <TextBlock Text="STM32F103C8T6" FontWeight="SemiBold"/>
                                         </DockPanel>
@@ -856,7 +861,7 @@
                                     <Border Height="1" Background="{DynamicResource SubtleBorderBrush}" Margin="4,0"/>
                                     <Button Tag="SOT-23" Click="ExampleSearch_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Stretch" Padding="4,10">
                                         <DockPanel>
-                                            <TextBlock DockPanel.Dock="Right" Text="&#xE72A;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                            <local:StudioIcon DockPanel.Dock="Right" Text="&#xE72A;" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                             <TextBlock Text="封装" Foreground="{DynamicResource MutedBrush}" Width="80"/>
                                             <TextBlock Text="SOT-23" FontWeight="SemiBold"/>
                                         </DockPanel>
@@ -864,7 +869,7 @@
                                     <Border Height="1" Background="{DynamicResource SubtleBorderBrush}" Margin="4,0"/>
                                     <Button Tag="运算放大器" Click="ExampleSearch_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Stretch" Padding="4,10">
                                         <DockPanel>
-                                            <TextBlock DockPanel.Dock="Right" Text="&#xE72A;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                            <local:StudioIcon DockPanel.Dock="Right" Text="&#xE72A;" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                             <TextBlock Text="关键词" Foreground="{DynamicResource MutedBrush}" Width="80"/>
                                             <TextBlock Text="运算放大器" FontWeight="SemiBold"/>
                                         </DockPanel>
@@ -951,7 +956,8 @@
                 </Grid>
             </Border>
 
-            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="Transparent" ToolTip="拖动调整列表宽度">
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="Transparent" ToolTip="拖动调整列表宽度"
+                          DragCompleted="ResultsSplit_OnCompleted">
                 <GridSplitter.Template>
                     <ControlTemplate TargetType="GridSplitter">
                         <Grid Background="Transparent">
@@ -978,7 +984,7 @@
                     <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
-                            <Button Content="{Binding FavoriteLabel}" Click="Favorite_OnClick" IsEnabled="{Binding CanFavorite}"
+                            <Button Content="{Binding FavoriteLabel}" Tag="&#xE734;" ContentTemplate="{StaticResource StudioTextIconTemplate}" Click="Favorite_OnClick" IsEnabled="{Binding CanFavorite}"
                                     Style="{StaticResource QuietButton}" Padding="8,0"/>
                             <Button Click="QueueCurrent_Click" ToolTip="{Binding QueueLabel}"
                                     IsEnabled="{Binding CanDownloadSelected}" AutomationProperties.Name="{Binding QueueLabel}">
@@ -1013,7 +1019,7 @@
                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                     </DockPanel>
                     <DockPanel Grid.Row="2">
-                        <Button DockPanel.Dock="Right" Content="数据手册 ↗" Click="DatasheetButton_OnClick" Style="{StaticResource QuietButton}"
+                        <Button DockPanel.Dock="Right" Content="数据手册" Tag="&#xE8A5;" ContentTemplate="{StaticResource StudioTextIconTemplate}" Click="DatasheetButton_OnClick" Style="{StaticResource QuietButton}"
                                 Visibility="{Binding HasDatasheetUrl, Converter={StaticResource BooleanToVisibilityConverter}}"
                                 Foreground="{DynamicResource AccentBrush}" Padding="4,0" Margin="8,0,0,0" MinHeight="20" ToolTip="打开数据手册"/>
                         <TextBlock Text="{Binding SelectedComponent.Description}" ToolTip="{Binding SelectedComponent.Description}"
@@ -1143,10 +1149,10 @@
                                 <DockPanel>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                                                 Visibility="{Binding Visibility, ElementName=SymbolUnitNavigation}">
-                                        <Button Content="&#xE76B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" ToolTip="上一页" Style="{StaticResource QuietButton}" Padding="5,0" MinHeight="23"
+                                        <Button Content="&#xE76B;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="上一页" Style="{StaticResource QuietButton}" Padding="5,0" MinHeight="23"
                                                 IsEnabled="{Binding IsEnabled, ElementName=PreviousSymbolUnitButton}" Click="PreviousSymbolUnit_OnClick"/>
                                         <TextBlock Text="{Binding Text, ElementName=SymbolUnitText}" MinWidth="44" TextAlignment="Center" VerticalAlignment="Center"/>
-                                        <Button Content="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" ToolTip="下一页" Style="{StaticResource QuietButton}" Padding="5,0" MinHeight="23"
+                                        <Button Content="&#xE76C;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="下一页" Style="{StaticResource QuietButton}" Padding="5,0" MinHeight="23"
                                                 IsEnabled="{Binding IsEnabled, ElementName=NextSymbolUnitButton}" Click="NextSymbolUnit_OnClick"/>
                                     </StackPanel>
                                     <Button DockPanel.Dock="Right" MinHeight="23" Padding="7,0" Margin="2,0,4,0"
@@ -1327,15 +1333,15 @@
             <DockPanel LastChildFill="True">
                 <ToggleButton x:Name="CompactAlwaysOnTopToggle" DockPanel.Dock="Right"
                               Style="{StaticResource AlwaysOnTopToggleStyle}" Content="&#xE718;"
-                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"
+                              ContentTemplate="{StaticResource StudioIconTemplate}" FontSize="14"
                               Checked="AlwaysOnTopToggle_OnChanged" Unchecked="AlwaysOnTopToggle_OnChanged" />
-                <Button DockPanel.Dock="Right" Content="&#xE740;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"
+                <Button DockPanel.Dock="Right" Content="&#xE740;" ContentTemplate="{StaticResource StudioIconTemplate}" FontSize="15"
                         Style="{StaticResource QuietButton}" MinHeight="28" Width="32" Margin="0,5,3,5" Padding="0"
                         Click="RestoreStandardWorkspace_OnClick" ToolTip="返回标准界面，恢复 CAD 窗口" AutomationProperties.Name="返回标准界面" />
                 <Menu DockPanel.Dock="Right" Background="Transparent" VerticalAlignment="Center" Margin="0,0,3,0">
                     <MenuItem x:Name="CompactFunctionMenu" Style="{StaticResource TopMenuItem}" Padding="9,0"
                               SubmenuOpened="PartMenu_Opened" AutomationProperties.Name="更多操作" ToolTip="更多操作">
-                        <MenuItem.Header><TextBlock Text="&#xE712;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/></MenuItem.Header>
+                        <MenuItem.Header><local:StudioIcon Text="&#xE712;" FontSize="16"/></MenuItem.Header>
                         <MenuItem x:Name="CompactDockToggle" Header="跟随 CAD 窗口停靠" IsCheckable="True" IsChecked="True"
                                   Click="CompactDockToggle_Click" ToolTip="拖动标题栏可临时解除停靠。重新勾选即可恢复。"/>
                         <Separator/>
@@ -1361,7 +1367,7 @@
                 </Menu>
                 <Button DockPanel.Dock="Right" Content="&#xE81C;" Click="Recent_Click" Style="{StaticResource ToolIcon}" ToolTip="最近查看" AutomationProperties.Name="最近查看"/>
                 <Button DockPanel.Dock="Right" Content="&#xE8F1;" Click="ManageLibrary_Click" Style="{StaticResource ToolIcon}" ToolTip="库管理" AutomationProperties.Name="库管理"/>
-                <local:BrandLogo Width="112" Height="26" Margin="8,0,-12,0" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                <local:BrandLogo Width="86" Height="21" Margin="8,0,6,0" HorizontalAlignment="Left" VerticalAlignment="Center"/>
                 <Button Click="SwitchCompactMode_Click" HorizontalAlignment="Left" Padding="8,0" MinHeight="28" Margin="0,6"
                         ToolTip="{Binding ConnectionLabel}" AutomationProperties.Name="切换 AD / Cadence">
                     <StackPanel Orientation="Horizontal">
@@ -1393,7 +1399,7 @@
                 </Grid>
                 <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal">
                     <Button Content="{Binding FilterLabel}" Click="Filter_Click" Padding="7,0" Margin="5,0,0,0"/>
-                    <Button Content="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Width="36" Padding="0" ToolTip="搜索" AutomationProperties.Name="搜索" Command="{Binding SearchCommand}" Style="{StaticResource PrimaryButton}" Margin="5,0,0,0" />
+                    <Button Content="&#xE721;" ContentTemplate="{StaticResource StudioIconTemplate}" FontSize="15" Width="36" Padding="0" ToolTip="搜索" AutomationProperties.Name="搜索" Command="{Binding SearchCommand}" Style="{StaticResource PrimaryButton}" Margin="5,0,0,0" />
                 </StackPanel>
             </Grid>
         </Border>
@@ -1590,7 +1596,7 @@
                                 <TextBlock Text="{Binding SelectedComponent.PackageName}" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" />
                             </DockPanel>
                         </StackPanel>
-                        <Button Grid.Column="1" Content="数据手册 ↗" Padding="4,2" Style="{StaticResource QuietButton}" Foreground="{DynamicResource AccentBrush}" Margin="8,0,0,0"
+                        <Button Grid.Column="1" Content="数据手册" Tag="&#xE8A5;" ContentTemplate="{StaticResource StudioTextIconTemplate}" Padding="4,2" Style="{StaticResource QuietButton}" Foreground="{DynamicResource AccentBrush}" Margin="8,0,0,0"
                                 VerticalAlignment="Center" Click="DatasheetButton_OnClick"
                                 IsEnabled="{Binding HasDatasheetUrl}"
                                 Visibility="{Binding HasDatasheetUrl, Converter={StaticResource BooleanToVisibilityConverter}}"
@@ -1712,7 +1718,7 @@
                                     </Style.Triggers>
                                 </Style>
                             </Border.Style>
-                            <Button x:Name="CompactViewPicker" Content="视角  ▾" Click="ViewPicker_Click"
+                            <Button x:Name="CompactViewPicker" Content="视角" Tag="&#xE70D;" ContentTemplate="{StaticResource StudioTextIconTemplate}" Click="ViewPicker_Click"
                                     Padding="8,0" MinHeight="24" Visibility="Collapsed" IsEnabled="{Binding IsEnabled, ElementName=CompactThreeDControls}" ToolTip="切换 3D 视角"/>
                         </Border>
                     </Grid>

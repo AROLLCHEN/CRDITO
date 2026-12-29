@@ -25,11 +25,17 @@ public partial class App : Application
             Environment.GetEnvironmentVariable("LCSC2AD_FORCE_HARDWARE_RENDERING"),
             "1",
             StringComparison.Ordinal);
-        var useSoftwareRendering = !forceHardware;
+        // Use WPF's native GPU path on a capable local desktop. Respect a
+        // software override even if both flags are set. Remote sessions and
+        // low-tier drivers retain the conservative rendering path.
+        var useSoftwareRendering = forceSoftware || (!forceHardware &&
+            (SystemParameters.IsRemoteSession || (RenderCapability.Tier >> 16) < 2));
         RenderOptions.ProcessRenderMode = useSoftwareRendering ? RenderMode.SoftwareOnly : RenderMode.Default;
         UpdateRenderBackendLabel(useSoftwareRendering);
         RenderCapability.TierChanged += (_, _) => UpdateRenderBackendLabel(useSoftwareRendering);
         SystemEvents.UserPreferenceChanged += SystemEvents_OnUserPreferenceChanged;
+        EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
+            new RoutedEventHandler(DialogLayout.OnLoaded));
         base.OnStartup(e);
     }
 

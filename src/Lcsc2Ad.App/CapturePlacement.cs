@@ -90,8 +90,9 @@ internal sealed record CapturePlacement(int Pid, string Bin, string DirectoryPat
         var allegro = Path.Combine(Bin,"allegro.exe");
         Directory.CreateDirectory(destination);
         CadenceSearchPaths.Ensure(Bin, destination);
+        var revision = part.Symbol?.Pins.Count == 2 ? "capture-v7-terminal" : "capture-v6-rect";
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            $"capture-v5-section|{Bin}|{part.SourcePartId}|{part.GeometryHash ?? part.ContentHash}|{display.ToProfileKey()}|{destination}|{pattern}|{manual}")));
+            $"{revision}|{Bin}|{part.SourcePartId}|{part.GeometryHash ?? part.ContentHash}|{display.ToProfileKey()}|{destination}|{pattern}|{manual}")));
         var folder = Directory.CreateDirectory(Path.Combine(Root, "symbols", key)).FullName;
         var target = Path.Combine(folder, "CRDITO.olb");
         var index = Path.Combine(folder, "symbol.txt");

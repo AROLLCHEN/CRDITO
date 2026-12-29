@@ -87,7 +87,7 @@ public partial class MainWindow
                     if (!IsLoaded || WindowState != WindowState.Normal || _movingWindow) return;
                     if (_split.Attached) UpdateSplit();
                     else if (_interfaceMode == InterfaceMode.Compact) ApplyWindowPlacement(_compactWindowPlacement, 380, 500);
-                    else ApplyWindowPlacement(_standardWindowPlacement, 1080, 700);
+                    else ApplyWindowPlacement(_standardWindowPlacement, StandardMinimumWidth, StandardMinimumHeight);
                 }, DispatcherPriority.Loaded);
                 break;
         }

@@ -1,140 +1,96 @@
 param(
     [string]$OutputPath = (Join-Path $PSScriptRoot '..\src\Lcsc2Ad.App\Assets\Crdito.ico'),
-    [string]$PreviewPath = (Join-Path $env:TEMP 'crdito-taskbar-icon-preview.png')
+    [string]$PreviewPath = (Join-Path $env:TEMP 'crdito-taskbar-icon-preview.png'),
+    [string]$WizardDirectory
 )
 
+# The taskbar and Inno require raster containers. Render every size from the
+# master geometry; never resize a smaller icon, and never rely on icon fonts.
 $ErrorActionPreference = 'Stop'
-
-Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
-using System.IO;
-
-public static class CrditoTaskbarIcon
-{
-    private static readonly int[] IconSizes = { 16, 24, 32, 48, 64, 128, 256 };
-
-    public static void Write(string outputPath, string previewPath)
-    {
-        var images = new List<byte[]>();
-        foreach (var size in IconSizes)
-        {
-            using (var image = Render(size))
-            using (var stream = new MemoryStream())
-            {
-                image.Save(stream, ImageFormat.Png);
-                images.Add(stream.ToArray());
-
-                if (size == 256)
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(previewPath));
-                    image.Save(previewPath, ImageFormat.Png);
-                }
-            }
-        }
-
-        Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
-        using (var stream = File.Create(outputPath))
-        using (var writer = new BinaryWriter(stream))
-        {
-            writer.Write((ushort)0);
-            writer.Write((ushort)1);
-            writer.Write((ushort)images.Count);
-
-            var imageOffset = 6 + images.Count * 16;
-            for (var index = 0; index < images.Count; index++)
-            {
-                var size = IconSizes[index];
-                writer.Write((byte)(size == 256 ? 0 : size));
-                writer.Write((byte)(size == 256 ? 0 : size));
-                writer.Write((byte)0);
-                writer.Write((byte)0);
-                writer.Write((ushort)1);
-                writer.Write((ushort)32);
-                writer.Write(images[index].Length);
-                writer.Write(imageOffset);
-                imageOffset += images[index].Length;
-            }
-
-            foreach (var image in images)
-            {
-                writer.Write(image);
-            }
-        }
-    }
-
-    private static Bitmap Render(int size)
-    {
-        var renderSize = Math.Max(256, size * 4);
-        using (var highResolution = new Bitmap(renderSize, renderSize, PixelFormat.Format32bppPArgb))
-        using (var graphics = Graphics.FromImage(highResolution))
-        {
-            graphics.Clear(Color.Transparent);
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            graphics.ScaleTransform(renderSize / 256f, renderSize / 256f);
-
-            using (var background = RoundedRectangle(new RectangleF(4, 4, 248, 248), 60f))
-            using (var backgroundBrush = new SolidBrush(Color.FromArgb(31, 59, 80)))
-            using (var border = new Pen(Color.FromArgb(89, 144, 177), 3f))
-            using (var symbol = SymbolPath())
-            using (var symbolTransform = new Matrix(1.15f, 0, 0, 1.15f, -3.7f, -19.2f))
-            using (var symbolPen = new Pen(Color.FromArgb(242, 247, 250), 31.05f))
-            using (var accent = new SolidBrush(Color.FromArgb(101, 196, 240)))
-            {
-                graphics.FillPath(backgroundBrush, background);
-                graphics.DrawPath(border, background);
-
-                symbolPen.StartCap = LineCap.Round;
-                symbolPen.EndCap = LineCap.Round;
-                symbol.Transform(symbolTransform);
-                graphics.DrawPath(symbolPen, symbol);
-                graphics.FillEllipse(accent, 172.25f, 110.75f, 34.5f, 34.5f);
-            }
-
-            var result = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
-            using (var resultGraphics = Graphics.FromImage(result))
-            {
-                resultGraphics.Clear(Color.Transparent);
-                resultGraphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                resultGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                resultGraphics.DrawImage(highResolution, new Rectangle(0, 0, size, size));
-            }
-
-            return result;
-        }
-    }
-
-    private static GraphicsPath SymbolPath()
-    {
-        var path = new GraphicsPath();
-        path.AddBezier(new PointF(174, 77), new PointF(159, 63), new PointF(140, 56), new PointF(119, 56));
-        path.AddBezier(new PointF(119, 56), new PointF(80, 56), new PointF(51, 87), new PointF(51, 128));
-        path.AddBezier(new PointF(51, 128), new PointF(51, 169), new PointF(80, 200), new PointF(119, 200));
-        path.AddBezier(new PointF(119, 200), new PointF(140, 200), new PointF(159, 193), new PointF(174, 179));
-        return path;
-    }
-
-    private static GraphicsPath RoundedRectangle(RectangleF rectangle, float radius)
-    {
-        var diameter = radius * 2;
-        var path = new GraphicsPath();
-        path.AddArc(rectangle.X, rectangle.Y, diameter, diameter, 180, 90);
-        path.AddArc(rectangle.Right - diameter, rectangle.Y, diameter, diameter, 270, 90);
-        path.AddArc(rectangle.Right - diameter, rectangle.Bottom - diameter, diameter, diameter, 0, 90);
-        path.AddArc(rectangle.X, rectangle.Bottom - diameter, diameter, diameter, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
+Add-Type -AssemblyName WindowsBase,PresentationCore,PresentationFramework
+[xml]$art = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\src\Lcsc2Ad.App\Assets\Crdito-dark.svg')
+function Brush([string]$hex) { return [Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString($hex)) }
+function Line([string]$data, [string]$color, [double]$weight) {
+    $pen = [Windows.Media.Pen]::new((Brush $color),$weight)
+    $pen.StartLineCap = 'Round'
+    $pen.EndLineCap = 'Round'
+    $pen.LineJoin = 'Round'
+    $ctx.DrawGeometry($null,$pen,[Windows.Media.Geometry]::Parse($data))
 }
-'@ -ReferencedAssemblies @([System.Drawing.Bitmap].Assembly.Location)
+function Draw-Mark([double]$x,[double]$y,[double]$scale) {
+    $ctx.PushTransform([Windows.Media.TranslateTransform]::new($x,$y))
+    $ctx.PushTransform([Windows.Media.ScaleTransform]::new($scale,$scale))
+    foreach ($item in $art.svg.path) { Line $item.d $item.stroke ([double]$item.'stroke-width') }
+    $node = $art.svg.circle
+    $ctx.DrawEllipse((Brush $node.fill),$null,[Windows.Point]::new($node.cx,$node.cy),$node.r,$node.r)
+    $ctx.Pop()
+    $ctx.Pop()
+}
+function Render-Art([int]$width,[int]$height,[string]$kind) {
+    $visual = [Windows.Media.DrawingVisual]::new()
+    $ctx = $visual.RenderOpen()
+    $gradient = [Windows.Media.LinearGradientBrush]::new((Brush '#203B68').Color,(Brush '#061C33').Color,[double]62)
+    if ($kind -eq 'Cover') {
+        $ctx.PushTransform([Windows.Media.ScaleTransform]::new(($width/164),($height/314)))
+        $ctx.DrawRectangle($gradient,$null,[Windows.Rect]::new(0,0,164,314))
+        foreach ($offset in -2..2) {
+            $ctx.PushTransform([Windows.Media.TranslateTransform]::new(($offset*13),0))
+            Line 'M8 -8 V35 L78 105 V117 M155 324 V273 L85 203 V191' '#4352D6F4' 0.75
+            $ctx.DrawEllipse((Brush '#9252D6F4'),$null,[Windows.Point]::new(78,117),1.7,1.7)
+            $ctx.DrawEllipse((Brush '#9252D6F4'),$null,[Windows.Point]::new(85,191),1.7,1.7)
+            $ctx.Pop()
+        }
+        Line 'M-5 99 H9 L35 125 V138 M170 210 H154 L128 184 V170 M-5 154 H35 M128 154 H175' '#6653D7F3' 1
+        Draw-Mark 48 120 2.125
+    } else {
+        if ($kind -eq 'Small') {
+            $ctx.DrawRectangle([Windows.Media.Brushes]::White,$null,[Windows.Rect]::new(0,0,$width,$height))
+        }
+        $side = if ($kind -eq 'Small') { $width * .67 } else { $width }
+        $ctx.PushTransform([Windows.Media.TranslateTransform]::new((($width-$side)/2),(($height-$side)/2)))
+        $ctx.PushTransform([Windows.Media.ScaleTransform]::new(($side/32),($side/32)))
+        $ctx.DrawRoundedRectangle($gradient,[Windows.Media.Pen]::new((Brush '#698CAB'),0.45),[Windows.Rect]::new(0.5,0.5,31,31),7.25,7.25)
+        Draw-Mark 3.2 3.2 0.8
+        $ctx.Pop()
+    }
+    $ctx.Pop()
+    $ctx.Close()
+    $bitmap = [Windows.Media.Imaging.RenderTargetBitmap]::new($width,$height,96,96,[Windows.Media.PixelFormats]::Pbgra32)
+    $bitmap.Render($visual)
+    if ($kind -eq 'Icon') {
+        $encoder = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+    } else {
+        $bitmap = [Windows.Media.Imaging.FormatConvertedBitmap]::new($bitmap,[Windows.Media.PixelFormats]::Bgr24,$null,0)
+        $encoder = [Windows.Media.Imaging.BmpBitmapEncoder]::new()
+    }
+    $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+    $buffer = [IO.MemoryStream]::new()
+    try { $encoder.Save($buffer); return ,$buffer.ToArray() } finally { $buffer.Dispose() }
+}
 
-[CrditoTaskbarIcon]::Write(
-    [IO.Path]::GetFullPath($OutputPath),
-    [IO.Path]::GetFullPath($PreviewPath))
+if ($WizardDirectory) {
+    [IO.Directory]::CreateDirectory($WizardDirectory) | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $WizardDirectory 'studio-cover.bmp'),(Render-Art 492 942 'Cover'))
+    [IO.File]::WriteAllBytes((Join-Path $WizardDirectory 'studio-mark.bmp'),(Render-Art 165 174 'Small'))
+}
 
-Get-Item -LiteralPath $OutputPath, $PreviewPath | Select-Object FullName, Length, LastWriteTime
+$sizes = @(16,20,24,28,32,36,40,48,56,64,72,80,96,128,192,256)
+$frames = foreach ($size in $sizes) { Render-Art $size $size 'Icon' }
+[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($OutputPath))) | Out-Null
+$writer = [IO.BinaryWriter]::new([IO.File]::Create($OutputPath))
+try {
+    $writer.Write([uint16]0)
+    $writer.Write([uint16]1)
+    $writer.Write([uint16]$sizes.Count)
+    $offset = 6 + 16 * $sizes.Count
+    for ($i = 0; $i -lt $sizes.Count; $i++) {
+        $side = [byte]($sizes[$i] % 256)
+        $writer.Write([byte[]]@($side,$side,0,0,1,0,32,0))
+        $writer.Write([int]$frames[$i].Length)
+        $writer.Write([int]$offset)
+        $offset += $frames[$i].Length
+    }
+    foreach ($frame in $frames) { $writer.Write([byte[]]$frame) }
+} finally { $writer.Dispose() }
+[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($PreviewPath))) | Out-Null
+[IO.File]::WriteAllBytes($PreviewPath,$frames[-1])

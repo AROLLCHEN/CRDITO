@@ -88,7 +88,7 @@
          <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
           <local:PowerEquation Expression="{Binding Formula}"/>
          </Viewbox>
-          <TextBlock Grid.Column="1" Text="→" VerticalAlignment="Center" FontSize="20" Margin="8,0" Foreground="{DynamicResource MutedBrush}"/>
+          <local:StudioIcon Grid.Column="1" Text="&#xE72A;" VerticalAlignment="Center" FontSize="20" Margin="8,0" Foreground="{DynamicResource MutedBrush}"/>
           <Viewbox Grid.Column="2" Stretch="Uniform" StretchDirection="DownOnly">
            <local:PowerEquation Expression="{Binding Substitution}"/>
           </Viewbox>

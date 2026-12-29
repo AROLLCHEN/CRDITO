@@ -14,6 +14,83 @@ public sealed record CadenceReport(Dictionary<string,string> Errors, int Symbols
 
 public static class CadenceExporter
 {
+    // Only the raw package is shared. Display choices and pin-name qualification
+    // are applied to a new XElement by PreviewSymbol for each request.
+    private sealed record PackageSnapshot(string File, DateTime Modified, long Length, string Xml);
+    private static readonly LinkedList<PackageSnapshot> RecentPackages = new();
+
+    private static FileInfo? ValidSource(string id, string footprint)
+    {
+        if (!string.Equals(Path.GetFileName(footprint), id+".footprint.easyeda-pro.jsonl",StringComparison.Ordinal))
+            return null;
+        var stem = Path.Combine(Path.GetDirectoryName(footprint)!, id);
+        var data = new FileInfo(stem+".capture-source.json");
+        if (!data.Exists || data.Length is <= 0 or >= 16*1024*1024 ||
+            (data.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+        var time = data.LastWriteTimeUtc;
+        var age = DateTime.UtcNow-time;
+        return age >= TimeSpan.Zero && age < TimeSpan.FromHours(24) &&
+            time >= File.GetLastWriteTimeUtc(footprint) &&
+            time >= File.GetLastWriteTimeUtc(stem+".symbol.easyeda-pro.jsonl") ? data : null;
+    }
+
+    /// <summary>Return the same package XML as the placement encoder. No OLB,
+    /// SKILL or project files are created by a preview.</summary>
+    public static async Task<string> PreviewPackageAsync(string id,string footprint,CancellationToken token)
+    {
+        if(!Regex.IsMatch(id,@"\AC[0-9]{1,18}\z") || !File.Exists(footprint))
+            throw new InvalidDataException("缺少有效的器件编号或封装源。");
+        token.ThrowIfCancellationRequested();
+        footprint=Path.GetFullPath(footprint);
+        if (ValidSource(id,footprint) is {} existing)
+        {
+            lock (RecentPackages)
+            {
+                var hit=RecentPackages.FirstOrDefault(p=>p.File==existing.FullName &&
+                    p.Modified==existing.LastWriteTimeUtc && p.Length==existing.Length);
+                if (hit!=null)
+                {
+                    RecentPackages.Remove(hit);
+                    RecentPackages.AddFirst(hit);
+                    return hit.Xml;
+                }
+            }
+        }
+        var dir=Directory.CreateTempSubdirectory("crdito-preview-");
+        try
+        {
+            var xml=Path.Combine(dir.FullName,"package.xml");
+            await NpnpDirectLibraryExporter.RunBackendAsync(Path.Combine(AppContext.BaseDirectory,"crdito-pcb.exe"),
+                dir.FullName,["--capture-preview",id,footprint,xml],token).ConfigureAwait(false);
+            var raw=await File.ReadAllTextAsync(xml,token).ConfigureAwait(false);
+            if (raw.Length<=512*1024 && ValidSource(id,footprint) is {} source)
+            {
+                lock (RecentPackages)
+                {
+                    RecentPackages.AddFirst(new PackageSnapshot(source.FullName,source.LastWriteTimeUtc,source.Length,raw));
+                    if (RecentPackages.Count>12) RecentPackages.RemoveLast();
+                }
+            }
+            return raw;
+        }
+        finally { NativeLibrary.Cleanup(dir); }
+    }
+
+    public static LibraryItem PreviewSymbol(string xml,string id, AltiumSchematicDisplayOptions display)
+    {
+        var package=XElement.Parse(xml);
+        FormatPackage(package,new Dictionary<string,AltiumSchematicDisplayOptions>{{id,display}});
+        return NativeLibrary.ReadPackage("",package);
+    }
+
+    private static bool FormatPackage(XElement package, IReadOnlyDictionary<string,AltiumSchematicDisplayOptions>? profiles)
+    {
+        if (profiles != null) CaptureLibrary.ApplyDisplay(package,profiles);
+        var changed=CaptureLibrary.ApplyTerminalDefaults(package);
+        changed |= CaptureLibrary.QualifyDuplicatePins(package);
+        return CaptureSymbolLayout.Apply(package) || changed;
+    }
+
     public static async Task<(CadenceReport Report, string[] Files)> ExportDrawingPadsAsync(
         string[] ids, string drawings, string pads, string language, int parallel, string allegro,
         string? models, bool keepLogo, CancellationToken token, string? olb = null, bool merge = false,
@@ -146,11 +223,7 @@ public static class CadenceExporter
         // existing symbols of an OLB that the caller is appending to.
         var changed = false;
         foreach (var package in packages)
-        {
-            if (profiles != null) CaptureLibrary.ApplyDisplay(package, profiles);
-            changed |= CaptureLibrary.QualifyDuplicatePins(package);
-            changed |= CaptureSymbolLayout.Apply(package);
-        }
+            changed |= FormatPackage(package,profiles);
         if (changed || profiles != null) document.Save(xml);
 
         await File.WriteAllTextAsync(Path.Combine(root, "ImportCapture.tcl"), """

@@ -48,7 +48,7 @@
    <TextBlock Text="条件筛选" FontWeight="SemiBold" FontSize="18" VerticalAlignment="Center"/>
    <Button x:Name="ChangeScope" Style="{StaticResource QuietButton}" Foreground="{DynamicResource AccentBrush}"
            Margin="12,0,0,0" Click="PickScope_Click" Visibility="Collapsed" ToolTip="更换筛选范围">
-    <TextBlock x:Name="ScopeName" MaxWidth="130" TextTrimming="CharacterEllipsis"/>
+    <DockPanel><local:StudioIcon DockPanel.Dock="Right" Text="&#xE70D;" VerticalAlignment="Center" Margin="4,0,0,0"/><TextBlock x:Name="ScopeName" MaxWidth="130" TextTrimming="CharacterEllipsis"/></DockPanel>
    </Button>
    <TextBlock x:Name="Overview" Margin="12,0,0,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
   </DockPanel>
@@ -134,7 +134,7 @@
       <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=DirectoryFind}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
      </Style></TextBlock.Style>
     </TextBlock>
-    <Button Content="×" HorizontalAlignment="Right" Width="30" Click="ClearDirectory_Click" Style="{StaticResource QuietButton}"/>
+    <Button Content="&#xE711;" ContentTemplate="{StaticResource StudioIconTemplate}" HorizontalAlignment="Right" Width="30" Click="ClearDirectory_Click" Style="{StaticResource QuietButton}"/>
    </Grid>
   </DockPanel>
   <Border Grid.Row="2" Style="{StaticResource WorkspacePane}" Padding="1">
@@ -145,9 +145,9 @@
   <DockPanel Grid.Row="3" Margin="0,12,0,0">
    <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" MinWidth="84"/>
    <StackPanel x:Name="Paging" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,12,0">
-    <Button x:Name="PreviousPage" Content="←" ToolTip="上一页" Click="Previous_Click"/>
+    <Button x:Name="PreviousPage" Content="&#xE76B;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="上一页" AutomationProperties.Name="上一页" Click="Previous_Click"/>
     <TextBlock x:Name="Pages" VerticalAlignment="Center" Margin="12,0"/>
-    <Button x:Name="NextPage" Content="→" ToolTip="下一页" Click="Next_Click"/>
+    <Button x:Name="NextPage" Content="&#xE76C;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="下一页" AutomationProperties.Name="下一页" Click="Next_Click"/>
    </StackPanel>
    <Button DockPanel.Dock="Right" x:Name="Retry" Content="重试" Margin="0,0,8,0" Visibility="Collapsed" Click="Retry_Click"/>
    <local:NoticeLine x:Name="DirectoryStatusLine">

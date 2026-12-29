@@ -313,8 +313,10 @@ public sealed partial class MainViewModel
     {
         var revision = ++_searchRevision;
         // Coalesce a paste + Enter without delaying an exact in-session hit.
-        if (!IsLocal && Recent(Query.Trim()) != null) await Task.Yield();
-        else await Task.Delay(IsLocal ? 60 : 400);
+        if (!IsLocal && (Recent(Query.Trim()) != null ||
+            _jlcEdaProvider.HasRecentSearch(new SearchQuery(Query, InStockOnly, HasEdaModelOnly), SearchBatchSize)))
+            await Task.Yield();
+        else await Task.Delay(IsLocal ? 35 : 220);
         if (revision == _searchRevision) await SearchAsync();
     }
 }

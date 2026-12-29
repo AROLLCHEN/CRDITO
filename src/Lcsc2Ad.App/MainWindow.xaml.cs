@@ -143,6 +143,7 @@ public partial class MainWindow : Window
             AltiumWindowActivator.FindAltiumWindow(Ipc.AltiumPlacementExtensionHeartbeat.CompactPlacementTarget(_paths)));
         _viewModel.PrepareLocalPreview();
         InitializeComponent();
+        Closed += (_, _) => _targetPreview?.Cancel();
         _updateClient = new GitHubReleaseUpdateClient(_updateHttpClient);
         DataContext = _viewModel;
         _viewModel.ExportRequested = () => ExportLibraryAsync(currentOnly: true);
@@ -332,7 +333,7 @@ public partial class MainWindow : Window
             CompactResultsPaneHeight = _compactResultsPaneHeight,
             SplitResultsRatio = _splitResultsRatio,
             FloatingResultsRatio = _floatingResultsRatio,
-            ResultsPaneWidth = IsFiniteAndPositive(ResultsPaneColumn.ActualWidth) ? ResultsPaneColumn.ActualWidth : null,
+            ResultsPaneWidth = _preferredResultsWidth,
             IsQuadView = IsQuadView,
             SelectedPreviewTabIndex = PreviewTabs.SelectedIndex,
             CompactPreviewTabIndex = CompactPreviewTabs.SelectedIndex,
@@ -363,8 +364,8 @@ public partial class MainWindow : Window
         {
             _themeName = ThemeManager.Apply(preferences.ThemeName);
             _standardWindowPlacement = new WindowPlacement(
-                NormalizeDimension(preferences.WindowWidth, 1180, 1080),
-                NormalizeDimension(preferences.WindowHeight, 760, 700),
+                NormalizeDimension(preferences.WindowWidth, 1180, StandardMinimumWidth),
+                NormalizeDimension(preferences.WindowHeight, 760, StandardMinimumHeight),
                 NormalizeCoordinate(preferences.WindowLeft),
                 NormalizeCoordinate(preferences.WindowTop),
                 preferences.IsWindowMaximized ? WindowState.Maximized : WindowState.Normal,
@@ -378,10 +379,11 @@ public partial class MainWindow : Window
             _autoCompactWhenAlwaysOnTop = preferences.AutoCompactWhenAlwaysOnTop;
             _checkLegacyCompactBounds = !preferences.CompactBoundsAreStandalone &&
                 preferences.CompactWindowHeight.HasValue && preferences.CompactWindowTop.HasValue;
-            ApplyWindowPlacement(_standardWindowPlacement, 1080, 700);
+            ApplyWindowPlacement(_standardWindowPlacement, StandardMinimumWidth, StandardMinimumHeight);
             if (preferences.ResultsPaneWidth is { } resultsPaneWidth && IsFiniteAndPositive(resultsPaneWidth))
             {
-                ResultsPaneColumn.Width = new GridLength(Math.Max(ResultsPaneColumn.MinWidth, resultsPaneWidth));
+                _preferredResultsWidth = resultsPaneWidth;
+                FitResultsPane();
             }
             _compactResultsPaneHeight = NormalizeDimension(preferences.CompactResultsPaneHeight, 188, CompactResultsPaneRow.MinHeight);
             _splitResultsRatio = preferences.SplitResultsRatio is > 0 and < 1 ? preferences.SplitResultsRatio.Value : 0;
@@ -486,11 +488,47 @@ public partial class MainWindow : Window
         SplitWorkspace.RestoreBounds(window, bounds);
     }
 
+    private const int StandardMinimumWidth = 840, StandardMinimumHeight = 520;
+    private double? _preferredResultsWidth;
+    private double _workspaceWidth;
+
+    private void ClientArea_OnSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // WPF reports DIPs after PerMonitorV2 conversion. Measure the parent, not the
+        // transformed child, or shrinking across monitors oscillates on every arrange.
+        if (e.NewSize.Width <= 0 || e.NewSize.Height <= 0) return;
+        Fit(StandardWorkspace, 1000, 576);
+        Fit(CompactWorkspace, 374, 458);
+        void Fit(Grid workspace, double width, double height)
+        {
+            var scale = Math.Min(1, Math.Min(e.NewSize.Width / width, e.NewSize.Height / height));
+            if (Math.Abs(workspace.LayoutTransform.Value.M11 - scale) < .0001) return;
+            workspace.LayoutTransform = scale >= 1 ? Transform.Identity : new ScaleTransform(scale, scale);
+        }
+    }
+
     private void Workspace_OnSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (e.NewSize.Width > 0 && sender is Grid workspace)
-            ResultsPaneColumn.MaxWidth = Math.Max(ResultsPaneColumn.MinWidth,
-                e.NewSize.Width - workspace.ColumnDefinitions[1].Width.Value - 560);
+        if (e.NewSize.Width <= 0 || sender is not Grid workspace) return;
+        _workspaceWidth = e.NewSize.Width - workspace.ColumnDefinitions[1].Width.Value;
+        FitResultsPane();
+    }
+
+    private void FitResultsPane()
+    {
+        if (_workspaceWidth <= 0) return;
+        var min = ResultsPaneColumn.MinWidth;
+        var max = Math.Max(min, _workspaceWidth - 560);
+        var target = _preferredResultsWidth ?? Math.Clamp(_workspaceWidth * .41, min, 660);
+        ResultsPaneColumn.MaxWidth = max;
+        ResultsPaneColumn.Width = new GridLength(Math.Clamp(Math.Round(target), min, max));
+    }
+
+    private void ResultsSplit_OnCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (e.Canceled) return;
+        _preferredResultsWidth = ResultsPaneColumn.ActualWidth;
+        ScheduleUserInterfacePreferenceSave();
     }
 
     private TextBox ActiveSearchBox => _interfaceMode == InterfaceMode.Compact ? CompactSearchBox : SearchBox;
@@ -798,9 +836,7 @@ public partial class MainWindow : Window
     {
         var pointerInsideSettingsMenu = TopSettingsMenuItem.IsMouseOver ||
                                         TopThemeMenuItem.IsMouseOver ||
-                                        TopSystemThemeMenuItem.IsMouseOver ||
-                                        TopLightThemeMenuItem.IsMouseOver ||
-                                        TopDarkThemeMenuItem.IsMouseOver ||
+                                        TopThemeMenuItem.Items.OfType<MenuItem>().Any(i => i.IsMouseOver) ||
                                         TopSchematicDisplayMenuItem.IsMouseOver ||
                                         TopAutoDisplayMenuItem.IsMouseOver ||
                                         TopSchematicDesignatorMenuItem.IsMouseOver ||
@@ -832,9 +868,8 @@ public partial class MainWindow : Window
 
     private void RefreshThemeMenuChecks()
     {
-        TopSystemThemeMenuItem.IsChecked = _themeName == ThemeManager.SystemThemeName;
-        TopLightThemeMenuItem.IsChecked = _themeName == ThemeManager.LightThemeName;
-        TopDarkThemeMenuItem.IsChecked = _themeName == ThemeManager.DarkThemeName;
+        foreach (var item in TopThemeMenuItem.Items.OfType<MenuItem>())
+            item.IsChecked = Equals(item.Tag, _themeName);
     }
 
     private void TopAlwaysOnTopMenuItem_OnClick(object sender, RoutedEventArgs e) =>
@@ -1033,8 +1068,8 @@ public partial class MainWindow : Window
             CompactWorkspace.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
             ApplyWindowPlacement(
                 compact ? _compactWindowPlacement : _standardWindowPlacement,
-                compact ? 380 : 1080,
-                compact ? 500 : 700);
+                compact ? 380 : StandardMinimumWidth,
+                compact ? 500 : StandardMinimumHeight);
 
             if (!compact && _standardWindowPlacement.State == WindowState.Maximized)
             {
@@ -1501,6 +1536,10 @@ public partial class MainWindow : Window
 
     private void ViewModel_OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(MainViewModel.SelectedComponent) or nameof(MainViewModel.CadenceMode)
+            or nameof(MainViewModel.SchematicDisplay) or nameof(MainViewModel.PlacementPattern)
+            or nameof(MainViewModel.CaptureFolder))
+            _ = UpdateTargetPreviewAsync();
         if (e.PropertyName is nameof(MainViewModel.SymbolForPreview) or nameof(MainViewModel.CadenceMode))
             QueuePreviewRedrawAfterLayout();
         if (_patternSearch is { } search && (e.PropertyName is nameof(MainViewModel.CadenceMode) or nameof(MainViewModel.PatternSource) ||

@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using Lcsc2Ad.Core.Models;
 using Lcsc2Ad.Providers.Models;
 
 namespace Lcsc2Ad.Provider.Tests;
@@ -25,6 +26,48 @@ public class CaptureSymbolLayoutTests
         Pin("VOUT", 2, 40, 20, 60, 20);
         if (supplies) { Pin("VDD", 3, 20, 0, 20, -20); Pin("VSS", 4, 20, 40, 20, 60); }
         return new XElement("LibPart", view);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void AltiumAmplifiersKeepSectionsPinIdentityAndIndependentTextLanes(int count)
+    {
+        static AltiumPreviewPoint P(int x,int y) => new(x*100_000L,-y*100_000L);
+        var pins = new List<AltiumPreviewPin>();
+        var lines = new List<AltiumPreviewPolyline>();
+        var labels = new List<AltiumPreviewLabel>();
+        for (var i=1;i<=count;i++)
+        {
+            var unit = Unit(i==1);
+            foreach(var d in unit.Descendants("Line").Elements("Defn"))
+                lines.Add(new() { Part=i, Points=[P((int)d.Attribute("x1")!, (int)d.Attribute("y1")!),
+                    P((int)d.Attribute("x2")!, (int)d.Attribute("y2")!)] });
+            foreach(var d in unit.Descendants("SymbolPinScalar").Elements("Defn"))
+                pins.Add(new() { Part=i, Designator=(pins.Count+1).ToString(),Name=(string)d.Attribute("name")!,
+                    Location=P((int)d.Attribute("startX")!, (int)d.Attribute("startY")!),
+                    Orientation=(byte)((int)d.Attribute("position")! switch { 2=>0,3=>1,4=>3,_=>2 }) });
+            labels.Add(new(){Part=i,Text=((char)('A'+i-1)).ToString()});
+        }
+        var input = new AltiumSchematicPreviewScene {PartCount=count,Pins=pins,Polylines=lines,Labels=labels};
+        var projected = Assert.IsType<AltiumSchematicPreviewScene>(AmplifierProjection.TryLayout(input,true));
+        Assert.Equal(pins.Select(p=>(p.Part,p.Name,p.Designator,p.Orientation)),
+            projected.Pins.Select(p=>(p.Part,p.Name,p.Designator,p.Orientation)));
+        Assert.Empty(projected.CaptureSections);
+        Assert.True(projected.HasPositionedPinLabels);
+        var firstSupply = projected.Pins.Single(p=>p.Orientation==1);
+        Assert.Equal(firstSupply.Location.Y+firstSupply.Length,
+            projected.Polylines.Where(l=>l.Part==2).SelectMany(l=>l.Points).Max(p=>p.Y));
+        Assert.Equal(pins.Count+count,projected.Labels.Count);
+        Assert.All(projected.Pins,p=>Assert.False(p.ShowName));
+        Assert.All(projected.Labels.GroupBy(l=>l.Part),g=>
+            Assert.Equal(g.Count(),g.Select(l=>l.Location).Distinct().Count()));
+        Assert.Equal(count,AmplifierProjection.TryLayout(input,false)!.Labels.Count);
+        var numbered=input with { Labels=labels.Select(l=>l with {Text=l.Part.ToString()}).ToArray() };
+        var numericView=Assert.IsType<AltiumSchematicPreviewScene>(AmplifierProjection.TryLayout(numbered,true));
+        Assert.All(labels,l=>Assert.Contains(numericView.Labels,t=>t.Part==l.Part && t.Text==l.Part.ToString()));
+        Assert.Null(AmplifierProjection.TryLayout(input with {Labels=[new(){Part=1,Text="2"}]},true));
+        Assert.Null(AmplifierProjection.TryLayout(input with { Labels=[new(){Part=1,Text="FAULT"}] },true));
     }
 
     [Fact]

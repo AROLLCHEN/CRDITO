@@ -86,7 +86,7 @@ fn parse(rows: &str) -> Result<Geometry> {
             let mut diameter = unit(p.hole_size_raw);
             let width = (p.hole_type == PAD_HOLE_SLOT).then(|| {
                 let mut other = unit(p.hole_slot_length_raw);
-                if (p.hole_rotation - p.rotation).to_radians().cos().abs() > 0.5 {
+                if p.hole_rotation.to_radians().cos().abs() > 0.5 {
                     std::mem::swap(&mut diameter, &mut other);
                 }
                 other
@@ -332,6 +332,7 @@ mod tests {
         assert_eq!(fp.pads[1].layers, ["B.Cu"]);
         assert_eq!(fp.pads[1].rotation, 90.);
         assert_eq!(fp.pads[0].shape, PadShape::Oval);
+        assert_eq!(fp.pads[1].shape, PadShape::Rect);
         assert_eq!(fp.circles.len(), 1);
         assert_eq!(
             fp.lines
@@ -347,7 +348,8 @@ mod tests {
         assert!(out.contains("\"1\" -1.9050 -2.5999 0.0000"));
         assert!(out.contains("seex_line(\"PACKAGE GEOMETRY/SILKSCREEN_TOP\" 0.1500"));
         assert!(out.contains("seex_circle(\"PACKAGE GEOMETRY/SILKSCREEN_TOP\" 0.3000"));
-        assert!(out.contains("'ROUNDED_RECTANGLE"));
+        assert!(out.contains("'RECTANGLE"));
+        assert!(!out.contains("'ROUNDED_RECTANGLE"));
     }
     #[test]
     fn step_follows_land_numbers_not_array_order_or_mirroring() {

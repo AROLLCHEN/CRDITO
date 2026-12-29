@@ -63,7 +63,9 @@ public sealed partial class MainViewModel
     {
         if (!force && project == ActiveAdProject && DateTime.UtcNow < _nextLibraryCheck) return;
         _nextLibraryCheck = DateTime.UtcNow.AddSeconds(3);
+        var projectChanged = ActiveAdProject != project;
         ActiveAdProject = project;
+        if (projectChanged && PlacementPattern?.Custom == true) OnPropertyChanged(nameof(PlacementPattern));
         var preferred = FollowProjectLibrary
             ? AltiumPlacementExtensionHeartbeat.ProjectFootprintLibrary(project) : _settings.PlacementLibraryFile;
         if (string.Equals(preferred, PlacementLibraryFile, StringComparison.OrdinalIgnoreCase)) return;
@@ -141,6 +143,27 @@ public sealed partial class MainViewModel
     }
 
     internal void SpecifyPatternName(string name) => PlacementPattern = new(name, null, true);
+
+    // Typed names are resolved in the *merge destination*, not the browsing
+    // library. Do not change PlacementPattern: a missing name still means create.
+    internal PlacementPatternOption? PreviewPattern
+    {
+        get
+        {
+            if (PlacementPattern is not {Automatic:false} choice) return null;
+            if (!choice.Custom || choice.File!=null) return choice;
+            if (CadenceMode)
+            {
+                if (choice.Name.Length==0 || choice.Name.IndexOfAny(Path.GetInvalidFileNameChars())>=0) return null;
+                return choice with {File=Path.Combine(CaptureFolder,choice.Name+".psm")};
+            }
+            var folder = ActiveAdProject is {Length:>0} project && Path.IsPathFullyQualified(project)
+                ? Path.GetDirectoryName(project) : null;
+            var target = folder==null ? _paths.UnifiedPcbLibrary :
+                Path.Combine(folder, NpnpUnifiedAltiumLibraryMerger.UnifiedLibraryName+".PcbLib");
+            return choice with {File=target};
+        }
+    }
 
     internal async Task LoadPlacementPatternsAsync(string? chosenFile = null)
     {

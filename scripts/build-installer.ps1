@@ -159,6 +159,30 @@ if (-not (Test-MicrosoftSignature -Path $vcRedistPath)) {
     throw 'The downloaded VC++ x64 redistributable does not have a valid Microsoft signature.'
 }
 
+# Inno stores a repeated Source only once. Share only byte-identical payloads:
+# each destination still gets a complete self-contained runtime after install.
+$sharedSize = 0L
+$bridgeEntries = foreach ($item in (Get-ChildItem -LiteralPath $bridgeOutput -File -Recurse | Sort-Object FullName)) {
+    $relative = $item.FullName.Substring($bridgeOutput.Length + 1)
+    $source = $item.FullName
+    $appFile = Join-Path $appOutput $relative
+    if ((Test-Path -LiteralPath $appFile -PathType Leaf) -and
+        ((Get-Item -LiteralPath $appFile).Length -eq $item.Length) -and
+        ((Get-FileHash -LiteralPath $appFile).Hash -eq (Get-FileHash -LiteralPath $source).Hash)) {
+        $source = $appFile
+        $sharedSize += $item.Length
+    }
+    foreach ($target in @('{commonappdata}', '{localappdata}')) {
+        $folder = ($target + '\LCSC2AD\bridge\' + [IO.Path]::GetDirectoryName($relative)).TrimEnd('\')
+        'Source: "' + $source + '"; DestDir: "' + $folder + '"; Flags: ignoreversion'
+    }
+}
+$bridgeEntries | Set-Content -LiteralPath (Join-Path $publishRoot 'bridge-files.iss') -Encoding UTF8
+Write-Output ('Shared payload before compression: {0:N1} MiB' -f ($sharedSize / 1MB))
+
+# Produce Inno's high-DPI resources from the same vector source as the shell icon.
+& (Join-Path $PSScriptRoot 'generate-app-icon.ps1') -WizardDirectory $publishRoot -OutputPath (Join-Path $publishRoot 'Crdito.ico') -PreviewPath (Join-Path $publishRoot 'Crdito.png')
+
 $isccCandidates = @(
     (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
     (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),

@@ -6,6 +6,65 @@ namespace Lcsc2Ad.Provider.Tests;
 
 public class CaptureLibraryTests
 {
+    [Theory]
+    [InlineData(0, "无源", "无源")]
+    [InlineData(4, "无源", "无源")]
+    [InlineData(2, "输入", "输出")]
+    [InlineData(7, "输入", "电源")]
+    public void CaptureTwoTerminalTypesMatchExport(int other,string first,string second)
+    {
+        var xml = $"""
+            <Package><Defn name="Pair" refdesPrefix="C"/>
+              <LibPart><NormalView>
+                <SymbolUserProp><Defn name="LCSC Part" val="C76939"/></SymbolUserProp>
+                <SymbolPinScalar><Defn position="0" type="0" name="A" hotptX="-10"/></SymbolPinScalar>
+                <SymbolPinScalar><Defn position="1" type="{other}" name="K" hotptX="10"/></SymbolPinScalar>
+              </NormalView>
+              <PinNumber><Defn position="0" number="1"/></PinNumber>
+              <PinNumber><Defn position="1" number="2"/></PinNumber></LibPart>
+            </Package>
+            """;
+        var symbol = CadenceExporter.PreviewSymbol(xml,"C76939",new(){NominalValue="100nF"});
+        Assert.Equal([first,second],symbol.Pins.Select(p=>p.Type));
+        Assert.Equal(["A","K"],symbol.Pins.Select(p=>p.Name));
+        Assert.Equal(["1","2"],symbol.Pins.Select(p=>p.Number));
+    }
+
+    [Fact]
+    public void PreviewUsesSectionFieldsAndPreservesPhysicalNumbersWhenChangingVisibility()
+    {
+        const string raw = """
+            <Package><Defn name="IC" refdesPrefix="U" pcbFootprint="SOIC8"/>
+              <LibPart><NormalView>
+                <SymbolUserProp><Defn name="LCSC Part" val="C123"/></SymbolUserProp>
+                <SymbolDisplayProp><Defn name="Part Reference" locX="10" locY="-20"/></SymbolDisplayProp>
+                <SymbolDisplayProp><Defn name="Value" locX="20" locY="40"/></SymbolDisplayProp>
+                <Reference><Defn name="U"/></Reference><PartValue><Defn name="AMP"/></PartValue>
+                <IsPinNamesVisible><Defn val="1"/></IsPinNamesVisible>
+                <IsPinNumbersVisible><Defn val="1"/></IsPinNumbersVisible>
+                <SymbolPinScalar><Defn position="0" name="AGND" startX="0" hotptX="-10"/></SymbolPinScalar>
+              </NormalView><PinNumber><Defn position="0" number="7"/></PinNumber></LibPart>
+            </Package>
+            """;
+        var package=XElement.Parse(raw);
+        var other=new XElement(package.Element("LibPart")!);
+        other.Descendants("PinNumber").Single().Element("Defn")!.SetAttributeValue("number","8");
+        other.Descendants("SymbolDisplayProp").First().Element("Defn")!.SetAttributeValue("locY","-30");
+        package.Add(other);
+        var xml=package.ToString();
+        var preview=CadenceExporter.PreviewSymbol(xml,"C123",new(){ShowComment=true,NominalValue="AMP"});
+        var symbol=preview.Schematic!;
+        Assert.Equal(2,symbol.PartCount);
+        Assert.Equal(["7","8"],symbol.Pins.Select(p=>p.Designator));
+        Assert.Equal(["AGND#7","AGND#8"],symbol.Pins.Select(p=>p.Name));
+        Assert.Equal(2_000_000,symbol.CaptureSections[1].Reference!.Location.Y);
+        Assert.Equal(3_000_000,symbol.CaptureSections[2].Reference!.Location.Y);
+        var hidden=CadenceExporter.PreviewSymbol(xml,"C123",new(){ShowComment=false,ShowPinNames=false,NominalValue="AMP"});
+        Assert.All(hidden.Schematic!.Pins,p=>Assert.False(p.ShowName));
+        Assert.All(hidden.Schematic.CaptureSections.Values,section=>Assert.Null(section.Value));
+        Assert.All(symbol.CaptureSections.Values,section=>Assert.Equal("AMP",section.Value!.Text));
+    }
+
     [Fact]
     public void DuplicateNamesUsePhysicalNumbersAcrossUnitsAndReserveExistingNames()
     {

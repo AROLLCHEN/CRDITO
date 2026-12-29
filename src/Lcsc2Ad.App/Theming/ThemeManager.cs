@@ -26,6 +26,7 @@ internal static class ThemeManager
     {
         SystemThemeName => SystemThemeName,
         DarkThemeName => DarkThemeName,
+        "Jade" or "Sand" or "Ocean" or "Iris" => preference,
         _ => LightThemeName
     };
 
@@ -34,7 +35,7 @@ internal static class ThemeManager
         var normalized = NormalizePreference(preference);
         var resolved = normalized == SystemThemeName && !IsSystemUsingLightTheme()
             ? DarkThemeName
-            : normalized == DarkThemeName ? DarkThemeName : LightThemeName;
+            : normalized is DarkThemeName or "Ocean" or "Iris" ? DarkThemeName : LightThemeName;
 
         var resources = Application.Current?.Resources;
         if (resources is null)
@@ -57,6 +58,7 @@ internal static class ThemeManager
 
         var requestedSource = new Uri($"/Lcsc2Ad.App;component/Themes/{resolved}.xaml", UriKind.Relative);
         var palette = new ResourceDictionary { Source = requestedSource };
+        StudioPalettes.Apply(palette, normalized, resolved == DarkThemeName);
         if (currentIndex < 0)
         {
             dictionaries.Insert(0, palette);

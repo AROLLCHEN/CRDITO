@@ -483,9 +483,62 @@ fn generated_files(layout: &CadenceLayout, export: &CadenceExportOptions) -> Vec
     files
 }
 
+// Share the unmodified component snapshot, not an executable SKILL script or
+// a previously edited symbol. Preview and placement use the same builder.
+async fn component_for(api:&EasyedaApi, id:&str, path:Option<&Path>) -> Result<ComponentData> {
+    let Some(footprint) = path else { return api.get_component_data(id).await };
+    if footprint.file_name().and_then(|n| n.to_str()) != Some(format!("{id}.footprint.easyeda-pro.jsonl").as_str()) {
+        return api.get_component_data(id).await;
+    }
+    let cache=footprint.with_file_name(format!("{id}.capture-source.json"));
+    let symbol=footprint.with_file_name(format!("{id}.symbol.easyeda-pro.jsonl"));
+    let modified=|p:&Path| { fs::metadata(p).ok()?.modified().ok() };
+    if let Ok(meta)=fs::symlink_metadata(&cache)
+        && meta.is_file() && meta.len()<16*1024*1024
+        && let Ok(timestamp)=meta.modified()
+        && timestamp.elapsed().is_ok_and(|age|age<Duration::from_secs(86400))
+        && [footprint,symbol.as_path()].into_iter().all(|p|modified(p).is_none_or(|t|t<=timestamp))
+        && let Ok(data)=fs::read(&cache)
+        && let Ok(record)=serde_json::from_slice::<ComponentData>(&data)
+        && record.lcsc_id.eq_ignore_ascii_case(id)
+    {
+        return Ok(record);
+    }
+    let record=api.get_component_data(id).await?;
+    let tmp=cache.with_extension(format!("{}.tmp",std::process::id()));
+    if let Ok(data)=serde_json::to_vec(&record)
+        && let Ok(mut f)=fs::File::create_new(&tmp)
+    {
+        use std::io::Write;
+        let saved=f.write_all(&data);
+        drop(f);
+        if saved.is_err() || fs::rename(&tmp,&cache).is_err(){let _=fs::remove_file(&tmp);}
+    }
+    Ok(record)
+}
+
+fn capture_symbol(component:&ComponentData, symbol:&mut KiSymbol, name:&str, footprint:&str)
+    -> super::capture::CapturePart {
+    symbol.footprint = footprint.to_owned();
+    if let Some(reference) = designator_prefix(&component.designator) {
+        symbol.reference = reference;
+    }
+    build_capture_part_with(symbol, name, footprint, pin_labels(component))
+}
+
+pub async fn preview_package(id:&str, source:&Path)->Result<String>{
+    validate_lcsc_id(id)?;
+    let component=component_for(&EasyedaApi::new(),id,Some(source)).await?;
+    let title=strip_lcsc_suffix(&component.title,id);
+    let name=capture_part_name(&title,id,component.symbol_parts.len());
+    let mut symbol=build_ki_symbol(&component,&name,String::new())?;
+    Ok(capture_symbol(&component,&mut symbol,&name,"preview").xml)
+}
+
 async fn export_part(shared: &Shared, lcsc_id: &str) -> Result<ExportedPart> {
     validate_lcsc_id(lcsc_id)?;
-    let mut component = shared.api.get_component_data(lcsc_id).await?;
+    let source=shared.sources.as_ref().and_then(|m|m.get(lcsc_id)).map(PathBuf::as_path);
+    let mut component = component_for(&shared.api,lcsc_id,source).await?;
     apply_requested_metadata(&mut component, shared.lcsc.as_ref()).await;
     let export = &shared.export;
     let layout = &shared.layout;
@@ -550,18 +603,7 @@ async fn export_part(shared: &Shared, lcsc_id: &str) -> Result<ExportedPart> {
         let ki_symbol = ki_symbol
             .as_mut()
             .map_err(|err| AppError::Other(err.to_string()))?;
-        ki_symbol.footprint = footprint_name.clone();
-        // The shared symbol importer can default every reference to "U".
-        // Use the device's actual prefix, as the Allegro writer already does.
-        if let Some(reference) = designator_prefix(&component.designator) {
-            ki_symbol.reference = reference;
-        }
-        let part = build_capture_part_with(
-            ki_symbol,
-            &part_name,
-            &footprint_name,
-            pin_labels(&component),
-        );
+        let part = capture_symbol(&component,ki_symbol,&part_name,&footprint_name);
         notes.extend(part.warnings.iter().map(|w| format!("symbol: {w}")));
         symbol = Some((part.name, part.xml));
     }

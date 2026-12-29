@@ -85,10 +85,10 @@ pub fn build_pcblib_from_payload_with_model(
                 }
                 let mut x = row_f64(row, 6, 0.0);
                 let mut y = row_f64(row, 7, 0.0);
-                let mut rotation = row_f64(row, 8, f64::NAN);
-                if rotation.is_nan() {
-                    rotation = row_f64(row, 14, 0.0);
-                }
+                // Pro: field 8 rotates the copper; 14 is the drill axis in
+                // pad-local coordinates. The pad transforms it exactly once.
+                let rotation = row_f64(row, 8, 0.0);
+                let drill_direction = row_f64(row, 14, 0.0).rem_euclid(180.0);
                 let mut hole = row_f64(row, 9, 0.0);
                 let mut hole_slot = hole;
                 let mut hole_shape = "ROUND".to_string();
@@ -122,7 +122,9 @@ pub fn build_pcblib_from_payload_with_model(
                                 height = height.max(poly_bounds.max_y - poly_bounds.min_y);
                                 if let Some(rect) = axis_aligned_rect_from_points(&poly_raw_points)
                                 {
-                                    shape = "RECT".to_string();
+                                    // Keep the existing POLY decomposition and custom mask.
+                                    // A plain source RECT, by contrast, has square corners.
+                                    shape = "ROUNDRECT".to_string();
                                     x = rect.center_x;
                                     y = rect.center_y;
                                     width = rect.width;
@@ -152,6 +154,7 @@ pub fn build_pcblib_from_payload_with_model(
                     hole: hole.max(0.0),
                     hole_slot: hole_slot.max(hole),
                     hole_shape,
+                    drill_direction,
                     rotation,
                     layer_code,
                     shape,
@@ -457,7 +460,7 @@ pub fn build_pcblib_from_payload_with_model(
                 map_pad_shape(&pad_raw.shape, pad_raw.width, pad_raw.height),
                 pad_raw.width,
                 pad_raw.height,
-                normalize_angle(pad_raw.rotation),
+                pad_raw.rotation.rem_euclid(180.0),
             )
         };
         push_pad(
@@ -738,7 +741,7 @@ fn push_pad(
     let hole_type = map_pad_hole_type(&pad_raw.hole_shape);
     let hole_slot_length_raw = raw_from_mm(easy_units_to_mm(pad_raw.hole_slot));
     let hole_rotation = if hole_type == PAD_HOLE_SLOT {
-        slot_hole_rotation(rotation, width, height)
+        pad_raw.drill_direction
     } else {
         rotation
     };
@@ -1019,9 +1022,9 @@ fn map_pad_hole_type(name: &str) -> u8 {
 
 fn map_pad_shape(name: &str, width: f64, height: f64) -> u8 {
     let upper = name.trim().to_ascii_uppercase();
-    if upper.contains("RECT") {
+    if matches!(upper.as_str(), "ROUNDRECT" | "ROUNDED_RECT") {
         PAD_SHAPE_ROUNDED_RECTANGLE
-    } else if upper.contains("POLY") {
+    } else if upper.contains("RECT") || upper.contains("POLY") {
         PAD_SHAPE_RECTANGULAR
     } else if upper.contains("OCT") {
         PAD_SHAPE_OCTAGONAL
@@ -1169,11 +1172,6 @@ fn push_alignment_circle_tracks(component: &mut PcbComponent, layer: u8, circle:
             component_index: 0,
         });
     }
-}
-
-fn slot_hole_rotation(pad_rotation: f64, pad_width: f64, pad_height: f64) -> f64 {
-    let long_axis_offset = if pad_height > pad_width { 90.0 } else { 0.0 };
-    normalize_angle(pad_rotation + long_axis_offset)
 }
 
 fn row_f64(row: &[Value], index: usize, default: f64) -> f64 {
@@ -1481,6 +1479,7 @@ struct PadRaw {
     hole: f64,
     hole_slot: f64,
     hole_shape: String,
+    drill_direction: f64,
     rotation: f64,
     layer_code: i32,
     shape: String,
@@ -1600,7 +1599,7 @@ fn pad_outline_region(pad: &PadRaw) -> Option<Vec<CoordPoint>> {
             pad.width,
             pad.height,
             pad.rotation,
-            DEFAULT_CORNER_RADIUS_PERCENTAGE,
+            if pad.shape.eq_ignore_ascii_case("OVAL") { 100 } else { DEFAULT_CORNER_RADIUS_PERCENTAGE },
         );
     }
     if let Some(points) = &pad.polygon_points {
@@ -2120,6 +2119,17 @@ mod tests {
     }
 
     #[test]
+    fn plain_rectangles_are_not_rounded_by_the_preview_or_writer() {
+        use crate::altium::pcblib::{PAD_SHAPE_RECTANGULAR, PAD_SHAPE_ROUNDED_RECTANGLE};
+        for shape in ["RECT", "rectangle"] {
+            assert_eq!(super::map_pad_shape(shape, 15.748, 66.929), PAD_SHAPE_RECTANGULAR);
+        }
+        for shape in ["ROUNDRECT", "ROUNDED_RECT", "OVAL"] {
+            assert_eq!(super::map_pad_shape(shape, 15.748, 66.929), PAD_SHAPE_ROUNDED_RECTANGLE);
+        }
+    }
+
+    #[test]
     fn exports_rectangular_poly_pad_as_rounded_rectangular_pad() {
         let payload = json!({"result": {"dataStr": r#"["DOCTYPE","FOOTPRINT","1.8"]
 ["PAD","e8",0,"",1,"1",-28,0.2,0,null,["POLY",[-40.005,9.698,"L",-16.005,9.698,-16.005,-9.302,-40.005,-9.302,-40.005,9.698]],[],-0.005,-0.003,0,1,0,null,null,null,null,0]
@@ -2177,6 +2187,14 @@ mod tests {
                 .count()
                 == 2
         );
+    }
+
+    #[test]
+    fn rotated_slot_keeps_its_independent_local_direction() {
+        let data = json!({"dataStr":r#"["PAD","p",0,"",12,"1",0,0,270,["SLOT",60,20],["OVAL",80,40],[],0,0,0,1,0,0,0,0,0,0]"#});
+        let lib = super::build_pcblib_from_payload_with_model(&data, "slot", None).unwrap();
+        let pad = &lib.components[0].pads[0];
+        assert_eq!((pad.rotation,pad.hole_rotation), (90.0,0.0));
     }
 
     #[test]

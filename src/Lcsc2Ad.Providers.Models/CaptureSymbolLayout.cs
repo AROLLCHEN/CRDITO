@@ -25,7 +25,7 @@ internal static class CaptureSymbolLayout
         return changed;
     }
 
-    private static bool Amplifier(XElement view, XElement box, XElement[] pins)
+    internal static bool Amplifier(XElement view, XElement box, XElement[] pins)
     {
         if (pins.Length > 5 || view.Elements().Any(e => e.Name.LocalName is
             "Rect" or "Arc" or "Ellipse" or "Polygon" or "Polyline")) return false;
@@ -41,8 +41,11 @@ internal static class CaptureSymbolLayout
             if (comments.Length != 1 || comments[0].Element("Defn") is not { } text ||
                 string.IsNullOrEmpty(package) || !part.Parent!.Elements("LibPart").Skip(1).Any()) return false;
             section = Label(text).Trim();
-            if (section.Length is < 1 or > 2 || !section.All(char.IsAsciiLetterUpper) ||
-                cell != package + section) return false;
+            var index=part.ElementsBeforeSelf("LibPart").Count();
+            var letter=section.Length is 1 or 2 && section.All(char.IsAsciiLetterUpper) && cell==package+section;
+            var numbered=index<26 && section==(index+1).ToString(System.Globalization.CultureInfo.InvariantCulture) &&
+                cell==package+(char)('A'+index);
+            if (!letter && !numbered) return false;
         }
         int w = At(box, "x2"), h = At(box, "y2");
         if (At(box, "x1") != 0 || At(box, "y1") != 0 || w < 10 || h < 10) return false;

@@ -56,7 +56,7 @@ public static class ComponentRecordTextNormalizer
             ProductUrl = DecodeOptional(component.ProductUrl),
             ProductImageUrl = DecodeOptional(component.ProductImageUrl),
             Parameters = parameters,
-            Symbol = symbol,
+            Symbol = symbol?.WithTerminalDefaults(),
             Footprint = footprint,
             ThreeDModel = threeDModel
         };

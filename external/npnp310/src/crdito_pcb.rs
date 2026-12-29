@@ -4,10 +4,20 @@
 use clap::Parser;
 use npnp::{footprint, pcblib};
 use std::{env, fs, path::Path};
+mod studio_preview;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all: Vec<_> = env::args().skip(1).collect();
     match all.as_slice() {
+        [mode, symbol, footprint, name, output] if mode == "--native-preview" => {
+            return studio_preview::render(Path::new(symbol),Path::new(footprint),name,Path::new(output));
+        }
+        [mode,id,source,output] if mode == "--capture-preview" => {
+            let xml = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(
+                npnp::cadence::workflow::preview_package(id,Path::new(source)))?;
+            fs::write(output,xml)?;
+            return Ok(());
+        }
         [mode, input, output, language, parallel, step, keep, extra @ ..]
             if (mode == "--cadence" && extra.is_empty()) || (mode == "--cadence-source" && extra.len() <= 1) => {
             use npnp::cadence::{CadenceBatchOptions, CadenceExportOptions, workflow::export_with_sources};

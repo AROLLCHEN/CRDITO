@@ -48,6 +48,21 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
     private readonly SemaphoreSlim _requestGate = new(1, 1);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Uri, (string Path, string Hash)> _verifiedSteps = new();
     private readonly Dictionary<string, JlcEdaResourceBundle> _bundles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly record struct PageKey(string Keyword, int Page, int Size, bool InStock, bool HasModel);
+    private readonly Dictionary<PageKey, (long At, JlcEdaSearchPage Page)> _pages = [];
+    private const int SearchCacheMs = 45_000;
+    private static PageKey Key(SearchQuery query, int page, int size) =>
+        new(query.Text.Trim(), page, size, query.InStockOnly, query.HasEdaModelOnly);
+
+    private JlcEdaSearchPage? FindPage(PageKey key)
+    {
+        lock (_pages)
+            return _pages.TryGetValue(key, out var hit) && Environment.TickCount64-hit.At < SearchCacheMs
+                ? hit.Page : null;
+    }
+
+    public bool HasRecentSearch(SearchQuery query, int pageSize) =>
+        !query.ForceRefresh && FindPage(Key(query,1,pageSize)) != null;
     // Keep the device snapshot only as long as its actual search row survives.
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ComponentRecord, DeviceSnapshot> _devices = new();
     private sealed record DeviceSnapshot(string Uuid, JsonElement Attributes);
@@ -89,6 +104,15 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
 
         var keyword = query.Text.Trim();
+        cancellationToken.ThrowIfCancellationRequested();
+        var cacheKey = Key(query,page,pageSize);
+        if (!query.ForceRefresh && FindPage(cacheKey) is {} hit) return hit;
+        if (query.ForceRefresh)
+        {
+            lock (_pages)
+                foreach (var stale in _pages.Keys.Where(k => k.Keyword == keyword).ToArray())
+                    _pages.Remove(stale);
+        }
         using var document = await SearchProductsWithRetryAsync(keyword, cancellationToken, page, pageSize).ConfigureAwait(false);
         if (!TryGetSearchProducts(document.RootElement, out var products))
         {
@@ -127,6 +151,15 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
                     .Where(v => v.Length > 0).Distinct().ToArray();
             }
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (items.Length > 0 && pageSize <= 100)
+        {
+            lock (_pages)
+            {
+                if (_pages.Count >= 24) _pages.Remove(_pages.MinBy(p => p.Value.At).Key);
+                _pages[cacheKey] = (Environment.TickCount64, result);
+            }
+        }
         return result;
     }
 
@@ -161,7 +194,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             throw new IOException("已跳过链接目录 " + directory);
         var names = new List<string>
         {
-            $"{id}.symbol.easyeda-pro.jsonl", $"{id}.footprint.easyeda-pro.jsonl", $"{id}.altium-preview.json"
+            $"{id}.symbol.easyeda-pro.jsonl", $"{id}.footprint.easyeda-pro.jsonl", $"{id}.altium-preview.json",
+            $"{id}.capture-source.json"
         };
         foreach (var key in new[] { "Symbol", "Footprint" })
             if (part.Parameters.TryGetValue($"JLC EDA {key} UUID", out var uuid) && !string.IsNullOrWhiteSpace(uuid))
@@ -181,6 +215,63 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
     public void Forget(string id)
     {
         lock (_bundles) _bundles.Remove(id);
+        lock (_pages)
+            foreach (var key in _pages.Where(p=>p.Value.Page.Items.Any(c=>c.SourcePartId==id)).Select(p=>p.Key).ToArray())
+                _pages.Remove(key);
+    }
+
+    // A catalogue row can change device or geometry while keeping its LCSC
+    // number. Never let the in-process or SQLite path mask that replacement.
+    public bool MatchesSelection(ComponentRecord row, ComponentRecord cached)
+    {
+        if (!string.Equals(row.SourcePartId,cached.SourcePartId,StringComparison.OrdinalIgnoreCase) ||
+            row.Source!=SourceName || cached.Source!=SourceName) return false;
+        if (!_devices.TryGetValue(row,out var selected)) return true;
+        bool Same(string field,string? expected) =>
+            string.Equals(cached.Parameters.GetValueOrDefault("JLC EDA "+field+" UUID") ?? "",
+                expected ?? "",StringComparison.OrdinalIgnoreCase);
+        return Same("Device",selected.Uuid) && Same("Symbol",GetString(selected.Attributes,"Symbol")) &&
+            Same("Footprint",GetString(selected.Attributes,"Footprint")) &&
+            Same("3D",GetString(selected.Attributes,"3D Model"));
+    }
+
+    public ComponentRecord? RecentModel(ComponentRecord row)
+    {
+        lock (_bundles)
+        {
+            var model=_bundles.GetValueOrDefault(row.SourcePartId)?.Component;
+            return model is { ModelVersion:FullModelVersion, PreviewScene:not null } &&
+                MatchesSelection(row,model) ? model : null;
+        }
+    }
+
+    private const string CurrentPreview = "NPNP native 3.1 PCB / AD schematic";
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<AltiumPreviewScene,AltiumFootprintPreviewScene> _refreshed = new();
+
+    public static bool NeedsNativePattern(ComponentRecord? part) =>
+        part is { Source:SourceName, PreviewScene.Footprint:not null } &&
+        part.Parameters.GetValueOrDefault("Preview scene") != CurrentPreview &&
+        System.Text.RegularExpressions.Regex.IsMatch(part.SourcePartId,@"\AC[0-9]{1,18}\z");
+
+    public async Task<AltiumFootprintPreviewScene?> RefreshLegacyPatternAsync(ComponentRecord part,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!NeedsNativePattern(part)) return part.PreviewScene?.Footprint;
+        if (_refreshed.TryGetValue(part.PreviewScene!,out var ready)) return ready;
+        var stem=Path.Combine(_cacheRoot,part.SourcePartId,part.SourcePartId);
+        var symbol=stem+".symbol.easyeda-pro.jsonl";
+        var footprint=stem+".footprint.easyeda-pro.jsonl";
+        if (!File.Exists(symbol) || !File.Exists(footprint)) return null;
+        // No model-version migration, network request, or write to the user's library.
+        var temp=Directory.CreateTempSubdirectory("crdito-scene-");
+        try
+        {
+            var scene=await NpnpDirectLibraryExporter.ExportPreviewSceneAsync(part.ManufacturerPartNumber,
+                symbol,footprint,Path.Combine(temp.FullName,"scene.json"),token).ConfigureAwait(false);
+            if (scene.Footprint==null) return null;
+            return _refreshed.GetValue(part.PreviewScene!, _=>scene.Footprint);
+        }
+        finally { NativeLibrary.Cleanup(temp); }
     }
 
     public bool TryRestoreCachedBundle(ComponentRecord component)
@@ -243,7 +334,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         var normalized = sourcePartId.Trim().ToUpperInvariant();
         lock (_bundles)
         {
-            if (_bundles.TryGetValue(normalized, out var cached))
+            if (_bundles.TryGetValue(normalized, out var cached) &&
+                (row == null || MatchesSelection(row,cached.Component)))
             {
                 return cached;
             }
@@ -501,7 +593,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
                         footprintPath,
                         previewPath,
                         cancellationToken).ConfigureAwait(false);
-                    parameters["Preview scene"] = "NPNP post-conversion Altium primitives";
+                    parameters["Preview scene"] = CurrentPreview;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -1224,7 +1316,8 @@ public static class EasyEdaProParser
 
         // 嘉立创源文件中的 PART 就是原理图单元的唯一依据。不能根据引脚数量
         // 自动拆分，否则预览、导出库和嘉立创原始分页会出现不一致。
-        return new SymbolModel(symbolPins, lines, rectangles, CalculateBounds(bounds), Math.Max(1, currentUnit));
+        return new SymbolModel(symbolPins, lines, rectangles, CalculateBounds(bounds), Math.Max(1, currentUnit))
+            .WithTerminalDefaults();
     }
 
     public static FootprintModel ParseFootprint(string dataStr)
