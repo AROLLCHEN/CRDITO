@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../../altium/LCSC2ADPlacementExtension/CompactPickup.cs" Link="CompactPickup.cs" />
   </ItemGroup>
 
   <ItemGroup>

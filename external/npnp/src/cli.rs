@@ -209,6 +209,14 @@ pub enum Commands {
         /// Incoming PcbLib containing the matching footprints
         #[arg(long)]
         incoming_pcblib: PathBuf,
+        /// Restrict cross-project reuse to one verified symbol and its footprint.
+        #[arg(long, requires = "select_footprint")]
+        select_symbol: Option<String>,
+        #[arg(long, requires = "select_symbol")]
+        select_footprint: Option<String>,
+        /// Honor an explicit placement name instead of matching by geometry.
+        #[arg(long, requires = "select_footprint")]
+        prefer_named_pattern: bool,
         /// Destination unified SchLib
         #[arg(long)]
         output_schlib: PathBuf,

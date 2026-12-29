@@ -33,6 +33,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
     public const string SourceName = "嘉立创EDA在线模型（实验）";
 
     public const string FullModelVersion = "easyeda-pro-symbol-1.1-footprint-1.8-preview-1.2-model-transform-1.0";
+    public const string GeometryVersion = FullModelVersion + "-2d";
 
     private const string ApiRoot = "https://pro.lceda.cn/api/";
     private const string ModelRoot = "https://modules.lceda.cn/qAxj6KHrDKw4blvCG8QJPs7Y/";
@@ -45,7 +46,11 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
     private readonly bool _ownsHttpClient;
     private readonly string _cacheRoot;
     private readonly SemaphoreSlim _requestGate = new(1, 1);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Uri, (string Path, string Hash)> _verifiedSteps = new();
     private readonly Dictionary<string, JlcEdaResourceBundle> _bundles = new(StringComparer.OrdinalIgnoreCase);
+    // Keep the device snapshot only as long as its actual search row survives.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ComponentRecord, DeviceSnapshot> _devices = new();
+    private sealed record DeviceSnapshot(string Uuid, JsonElement Attributes);
     // Rate-limit request starts without holding the gate while a response is
     // downloaded. This preserves the API pacing while allowing independent
     // symbol, footprint, and model requests to overlap their network latency.
@@ -92,7 +97,12 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
 
         var total = GetSearchResultTotal(document.RootElement);
         var items = products.EnumerateArray()
-            .Select(MapSearchProduct)
+            .Select(product =>
+            {
+                var row = MapSearchProduct(product);
+                if (ReadSnapshot(product) is { } snapshot) _devices.Add(row, snapshot);
+                return row;
+            })
             .Where(component => !query.InStockOnly || component.Stock > 0)
             .Where(component => !query.HasEdaModelOnly || HasModelReference(component))
             .OrderByDescending(component => string.Equals(component.SourcePartId, keyword, StringComparison.OrdinalIgnoreCase))
@@ -130,6 +140,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
     /// </summary>
     public bool HasLocalFiles(ComponentRecord component)
     {
+        if (component.ModelVersion == GeometryVersion) return false;
         var id = SanitizeFileName(component.SourcePartId.Trim().ToUpperInvariant());
         var folder = Path.Combine(_cacheRoot, id);
         static bool Ready(string path) => new FileInfo(path) is { Exists: true, Length: > 0 };
@@ -204,8 +215,30 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         return true;
     }
 
-    public async Task<JlcEdaResourceBundle> GetBundleAsync(string sourcePartId, CancellationToken cancellationToken = default)
+    private static DeviceSnapshot? ReadSnapshot(JsonElement product)
     {
+        var uuid = GetString(product, "hasDevice");
+        if (string.IsNullOrWhiteSpace(uuid) || !product.TryGetProperty("device_info", out var info)
+            || !string.Equals(GetString(info, "uuid"), uuid, StringComparison.OrdinalIgnoreCase)
+            || !info.TryGetProperty("attributes", out var attrs)
+            || string.IsNullOrWhiteSpace(GetString(attrs, "Symbol"))
+            || string.IsNullOrWhiteSpace(GetString(attrs, "Footprint"))
+            || !string.Equals(GetString(attrs, "Supplier Part"), GetString(product, "code"), StringComparison.OrdinalIgnoreCase))
+            return null;
+        return new(uuid, attrs.Clone());
+    }
+
+    public Task<JlcEdaResourceBundle> GetSelectedBundleAsync(ComponentRecord row, CancellationToken token,
+        IProgress<JlcEdaResourceBundle>? geometryReady = null) =>
+        GetBundleCoreAsync(row.SourcePartId, row, token, geometryReady);
+
+    public Task<JlcEdaResourceBundle> GetBundleAsync(string sourcePartId, CancellationToken cancellationToken = default) =>
+        GetBundleCoreAsync(sourcePartId, null, cancellationToken);
+
+    private async Task<JlcEdaResourceBundle> GetBundleCoreAsync(string sourcePartId, ComponentRecord? row,
+        CancellationToken cancellationToken, IProgress<JlcEdaResourceBundle>? geometryReady = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePartId);
         var normalized = sourcePartId.Trim().ToUpperInvariant();
         lock (_bundles)
@@ -216,8 +249,10 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             }
         }
 
+        if (row != null && _devices.TryGetValue(row, out var snapshot))
+            return await LoadDeviceAsync(normalized, row, snapshot.Uuid, snapshot.Attributes, cancellationToken, geometryReady).ConfigureAwait(false);
         var (baseComponent, deviceUuid, attributes) = await ResolveDeviceAsync(normalized, cancellationToken).ConfigureAwait(false);
-        return await LoadDeviceAsync(normalized, baseComponent, deviceUuid, attributes, cancellationToken).ConfigureAwait(false);
+        return await LoadDeviceAsync(normalized, baseComponent, deviceUuid, attributes, cancellationToken, geometryReady).ConfigureAwait(false);
     }
 
     private async Task<(ComponentRecord, string, JsonElement)> ResolveDeviceAsync(string normalized, CancellationToken cancellationToken)
@@ -231,6 +266,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
 
         var baseComponent = MapSearchProduct(product);
+        if (ReadSnapshot(product) is { } snapshot)
+            return (baseComponent, snapshot.Uuid, snapshot.Attributes);
         var deviceUuid = GetString(product, "hasDevice");
         if (string.IsNullOrWhiteSpace(deviceUuid))
         {
@@ -247,6 +284,25 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             : throw new InvalidDataException($"器件 {normalized} 的 Device 响应缺少 attributes。");
 
         return (baseComponent, deviceUuid, attributes.Clone());
+    }
+
+    // Capture placement can start as soon as the 2D source is available.
+    // No need to rebuild the preview or wait for the STEP file.
+    public async Task<string> GetFootprintSourceAsync(string id, ComponentRecord? cached, CancellationToken token)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"\AC[0-9]{1,18}\z"))
+            throw new ArgumentException("无效的立创编号。");
+        var root = Path.Combine(_cacheRoot, id);
+        var path = Path.Combine(root, $"{id}.footprint.easyeda-pro.jsonl");
+        if (cached?.SourcePartId == id && cached.Source == SourceName && cached.Footprint != null &&
+            new FileInfo(path) is { Exists: true, Length: > 0 }) return path;
+        var uuid = GetString((await ResolveDeviceAsync(id, token).ConfigureAwait(false)).Item3, "Footprint");
+        if (string.IsNullOrWhiteSpace(uuid)) throw new InvalidDataException($"{id} 缺少专业版封装。");
+        var resource = await TryGetComponentResourceAsync(uuid, token).ConfigureAwait(false)
+            ?? throw new InvalidDataException($"{id} 缺少专业版封装数据。");
+        Directory.CreateDirectory(root);
+        await WriteTextIfChangedAsync(path, resource.DataStr, token).ConfigureAwait(false);
+        return path;
     }
 
     public async Task<string?> ExportResourcesAsync(string id, ComponentRecord? cached, string directory,
@@ -298,7 +354,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
     }
 
     private async Task<JlcEdaResourceBundle> LoadDeviceAsync(string normalized, ComponentRecord baseComponent,
-        string deviceUuid, JsonElement attributes, CancellationToken cancellationToken)
+        string deviceUuid, JsonElement attributes, CancellationToken cancellationToken, IProgress<JlcEdaResourceBundle>? geometryReady)
     {
         var symbolUuid = GetString(attributes, "Symbol");
         var footprintUuid = GetString(attributes, "Footprint");
@@ -308,7 +364,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
 
         SymbolModel? symbol = null;
         FootprintModel? footprint = null;
-        ThreeDModel? threeDModel = null;
+        Task<string>? stepDownload = null;
+        Uri? modelUrl = null;
         AltiumPreviewScene? previewScene = null;
         string? symbolPath = null;
         string? footprintPath = null;
@@ -317,21 +374,8 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         string? previewModelPath = null;
         var contentHashes = new List<string>();
 
-        // These resources are independent once the device attributes are known.
-        // Start them together; PostFormAsync still enforces the minimum spacing
-        // between request starts, but no longer serializes response downloads.
-        var symbolResourceTask = string.IsNullOrWhiteSpace(symbolUuid)
-            ? Task.FromResult<ComponentResource?>(null)
-            : TryGetComponentResourceAsync(symbolUuid, cancellationToken);
-        var footprintResourceTask = string.IsNullOrWhiteSpace(footprintUuid)
-            ? Task.FromResult<ComponentResource?>(null)
-            : TryGetComponentResourceAsync(footprintUuid, cancellationToken);
-        var modelResourceTask = string.IsNullOrWhiteSpace(modelUuid)
-            ? Task.FromResult<ComponentResource?>(null)
-            : TryGetComponentResourceAsync(modelUuid, cancellationToken);
-        await Task.WhenAll(symbolResourceTask, footprintResourceTask, modelResourceTask).ConfigureAwait(false);
-
-        var symbolResource = await symbolResourceTask.ConfigureAwait(false);
+        var resources = await LoadResourcesAsync([symbolUuid, footprintUuid, modelUuid], cancellationToken).ConfigureAwait(false);
+        var symbolResource = resources.GetValueOrDefault(symbolUuid ?? "");
         if (!string.IsNullOrWhiteSpace(symbolUuid))
         {
             symbolPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.symbol.easyeda-pro.jsonl");
@@ -356,7 +400,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             }
         }
 
-        var footprintResource = await footprintResourceTask.ConfigureAwait(false);
+        var footprintResource = resources.GetValueOrDefault(footprintUuid ?? "");
         if (!string.IsNullOrWhiteSpace(footprintUuid))
         {
             footprintPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}.footprint.easyeda-pro.jsonl");
@@ -381,7 +425,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             }
         }
 
-        var modelResource = await modelResourceTask.ConfigureAwait(false);
+        var modelResource = resources.GetValueOrDefault(modelUuid ?? "");
         if (!string.IsNullOrWhiteSpace(modelUuid))
         {
             if (modelResource is not null)
@@ -392,22 +436,9 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
                 var modelFile = GetString(modelData.RootElement, "model");
                 if (!string.IsNullOrWhiteSpace(modelFile))
                 {
-                    var modelUrl = new Uri(ModelRoot + Uri.EscapeDataString(modelFile));
+                    modelUrl = new Uri(ModelRoot + Uri.EscapeDataString(modelFile));
                     stepPath = Path.Combine(componentCache, $"{SanitizeFileName(normalized)}-{SanitizeFileName(modelFile)}.step");
-                    var stepHash = await DownloadStepIfNeededAsync(modelUrl, stepPath, cancellationToken).ConfigureAwait(false);
-                    var sourceTransform = GetString(attributes, "3D Model Transform");
-                    threeDModel = new ThreeDModel(
-                        Path.GetFileName(stepPath),
-                        stepHash,
-                        stepPath,
-                        modelUrl.ToString(),
-                        EasyEdaProParser.ParseModelPlacement(sourceTransform),
-                        sourceTransform);
-                    contentHashes.Add(stepHash);
-                    if (!string.IsNullOrWhiteSpace(sourceTransform))
-                    {
-                        contentHashes.Add(Sha256(sourceTransform));
-                    }
+                    stepDownload = DownloadStepIfNeededAsync(modelUrl, stepPath, cancellationToken);
                 }
             }
         }
@@ -438,45 +469,72 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         parameters["JLC EDA 3D UUID"] = modelUuid ?? string.Empty;
         parameters["Online model mode"] = "Experimental, user initiated, cached";
 
-        if (!string.IsNullOrWhiteSpace(symbolPath) && File.Exists(symbolPath) &&
-            !string.IsNullOrWhiteSpace(footprintPath) && File.Exists(footprintPath))
+        var geometryHash = Sha256(string.Join("|", contentHashes.Prepend(baseComponent.ContentHash)));
+        ComponentRecord BuildComponent(ThreeDModel? model, string version) =>
+            ComponentRecordTextNormalizer.Normalize(baseComponent with
+            {
+                Parameters = parameters,
+                Symbol = symbol,
+                Footprint = footprint,
+                PreviewScene = previewScene,
+                ThreeDModel = model,
+                ModelVersion = version,
+                GeometryHash = geometryHash,
+                ContentHash = model == null ? geometryHash :
+                    Sha256(string.Join("|", contentHashes.Prepend(baseComponent.ContentHash))),
+                MetadataUpdatedAt = DateTimeOffset.UtcNow
+            });
+
+        async Task LoadGeometryAsync()
         {
-            try
+            if (!string.IsNullOrWhiteSpace(symbolPath) && File.Exists(symbolPath) &&
+                !string.IsNullOrWhiteSpace(footprintPath) && File.Exists(footprintPath))
             {
-                var previewPath = Path.Combine(
-                    componentCache,
-                    $"{SanitizeFileName(normalized)}.altium-preview.json");
-                previewScene = await NpnpDirectLibraryExporter.ExportPreviewSceneAsync(
-                    baseComponent.ManufacturerPartNumber,
-                    symbolPath,
-                    footprintPath,
-                    previewPath,
-                    cancellationToken).ConfigureAwait(false);
-                parameters["Preview scene"] = "NPNP post-conversion Altium primitives";
+                try
+                {
+                    var previewPath = Path.Combine(
+                        componentCache,
+                        $"{SanitizeFileName(normalized)}.altium-preview.json");
+                    previewScene = await NpnpDirectLibraryExporter.ExportPreviewSceneAsync(
+                        baseComponent.ManufacturerPartNumber,
+                        symbolPath,
+                        footprintPath,
+                        previewPath,
+                        cancellationToken).ConfigureAwait(false);
+                    parameters["Preview scene"] = "NPNP post-conversion Altium primitives";
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException)
+                {
+                    parameters["Preview scene fallback"] = exception.Message;
+                }
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException)
-            {
-                parameters["Preview scene fallback"] = exception.Message;
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (geometryReady != null && stepDownload is { IsCompletedSuccessfully: false } &&
+                symbol != null && footprint != null)
+                geometryReady.Report(new(BuildComponent(null, GeometryVersion), symbolPath, footprintPath, null));
         }
 
-        var compositeHash = Sha256(string.Join("|", contentHashes.Prepend(baseComponent.ContentHash)));
-        var component = ComponentRecordTextNormalizer.Normalize(baseComponent with
+        // Both tasks are observed on failure/cancellation. A partial result is never
+        // committed to the cache or used to sign an AD library with an embedded STEP.
+        ThreeDModel? threeDModel = null;
+        var geometry = LoadGeometryAsync();
+        if (stepDownload != null)
         {
-            Parameters = parameters,
-            Symbol = symbol,
-            Footprint = footprint,
-            PreviewScene = previewScene,
-            ThreeDModel = threeDModel,
-            ModelVersion = FullModelVersion,
-            ContentHash = compositeHash,
-            MetadataUpdatedAt = DateTimeOffset.UtcNow
-        });
-        var bundle = new JlcEdaResourceBundle(component, symbolPath, footprintPath, stepPath);
+            await Task.WhenAll(geometry, stepDownload).ConfigureAwait(false);
+            var stepHash = await stepDownload.ConfigureAwait(false);
+            var sourceTransform = GetString(attributes, "3D Model Transform");
+            threeDModel = new ThreeDModel(Path.GetFileName(stepPath!), stepHash, stepPath!,
+                modelUrl!.ToString(), EasyEdaProParser.ParseModelPlacement(sourceTransform), sourceTransform);
+            contentHashes.Add(stepHash);
+            if (!string.IsNullOrWhiteSpace(sourceTransform)) contentHashes.Add(Sha256(sourceTransform));
+        }
+        else await geometry.ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var bundle = new JlcEdaResourceBundle(BuildComponent(threeDModel, FullModelVersion), symbolPath, footprintPath, stepPath);
         lock (_bundles)
         {
             _bundles[normalized] = bundle;
@@ -562,6 +620,39 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         return await SearchProductsAsync(keyword, cancellationToken, page, pageSize).ConfigureAwait(false);
     }
 
+    private async Task<Dictionary<string, ComponentResource?>> LoadResourcesAsync(string?[] keys, CancellationToken token)
+    {
+        var ids = keys.OfType<string>().Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var found = new Dictionary<string, ComponentResource?>(StringComparer.OrdinalIgnoreCase);
+        if (ids.Length > 1)
+        {
+            var fields = ids.Select(id => KeyValuePair.Create("uuids[]", id)).Append(KeyValuePair.Create("dataStr", "yes"));
+            try
+            {
+                using var doc = await PostFormAsync("components/searchByIds?forceOnline=1", fields, token).ConfigureAwait(false);
+                var result = GetRequiredResult(doc.RootElement);
+                if (result.ValueKind == JsonValueKind.Array)
+                    foreach (var item in result.EnumerateArray())
+                    {
+                        var id = GetString(item, "uuid");
+                        if (id != null && ids.Contains(id, StringComparer.OrdinalIgnoreCase)
+                            && !string.IsNullOrWhiteSpace(GetString(item, "dataStr")))
+                            found[id] = ReadResource(item, id);
+                    }
+            }
+            catch (Exception ex) when (ex is InvalidDataException or HttpRequestException
+                { StatusCode: HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge })
+            {
+                // Older endpoints and oversized combined responses need individual requests.
+            }
+        }
+        foreach (var id in ids)
+            if (!found.ContainsKey(id))
+                found[id] = await TryGetComponentResourceAsync(id, token).ConfigureAwait(false);
+        return found;
+    }
+
     private async Task<ComponentResource?> TryGetComponentResourceAsync(string uuid, CancellationToken cancellationToken)
     {
         using var document = await PostFormAsync(
@@ -579,6 +670,13 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         }
 
         var resource = result[0];
+        if (GetString(resource, "uuid") is { Length: > 0 } actual && !actual.Equals(uuid, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"EDA 资源编号不匹配：{uuid}。");
+        return ReadResource(resource, uuid);
+    }
+
+    private static ComponentResource ReadResource(JsonElement resource, string uuid)
+    {
         var dataStr = GetString(resource, "dataStr");
         if (string.IsNullOrWhiteSpace(dataStr))
         {
@@ -628,7 +726,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
 
     private async Task<JsonDocument> PostFormAsync(
         string relativeUri,
-        IReadOnlyDictionary<string, string> fields,
+        IEnumerable<KeyValuePair<string, string>> fields,
         CancellationToken cancellationToken)
     {
         await _requestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -691,6 +789,27 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
         var temporaryPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
+            if (_verifiedSteps.TryGetValue(uri, out var previous))
+            {
+                try
+                {
+                    if (new FileInfo(previous.Path).Length is > 0 and <= MaximumStepBytes)
+                    {
+                        File.Copy(previous.Path, temporaryPath);
+                        if (await HashFileAsync(temporaryPath, cancellationToken).ConfigureAwait(false) == previous.Hash)
+                        {
+                            File.Move(temporaryPath, targetPath);
+                            _verifiedSteps[uri] = (targetPath, previous.Hash);
+                            return previous.Hash;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // The source part may have been removed from the local library.
+                }
+                File.Delete(temporaryPath);
+            }
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
@@ -742,7 +861,9 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             }
 
             File.Move(temporaryPath, targetPath, overwrite: false);
-            return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+            var digest = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+            _verifiedSteps[uri] = (targetPath, digest);
+            return digest;
         }
         finally
         {
@@ -751,24 +872,6 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
                 File.Delete(temporaryPath);
             }
         }
-    }
-
-    private static Dictionary<string,string> ReadSearchAttributes(JsonElement product)
-    {
-        var fields = new Dictionary<string,string>();
-        if (GetString(product, "JLCPCB Part Class") is { Length: > 0 } smt)
-            fields["SMT 库"] = smt switch { "Basic Part" => "基础库", "Extended Part" => "扩展库", _ => smt };
-        if (product.TryGetProperty("device_info", out var device) && device.ValueKind == JsonValueKind.Object &&
-            GetString(device, "description") is { } text)
-        {
-            foreach (var entry in text.Split([';', '；'], StringSplitOptions.RemoveEmptyEntries))
-            {
-                var pair = entry.Split([':', '：'], 2, StringSplitOptions.TrimEntries);
-                if (pair.Length == 2 && pair[0].Length is > 0 and <= 30 && pair[1].Length is > 0 and <= 120)
-                    fields.TryAdd(pair[0], pair[1]);
-            }
-        }
-        return fields;
     }
 
     private static ComponentRecord MapSearchProduct(JsonElement product)
@@ -811,7 +914,7 @@ public sealed class JlcEdaOnlineProvider : IComponentMetadataProvider, IDisposab
             SourcePartId = code,
             ManufacturerPartNumber = model,
             Manufacturer = GetString(product, "brandName") ?? "未知厂商",
-            SearchAttributes = ReadSearchAttributes(product),
+            SearchAttributes = JlcSearchAttributes.Read(product),
             Name = model,
             Description = GetString(product, "name"),
             Category = GetString(product, "catalogName"),

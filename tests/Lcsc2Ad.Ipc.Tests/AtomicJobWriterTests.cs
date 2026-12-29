@@ -12,6 +12,18 @@ public sealed class AtomicJobWriterTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "Lcsc2Ad.Tests", Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task CancelledPlacement_NeverPublishesPendingJob()
+    {
+        var paths = new AppDataPaths(_root);
+        var writer = new AtomicJobWriter(paths);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            writer.CreatePendingAsync(MockComponentFactory.Create0603Resistor(),
+                new ImportJobOptions { PlaceSchematicAfterImport = true }, new CancellationToken(true)));
+        if (Directory.Exists(paths.JobsPending)) Assert.Empty(Directory.EnumerateDirectories(paths.JobsPending));
+        if (Directory.Exists(paths.Temp)) Assert.Empty(Directory.EnumerateDirectories(paths.Temp));
+    }
+
+    [Fact]
     public async Task CreatePending_WritesCompleteAtomicJob()
     {
         var paths = new AppDataPaths(_root);

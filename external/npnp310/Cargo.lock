@@ -932,6 +932,7 @@ dependencies = [
  "npnp 1.0.2",
  "regex",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

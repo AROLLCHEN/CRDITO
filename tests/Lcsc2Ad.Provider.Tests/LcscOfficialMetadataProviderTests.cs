@@ -7,6 +7,43 @@ namespace Lcsc2Ad.Provider.Tests;
 
 public sealed class LcscOfficialMetadataProviderTests
 {
+    private const string CategoryResponse = """
+        {
+          "success": true,
+          "code": 200,
+          "message": "",
+          "result": [
+            {
+              "id": 10,
+              "name": "Passive Components",
+              "product_quantity": 3,
+              "children": [
+                { "id": 11, "name": "Resistors", "product_quantity": 2, "children": [] },
+                { "id": 12, "name": "Capacitors", "product_quantity": 1, "children": [] }
+              ]
+            }
+          ]
+        }
+        """;
+
+    private const string CategoryProductsResponse = """
+        {
+          "success": true,
+          "code": 200,
+          "message": "",
+          "result": {
+            "current_page": 2,
+            "page_size": 100,
+            "total": 102,
+            "total_page": 2,
+            "product_list": [
+              { "number": "C100", "quantity": 8 },
+              { "number": "C101", "quantity": 0 }
+            ]
+          }
+        }
+        """;
+
     private const string SuccessfulSearchResponse = """
         {
           "success": true,
@@ -132,6 +169,46 @@ public sealed class LcscOfficialMetadataProviderTests
         var exception = await Assert.ThrowsAsync<LcscApiException>(() =>
             provider.SearchAsync(new SearchQuery("C1"), CancellationToken.None));
         Assert.Equal("E_API_RESPONSE_INVALID", exception.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CatalogCategories_FlattensTheOfficialTreeAndIdentifiesLeafCategories()
+    {
+        var handler = new RecordingHandler(_ => JsonResponse(CategoryResponse));
+        using var client = new HttpClient(handler);
+        var provider = CreateProvider(client);
+
+        var categories = await provider.GetCatalogCategoriesAsync(CancellationToken.None);
+
+        Assert.Equal([10, 11, 12], categories.Select(category => category.Id));
+        Assert.False(categories.Single(category => category.Id == 10).IsLeaf);
+        Assert.True(categories.Single(category => category.Id == 11).IsLeaf);
+        Assert.Equal(10, categories.Single(category => category.Id == 11).ParentId);
+        Assert.Equal(2, categories.Single(category => category.Id == 11).ProductCount);
+        Assert.Equal("/rest/wmsc2agent/category", Assert.Single(handler.RequestUris).AbsolutePath);
+    }
+
+    [Fact]
+    public async Task CatalogPage_RequestsDocumentedCompactProductList()
+    {
+        var handler = new RecordingHandler(_ => JsonResponse(CategoryProductsResponse));
+        using var client = new HttpClient(handler);
+        var provider = CreateProvider(client);
+
+        var page = await provider.GetCatalogPageAsync(11, 2, 100, CancellationToken.None);
+
+        Assert.Equal(11, page.CategoryId);
+        Assert.Equal(2, page.CurrentPage);
+        Assert.Equal(102, page.Total);
+        Assert.Equal(["C100", "C101"], page.Items.Select(item => item.PartNumber));
+        Assert.Equal([8, 0], page.Items.Select(item => item.Quantity));
+        var uri = Assert.Single(handler.RequestUris).OriginalString;
+        Assert.Contains("/rest/wmsc2agent/category/product/11", uri, StringComparison.Ordinal);
+        Assert.Contains("category_id=11", uri, StringComparison.Ordinal);
+        Assert.Contains("current_page=2", uri, StringComparison.Ordinal);
+        Assert.Contains("page_size=100", uri, StringComparison.Ordinal);
+        Assert.Contains("user_type=2", uri, StringComparison.Ordinal);
+        Assert.DoesNotContain("test-secret", uri, StringComparison.Ordinal);
     }
 
     private static LcscOfficialMetadataProvider CreateProvider(

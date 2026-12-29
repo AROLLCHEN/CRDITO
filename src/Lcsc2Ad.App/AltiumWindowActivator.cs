@@ -8,11 +8,11 @@ internal static class AltiumWindowActivator
     private const int ShowWindowRestore = 9;
     private const uint GwOwner = 4;
 
-    public static async Task<bool> TryActivateAsync()
+    public static async Task<bool> TryActivateAsync(int processId = 0)
     {
         for (var attempt = 0; attempt < 4; attempt++)
         {
-            if (TryActivate())
+            if (TryActivate(processId))
             {
                 return true;
             }
@@ -23,9 +23,9 @@ internal static class AltiumWindowActivator
         return false;
     }
 
-    private static bool TryActivate()
+    private static bool TryActivate(int processId)
     {
-        var target = FindAltiumWindow();
+        var target = FindAltiumWindow(processId);
         if (target == IntPtr.Zero)
         {
             return false;
@@ -82,12 +82,13 @@ internal static class AltiumWindowActivator
                foregroundProcessId == processId;
     }
 
-    private static IntPtr FindAltiumWindow()
+    internal static IntPtr FindAltiumWindow(int processId = 0)
     {
         var processes = Process.GetProcessesByName("X2");
         try
         {
-            var processIds = processes.Select(process => (uint)process.Id).ToHashSet();
+            var processIds = processes.Where(p => processId == 0 || p.Id == processId)
+                .Select(process => (uint)process.Id).ToHashSet();
             if (processIds.Count == 0)
             {
                 return IntPtr.Zero;
@@ -97,30 +98,28 @@ internal static class AltiumWindowActivator
             if (foreground != IntPtr.Zero)
             {
                 GetWindowThreadProcessId(foreground, out var foregroundProcessId);
-                if (processIds.Contains(foregroundProcessId))
+                if (processIds.Contains(foregroundProcessId) && WindowArea(foreground) > 0 &&
+                    GetWindow(foreground, GwOwner) == IntPtr.Zero)
                 {
                     return foreground;
                 }
             }
 
-            foreach (var process in processes.OrderByDescending(process => process.StartTime))
-            {
-                process.Refresh();
-                if (process.MainWindowHandle != IntPtr.Zero)
-                {
-                    return process.MainWindowHandle;
-                }
-            }
-
+            // AD can report a zero-sized helper as Process.MainWindowHandle.
             IntPtr fallback = IntPtr.Zero;
+            long best = 0;
             EnumWindows((window, _) =>
             {
                 GetWindowThreadProcessId(window, out var processId);
                 if (processIds.Contains(processId) && IsWindowVisible(window) &&
                     GetWindow(window, GwOwner) == IntPtr.Zero)
                 {
-                    fallback = window;
-                    return false;
+                    var area = WindowArea(window);
+                    if (area > best)
+                    {
+                        best = area;
+                        fallback = window;
+                    }
                 }
 
                 return true;
@@ -136,11 +135,26 @@ internal static class AltiumWindowActivator
         }
     }
 
+    private static long WindowArea(IntPtr window)
+    {
+        if (IsIconic(window)) return 1;
+        if (!GetWindowRect(window, out var bounds)) return 0;
+        var width = bounds.Right - bounds.Left;
+        var height = bounds.Bottom - bounds.Top;
+        return width >= 320 && height >= 200 ? (long)width * height : 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct DockBounds { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    internal static extern bool GetWindowRect(IntPtr window, out DockBounds bounds);
+
     [DllImport("user32.dll")]
     private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
-    private static extern bool IsIconic(IntPtr hWnd);
+    internal static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);

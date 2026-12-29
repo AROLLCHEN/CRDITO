@@ -25,7 +25,9 @@ public sealed class OpenGlModelPreviewHost : WindowsFormsHost
     private int _indexCount;
     private float _yaw = 38;
     private float _pitch = 27;
-    private float _distance = 3.15f;
+    private float _zoom = 1;
+    private Vector3 _right, _screenUp;
+    private float _worldPerPixel;
     private Vector3 _target = Vector3.Zero;
     private bool _rotating;
     private bool _panning;
@@ -65,7 +67,7 @@ public sealed class OpenGlModelPreviewHost : WindowsFormsHost
         _pendingScene = scene;
         _yaw = 38;
         _pitch = 27;
-        _distance = 3.15f;
+        _zoom = 1;
         _target = Vector3.Zero;
         if (_control.IsHandleCreated)
         {
@@ -88,11 +90,11 @@ public sealed class OpenGlModelPreviewHost : WindowsFormsHost
     public void SetView(string view)
     {
         _target = Vector3.Zero;
-        _distance = 3.15f;
+        _zoom = 1;
         (_yaw, _pitch) = view switch
         {
-            "Top" => (0, 89.5f),
-            "Bottom" => (0, -89.5f),
+            "Top" => (0, 90),
+            "Bottom" => (0, -90),
             "Front" => (0, 0),
             "Right" => (90, 0),
             "Back" => (180, 0),
@@ -199,18 +201,22 @@ public sealed class OpenGlModelPreviewHost : WindowsFormsHost
 
         var yawRadians = MathHelper.DegreesToRadians(_yaw);
         var pitchRadians = MathHelper.DegreesToRadians(_pitch);
-        var direction = new Vector3(
-            _distance * MathF.Cos(pitchRadians) * MathF.Sin(yawRadians),
-            -_distance * MathF.Cos(pitchRadians) * MathF.Cos(yawRadians),
-            _distance * MathF.Sin(pitchRadians));
-        var cameraPosition = _target + direction;
-        var up = MathF.Abs(MathF.Cos(pitchRadians)) < 0.02f ? Vector3.UnitY : Vector3.UnitZ;
-        var view = Matrix4.LookAt(cameraPosition, _target, up);
-        var projection = Matrix4.CreatePerspectiveFieldOfView(
-            MathHelper.DegreesToRadians(38),
-            Math.Max(1f, _control.ClientSize.Width / (float)_control.ClientSize.Height),
-            0.01f,
-            100f);
+        var direction = new Vector3(MathF.Cos(pitchRadians) * MathF.Sin(yawRadians),
+            -MathF.Cos(pitchRadians) * MathF.Cos(yawRadians), MathF.Sin(pitchRadians));
+        var up = MathF.Abs(_pitch) == 90 ? Vector3.UnitY : Vector3.UnitZ;
+        _right = Vector3.Normalize(Vector3.Cross(up, direction));
+        _screenUp = Vector3.Cross(direction, _right);
+        var cameraPosition = _target + direction * 5;
+        var view = Matrix4.LookAt(cameraPosition, _target, _screenUp);
+        // Project the normalized box on both camera axes. CAD orthographic
+        // views keep parallel pads parallel, even in tall compact panes.
+        var size = _control.ClientSize;
+        var aspect = size.Width / (float)size.Height;
+        var half = _pendingScene!.HalfExtents;
+        float Span(Vector3 axis) => MathF.Abs(axis.X) * half.X + MathF.Abs(axis.Y) * half.Y + MathF.Abs(axis.Z) * half.Z;
+        var height = 2 * MathF.Max(0.001f, MathF.Max(Span(_right) / aspect, Span(_screenUp))) / (0.84f * _zoom);
+        _worldPerPixel = height / size.Height;
+        var projection = Matrix4.CreateOrthographic(height * aspect, height, 0.01f, 100f);
 
         // The OpenTK 4.0 GLControl backend accepts Matrix4 in OpenGL's native
         // layout. Its UniformMatrix4 overload must not transpose these values.
@@ -252,18 +258,14 @@ public sealed class OpenGlModelPreviewHost : WindowsFormsHost
         }
         else if (_panning)
         {
-            var yawRadians = MathHelper.DegreesToRadians(_yaw);
-            var right = Vector3.Normalize(new Vector3(MathF.Cos(yawRadians), MathF.Sin(yawRadians), 0));
-            var up = Vector3.UnitZ;
-            var scale = _distance * 0.002f;
-            _target = _dragTarget - right * deltaX * scale + up * deltaY * scale;
+            _target = _dragTarget + (_screenUp * deltaY - _right * deltaX) * _worldPerPixel;
             _control.Invalidate();
         }
     }
 
     private void OnMouseWheel(object? sender, System.Windows.Forms.MouseEventArgs e)
     {
-        _distance = Math.Clamp(_distance * (e.Delta > 0 ? 0.82f : 1.2f), 0.7f, 16f);
+        _zoom = Math.Clamp(_zoom * MathF.Pow(1.18f, e.Delta / 120f), 0.2f, 12f);
         _control.Invalidate();
     }
 
@@ -353,7 +355,7 @@ public sealed class OpenGlModelPreviewHost : WindowsFormsHost
     }
 }
 
-internal sealed record OpenGlPreviewScene(float[] Vertices, uint[] Indices, int VertexCount, int TriangleCount)
+internal sealed record OpenGlPreviewScene(float[] Vertices, uint[] Indices, int VertexCount, int TriangleCount, Vector3 HalfExtents)
 {
     public static OpenGlPreviewScene Create(StepMaterialModel model, ThreeDModelPlacement? placement)
     {
@@ -408,7 +410,8 @@ internal sealed record OpenGlPreviewScene(float[] Vertices, uint[] Indices, int 
             rawVertices[offset + 2] = (float)((rawVertices[offset + 2] - center.Z) * scale);
         }
 
-        return new OpenGlPreviewScene(rawVertices.ToArray(), indices.ToArray(), rawVertices.Count / 9, indices.Count / 3);
+        var half = new Vector3((float)bounds.SizeX, (float)bounds.SizeY, (float)bounds.SizeZ) * (float)(scale * 0.5);
+        return new OpenGlPreviewScene(rawVertices.ToArray(), indices.ToArray(), rawVertices.Count / 9, indices.Count / 3, half);
     }
 
     private static Transform3D CreatePlacementTransform(ThreeDModelPlacement? sourcePlacement)

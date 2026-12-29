@@ -10,6 +10,81 @@ public sealed class SqliteComponentCacheTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "lcsc2ad-tests", Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task ExportHistory_ReopensFiltersAndOrdersWithoutTouchingParts()
+    {
+        var paths = new AppDataPaths(_root);
+        var cache = new SqliteComponentCache(paths);
+        var time = DateTimeOffset.UtcNow;
+        await cache.RecordExportsAsync([
+            new(time, "C2040", "AD", "Mcu", "custom.pdf", null),
+            new(time, "C25804", "Cadence", "Resistor", "link.olb", "文件占用")
+        ]);
+        var fresh = new SqliteComponentCache(paths);
+        Assert.Equal("文件占用", Assert.Single(await fresh.ReadExportsAsync("",0,1)).Error);
+        Assert.Equal("C2040", Assert.Single(await fresh.ReadExportsAsync("",1)).PartId);
+        Assert.Equal("custom.pdf", Assert.Single(await fresh.ReadExportsAsync("CUSTOM")).Outputs);
+        Assert.Empty(await fresh.ReadExportsAsync("%"));
+    }
+
+    [Fact]
+    public async Task CatalogMigrationIsOncePerDatabaseAndBatchesAreAtomic()
+    {
+        var paths = new AppDataPaths(_root);
+        var cache = new SqliteComponentCache(paths);
+        await cache.InitializeAsync();
+        var part = MockComponentFactory.CreateAll()[0];
+        foreach (var key in new[]{"C1","C2"})
+            await cache.UpsertAsync(part with { SourcePartId = key },DateTimeOffset.MaxValue);
+        var old = new LibraryCatalog(["电源"],new() { ["C1"]="电源", ["C404"]="电源" });
+        await cache.ImportFavoritesOnceAsync(part.Source,old);
+        var snapshot = await cache.ReadCatalogAsync(part.Source);
+        Assert.Equal("电源", Assert.Single(snapshot.Favorites).Value);
+        await cache.EditFolderAsync(null, "接口");
+        await Assert.ThrowsAsync<SqliteException>(() =>
+            cache.SetFavoritesAsync(part.Source, ["C1","C404"],true,"接口"));
+        Assert.Equal("电源",(await cache.ReadCatalogAsync(part.Source)).Favorites["C1"]);
+        await cache.SetFavoritesAsync(part.Source, ["C1","C2"],true,"接口");
+        await cache.EditFolderAsync("接口","通信");
+        var reopened = new SqliteComponentCache(paths);
+        Assert.All((await reopened.ReadCatalogAsync(part.Source)).Favorites.Values,x=>Assert.Equal("通信",x));
+        await reopened.EditFolderAsync("通信",null);
+        await reopened.ImportFavoritesOnceAsync(part.Source,old);
+        var saved = await reopened.ReadCatalogAsync(part.Source);
+        Assert.Equal(2,saved.Favorites.Count);
+        Assert.All(saved.Favorites.Values,Assert.Null);
+        var backup = Path.Combine(_root,"备份.db");
+        await reopened.BackupCatalogAsync(backup);
+        await Assert.ThrowsAsync<IOException>(() => reopened.BackupCatalogAsync(backup));
+        await reopened.SetFavoritesAsync(part.Source,["C1"],false,null);
+        Assert.NotNull(await cache.GetAsync(part.Source,"C1"));
+        await cache.DeleteAsync(part.Source,"C2");
+        Assert.Empty((await cache.ReadCatalogAsync(part.Source)).Favorites);
+        Assert.Equal(2,(await new SqliteComponentCache(backup).ReadCatalogAsync(part.Source)).Favorites.Count);
+        var second = new SqliteComponentCache(Path.Combine(_root,"second.db"));
+        await second.InitializeAsync();
+        Assert.Empty((await second.ReadCatalogAsync(part.Source)).Folders);
+    }
+
+    [Fact]
+    public async Task LibraryCardsSkipGeometryAndFollowUpdatesAndDeletes()
+    {
+        var cache = new SqliteComponentCache(new AppDataPaths(_root));
+        await cache.InitializeAsync();
+        var part = MockComponentFactory.CreateAll()[0] with { PreviewScene = new() };
+        await cache.UpsertAsync(part, DateTimeOffset.MaxValue);
+        var card = Assert.Single(await cache.ReadLibraryCardsAsync(part.Source, part.ModelVersion));
+        Assert.Null(card.Footprint);
+        Assert.Null(card.Symbol);
+        Assert.Null(card.PreviewScene);
+        Assert.NotNull((await cache.GetAsync(part.Source, part.SourcePartId))!.Component.Footprint);
+        Assert.Empty(await cache.ReadLibraryCardsAsync(part.Source, "wrong-version"));
+        await cache.UpsertAsync(part with { Stock = 123 }, DateTimeOffset.MaxValue);
+        Assert.Equal(123L, Assert.Single(await cache.ReadLibraryCardsAsync(part.Source, part.ModelVersion)).Stock);
+        await cache.DeleteAsync(part.Source, part.SourcePartId);
+        Assert.Empty(await cache.ReadLibraryCardsAsync(part.Source, part.ModelVersion));
+    }
+
+    [Fact]
     public async Task DeleteMany_RemovesOnlyRequestedParts()
     {
         var cache = new SqliteComponentCache(new AppDataPaths(_root));

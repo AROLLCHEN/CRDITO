@@ -9,7 +9,7 @@ public sealed record CachedComponent(ComponentRecord Component, DateTimeOffset E
     public bool IsExpired(DateTimeOffset now) => ExpiresAt <= now;
 }
 
-public sealed class SqliteComponentCache
+public sealed partial class SqliteComponentCache
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly Lazy<bool> NativeLibrary = new(InitializeNativeLibrary, true);
@@ -63,6 +63,32 @@ public sealed class SqliteComponentCache
             CREATE INDEX IF NOT EXISTS ix_components_mpn ON components(mpn);
             CREATE INDEX IF NOT EXISTS ix_components_searchable ON components(searchable);
             CREATE INDEX IF NOT EXISTS ix_components_expires_at ON components(expires_at);
+
+            -- The table is derived, not authoritative. Keep it valid even if an
+            -- older build writes the same database without knowing this schema.
+            CREATE TABLE IF NOT EXISTS component_cards (
+                source TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(source, id)
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS invalidate_card AFTER UPDATE ON components BEGIN
+                DELETE FROM component_cards WHERE source=OLD.source AND id=OLD.source_part_id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS delete_card AFTER DELETE ON components BEGIN
+                DELETE FROM component_cards WHERE source=OLD.source AND id=OLD.source_part_id;
+            END;
+
+            CREATE TABLE IF NOT EXISTS library_folders (
+                id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE
+                CHECK(length(trim(name)) BETWEEN 1 AND 60)
+            );
+            CREATE TABLE IF NOT EXISTS library_favorites (
+                source TEXT NOT NULL, part_id TEXT NOT NULL, folder_id INTEGER,
+                PRIMARY KEY(source,part_id),
+                FOREIGN KEY(source,part_id) REFERENCES components(source,source_part_id) ON DELETE CASCADE,
+                FOREIGN KEY(folder_id) REFERENCES library_folders(id) ON DELETE SET NULL
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS ix_library_folder ON library_favorites(folder_id);
+            CREATE TABLE IF NOT EXISTS library_migrations (name TEXT PRIMARY KEY);
             """;
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -168,6 +194,43 @@ public sealed class SqliteComponentCache
             : null;
     }
 
+    // Keep searchable attributes, pricing, UUIDs and model path; only the
+    // selected row needs to materialize the drawing and preview geometry.
+    public async Task<IReadOnlyList<ComponentRecord>> ReadLibraryCardsAsync(
+        string source, string modelVersion, CancellationToken token = default)
+    {
+        await using var connection = await OpenConnectionAsync(token).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT OR IGNORE INTO component_cards(source,id,payload)
+            SELECT c.source,c.source_part_id,
+                CASE WHEN json_type(payload_json,'$.symbol')='object'
+                      AND json_type(payload_json,'$.footprint')='object'
+                      AND json_type(payload_json,'$.previewScene')='object'
+                    THEN json_remove(payload_json,'$.symbol','$.footprint','$.previewScene')
+                    ELSE 'null' END
+            FROM components c WHERE c.source=$source AND NOT EXISTS
+              (SELECT 1 FROM component_cards WHERE source=c.source AND id=c.source_part_id);
+            """;
+        command.Parameters.AddWithValue("$source", source);
+        await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+        command.CommandText = """
+            SELECT card.payload FROM components c JOIN component_cards card
+              ON c.source=card.source AND c.source_part_id=card.id
+            WHERE c.source=$source AND card.payload <> 'null'
+            ORDER BY c.stock IS NULL, c.stock DESC, c.source_part_id;
+            """;
+        var cards = new List<ComponentRecord>();
+        await using var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+        while (await reader.ReadAsync(token).ConfigureAwait(false))
+        {
+            var part = JsonSerializer.Deserialize<ComponentRecord>(reader.GetString(0), JsonOptions);
+            if (part != null && part.ModelVersion == modelVersion)
+                cards.Add(ComponentRecordTextNormalizer.Normalize(part));
+        }
+        return cards;
+    }
+
     public async Task<IReadOnlyList<CachedComponent>> SearchAsync(
         string query,
         int limit = 100,
@@ -208,7 +271,7 @@ public sealed class SqliteComponentCache
         {
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             await using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA busy_timeout = 5000;";
+            command.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;";
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return connection;
         }

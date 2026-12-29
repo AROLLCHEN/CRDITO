@@ -7,7 +7,7 @@ use crate::batch::{BatchOptions, export_batch};
 use crate::cli::{Cli, Commands};
 use crate::error::Result;
 use crate::lceda::LcedaClient;
-use crate::merge::merge_local_libraries;
+use crate::merge::merge_selected_libraries;
 use crate::preview::export_preview_scene_from_source_files;
 use crate::workflow::{
     download_obj, download_step, export_bundle, export_easyeda_sources, export_pcblib,
@@ -270,11 +270,14 @@ pub async fn run_cli(cli: Cli, invoked_as: &str) -> Result<()> {
             existing_pcblib,
             incoming_schlib,
             incoming_pcblib,
+            select_symbol,
+            select_footprint,
+            prefer_named_pattern,
             output_schlib,
             output_pcblib,
             replace,
         } => {
-            let summary = merge_local_libraries(
+            let summary = merge_selected_libraries(
                 existing_schlib.as_deref(),
                 existing_pcblib.as_deref(),
                 &incoming_schlib,
@@ -282,7 +285,12 @@ pub async fn run_cli(cli: Cli, invoked_as: &str) -> Result<()> {
                 &output_schlib,
                 &output_pcblib,
                 replace,
+                select_symbol.as_deref().zip(select_footprint.as_deref()),
+                prefer_named_pattern,
             )?;
+            if let Some(name) = &summary.resolved_footprint {
+                println!("CRDITO_FOOTPRINT={name}");
+            }
             println!(
                 "Local merge complete. SchLib components: {} | PcbLib components: {} | 3D models: {}",
                 summary.schematic_components, summary.pcb_components, summary.models

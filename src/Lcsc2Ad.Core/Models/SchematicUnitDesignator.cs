@@ -25,12 +25,13 @@ public static class SchematicUnitDesignator
             return value;
         }
 
-        var suffix = UnitSuffix(unitIndex);
-        // A preview scene can already contain AD's resolved U1A form. Do not
-        // append its suffix a second time when refreshing the current page.
-        return value.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
-            ? value
-            : value + suffix;
+        // Capture can supply just the prefix (IC); a preview can already carry
+        // a resolved page (U1A or U?A). Always replace, never stack, page suffixes.
+        var end = value.Length;
+        while (end > 0 && char.IsAsciiLetter(value[end - 1])) end--;
+        if (end == 0) value += "?";
+        else if (value[end - 1] == '?' || char.IsAsciiDigit(value[end - 1])) value = value[..end];
+        return value + UnitSuffix(unitIndex);
     }
 
     private static string UnitSuffix(int unitIndex)

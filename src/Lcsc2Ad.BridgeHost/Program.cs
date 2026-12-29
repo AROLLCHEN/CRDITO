@@ -52,6 +52,7 @@ internal static class BridgeHostProgram
                     }
                 case "claim-placement":
                     {
+                        RotatePlacementLog(paths);
                         var job = await queue.ClaimNextPlacementAsync().ConfigureAwait(false);
                         await WriteResponseAsync(responsePath, job is null ? "NO_JOB" : $"JOB\t{job}").ConfigureAwait(false);
                         return 0;
@@ -73,15 +74,20 @@ internal static class BridgeHostProgram
                                 "LATEST",
                                 Escape(terminal),
                                 Escape(receipt.SchematicLibraryPath!),
-                                Escape(receipt.PcbLibraryPath!)))
+                                Escape(receipt.PcbLibraryPath!),
+                                Escape(receipt.ResolvedFootprint ?? "")))
                             .ConfigureAwait(false);
                         return 0;
                     }
                 case "complete":
+                case "complete-prebuilt":
                     {
+                        var job = GetRequiredOption(options, "job");
+                        var output = GetRequiredOption(options, "output");
+                        if (command == "complete-prebuilt")
+                            await queue.StagePrebuiltAsync(job, output).ConfigureAwait(false);
                         var terminal = await queue.CompleteAsync(
-                            GetRequiredOption(options, "job"),
-                            GetRequiredOption(options, "output"),
+                            job, output,
                             GetOptionalOption(options, "library-root")).ConfigureAwait(false);
                         await WriteCompletionResponseAsync(responsePath, terminal).ConfigureAwait(false);
                         return 0;
@@ -137,6 +143,20 @@ internal static class BridgeHostProgram
         }
     }
 
+    // DelphiScript reads and rewrites the log through TStringList. Bound
+    // that cost between jobs, before AD starts logging the new placement.
+    private static void RotatePlacementLog(AppDataPaths paths)
+    {
+        try
+        {
+            var log = new FileInfo(Path.Combine(paths.Logs, "altium-script.log"));
+            if (log.Exists && log.Length >= 128 * 1024)
+                log.MoveTo(log.FullName + ".previous", overwrite: true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     private static async Task WriteResponseAsync(string? responsePath, string response)
     {
         Console.WriteLine(response);
@@ -165,9 +185,10 @@ internal static class BridgeHostProgram
         var schematic = root.GetProperty("schematicLibraryPath").GetString() ?? string.Empty;
         var pcb = root.GetProperty("pcbLibraryPath").GetString() ?? string.Empty;
         var code = root.GetProperty("errorCode").GetString() ?? string.Empty;
+        var footprint = root.TryGetProperty("resolvedFootprint", out var value) ? value.GetString() : null;
         await WriteResponseAsync(
                 responsePath,
-                string.Join('\t', "COMPLETED", Escape(terminal), Escape(schematic), Escape(pcb), Escape(code)))
+                string.Join('\t', "COMPLETED", Escape(terminal), Escape(schematic), Escape(pcb), Escape(code), Escape(footprint ?? "")))
             .ConfigureAwait(false);
     }
 

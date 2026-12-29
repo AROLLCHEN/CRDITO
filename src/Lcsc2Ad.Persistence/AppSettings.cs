@@ -2,6 +2,12 @@ namespace Lcsc2Ad.Persistence;
 
 using Lcsc2Ad.Core.Models;
 
+public sealed record PreviewLink(string SymbolFile, string SymbolName, string FootprintFile, string FootprintName)
+{
+    public bool FromCadenceFolder { get; init; }
+}
+public sealed record CadenceFolder(string Path, string[] SymbolLibraries);
+
 public sealed record AppSettings
 {
     public int SchemaVersion { get; init; } = 5;
@@ -20,13 +26,23 @@ public sealed record AppSettings
     public string ExportMode { get; init; } = "UnifiedLibrary";
     public string FavoriteIds { get; init; } = "";
     public string LocalLibraryPath { get; init; } = "";
+    public string[]? LinkedLibraries { get; init; }
+    public string? PlacementLibraryFile { get; init; }
+    public bool PinPlacementLibrary { get; init; }
+    public PreviewLink[]? PreviewLinks { get; init; }
+    public CadenceFolder[]? CadenceFolders { get; init; }
     public string FavoriteFoldersJson { get; init; } = "{}";
     public bool PreferExport { get; init; }
     public bool CadenceMode { get; init; }
     public string? AllegroExecutable { get; init; }
+    public string? CapturePatternFolder { get; init; }
     public AltiumSchematicDisplayOptions SchematicDisplay { get; init; } = new();
+    public bool AutoSchematicDisplay { get; init; } = true;
     public UserInterfacePreferences UserInterface { get; init; } = new();
 }
+
+// Fraction of the available travel on the saved monitor, not global WPF DIPs.
+public sealed record WindowAnchor(string Device, double X, double Y);
 
 public sealed record UserInterfacePreferences
 {
@@ -35,6 +51,7 @@ public sealed record UserInterfacePreferences
     public double? WindowHeight { get; init; }
     public double? WindowLeft { get; init; }
     public double? WindowTop { get; init; }
+    public WindowAnchor? StandardAnchor { get; init; }
     public bool IsWindowMaximized { get; init; }
     public bool AlwaysOnTop { get; init; }
     public bool AutoCompactWhenAlwaysOnTop { get; init; } = true;
@@ -42,7 +59,11 @@ public sealed record UserInterfacePreferences
     public double? CompactWindowHeight { get; init; }
     public double? CompactWindowLeft { get; init; }
     public double? CompactWindowTop { get; init; }
+    public WindowAnchor? CompactAnchor { get; init; }
+    public bool CompactBoundsAreStandalone { get; init; }
     public double? CompactResultsPaneHeight { get; init; }
+    public double? SplitResultsRatio { get; init; }
+    public double? FloatingResultsRatio { get; init; }
     public int CompactPreviewTabIndex { get; init; } = 2;
     public double? ResultsPaneWidth { get; init; }
     public bool IsQuadView { get; init; } = true;

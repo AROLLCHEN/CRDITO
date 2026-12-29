@@ -55,7 +55,7 @@ internal static class ThemeManager
             }
         }
 
-        var requestedSource = new Uri($"Themes/{resolved}.xaml", UriKind.Relative);
+        var requestedSource = new Uri($"/Lcsc2Ad.App;component/Themes/{resolved}.xaml", UriKind.Relative);
         var palette = new ResourceDictionary { Source = requestedSource };
         if (currentIndex < 0)
         {

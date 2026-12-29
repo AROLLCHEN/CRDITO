@@ -8,7 +8,7 @@ namespace Lcsc2Ad.App;
 /// grid point, pad, pin and label; WPF submits the resulting drawing commands
 /// to its Direct3D compositor when hardware acceleration is available.
 /// </summary>
-public sealed class GpuPreviewSurface : FrameworkElement
+public class GpuPreviewSurface : FrameworkElement
 {
     private static readonly DrawingBrush SchematicGridBrush = CreateGridBrush(schematic: true);
     private static readonly DrawingBrush FootprintGridBrush = CreateGridBrush(schematic: false);
@@ -18,6 +18,33 @@ public sealed class GpuPreviewSurface : FrameworkElement
     private Vector _pan;
     private bool _mirrorHorizontally;
     private Point _gridOrigin;
+
+    // Only the fit-to-window drawing is reusable. Zoom and measurement layers
+    // are transient; they must not displace the small navigation cache.
+    private readonly LinkedList<(object Model, Size Size, string Profile, DrawingGroup Scene)> _recent = new();
+
+    internal void SetFittedScene(bool schematic, object model, string? profile, Action<DrawingContext> renderer)
+    {
+        if (profile == null || RenderSize.Width < 1 || RenderSize.Height < 1)
+        {
+            SetScene(schematic, renderer);
+            return;
+        }
+        for (var node = _recent.First; node != null; node = node.Next)
+        {
+            var item = node.Value;
+            if (!ReferenceEquals(item.Model, model) || item.Size != RenderSize || item.Profile != profile) continue;
+            _recent.Remove(node);
+            _recent.AddFirst(node);
+            _schematic = schematic;
+            _scene = item.Scene;
+            InvalidateVisual();
+            return;
+        }
+        SetScene(schematic, renderer);
+        _recent.AddFirst((model, RenderSize, profile, _scene!));
+        if (_recent.Count > 4) _recent.RemoveLast();
+    }
 
     public void SetScene(bool schematic, Action<DrawingContext> renderer)
     {
@@ -37,6 +64,7 @@ public sealed class GpuPreviewSurface : FrameworkElement
 
     public void SetView(double zoom, Vector pan, bool mirrorHorizontally = false)
     {
+        if (_zoom == zoom && _pan == pan && _mirrorHorizontally == mirrorHorizontally) return;
         _zoom = zoom;
         _pan = pan;
         _mirrorHorizontally = mirrorHorizontally;

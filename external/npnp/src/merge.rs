@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,6 +16,7 @@ use crate::util::{
 };
 
 const PCBLIB_LIBRARY_DATA_TEMPLATE: &str = include_str!("pcblib_library_data_template.txt");
+mod reuse;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SchlibRecord {
@@ -34,6 +35,7 @@ pub(crate) struct PcblibComponentRecord {
     pub(crate) primitive_count: i32,
     pub(crate) parameters: Vec<u8>,
     pub(crate) wide_strings: Vec<u8>,
+    extended: Option<(i32, Vec<u8>)>,
     pub(crate) data: Vec<u8>,
     pub(crate) unique_id_primitive_information: Vec<u8>,
 }
@@ -50,8 +52,9 @@ pub(crate) struct PcblibRecordLibrary {
     pub(crate) models: Vec<PcblibModelRecord>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalMergeSummary {
+    pub resolved_footprint: Option<String>,
     pub schematic_components: usize,
     pub pcb_components: usize,
     pub models: usize,
@@ -69,6 +72,22 @@ pub fn merge_local_libraries(
     output_pcblib: &Path,
     replace: bool,
 ) -> Result<LocalMergeSummary> {
+    merge_selected_libraries(existing_schlib, existing_pcblib, incoming_schlib, incoming_pcblib,
+        output_schlib, output_pcblib, replace, None, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn merge_selected_libraries(
+    existing_schlib: Option<&Path>,
+    existing_pcblib: Option<&Path>,
+    incoming_schlib: &Path,
+    incoming_pcblib: &Path,
+    output_schlib: &Path,
+    output_pcblib: &Path,
+    replace: bool,
+    selection: Option<(&str, &str)>,
+    prefer_named_pattern: bool,
+) -> Result<LocalMergeSummary> {
     if existing_schlib.is_some() != existing_pcblib.is_some() {
         return Err(AppError::Other(
             "existing unified libraries must be supplied as a SchLib/PcbLib pair".to_string(),
@@ -80,8 +99,27 @@ pub fn merge_local_libraries(
         ));
     }
 
-    let incoming_schematic = read_schlib_records(incoming_schlib)?;
-    let incoming_pcb = read_pcblib_records(incoming_pcblib)?;
+    let mut incoming_schematic = read_schlib_records(incoming_schlib)?;
+    let mut incoming_pcb = read_pcblib_records(incoming_pcblib)?;
+    if let Some((symbol, footprint)) = selection {
+        incoming_schematic.retain(|part| part.name.eq_ignore_ascii_case(symbol));
+        incoming_pcb.components.retain(|part| part.name.eq_ignore_ascii_case(footprint));
+        if incoming_schematic.len() != 1 || incoming_pcb.components.len() != 1 {
+            return Err(AppError::Other(format!("missing or ambiguous library pair: {symbol} / {footprint}")));
+        }
+        let data = &incoming_pcb.components[0].data;
+        let mut references = HashSet::new();
+        for field in data.split(|b| *b == b'|' || *b == 0) {
+            if field.len() > 8 && field[..8].eq_ignore_ascii_case(b"MODELID=") {
+                references.insert(String::from_utf8_lossy(&field[8..]).to_ascii_uppercase());
+            }
+        }
+        incoming_pcb.models.retain(|model| pcblib_model_id(model)
+            .is_some_and(|id| references.remove(&id.to_ascii_uppercase())));
+        if !references.is_empty() {
+            return Err(AppError::Other(format!("unresolved model in {footprint}")));
+        }
+    }
     if incoming_schematic.is_empty() || incoming_pcb.components.is_empty() {
         return Err(AppError::Other(
             "incoming SchLib/PcbLib must both contain at least one component".to_string(),
@@ -97,6 +135,41 @@ pub fn merge_local_libraries(
         None => PcblibRecordLibrary::default(),
     };
 
+    let skipped = incoming_schematic.first().filter(|_| !replace && incoming_schematic.len() == 1)
+        .and_then(|s| schematic.iter().find(|old|
+            old.name.eq_ignore_ascii_case(&s.name) || same_schematic_identity(old, s)));
+    let resolved = if let Some(old) = skipped {
+        // Retaining the old symbol also retains its exact mapping. Don't add
+        // an unreferenced pattern or STEP from the rejected symbol.
+        incoming_pcb.components.clear();
+        incoming_pcb.models.clear();
+        pcb.components.iter().find(|p| reuse::linked(old, &p.name))
+            .map(|p| (old.name.clone(), p.name.clone()))
+    } else if prefer_named_pattern {
+        let ([symbol], [pattern]) = (incoming_schematic.as_mut_slice(), incoming_pcb.components.as_slice()) else {
+            return Err(AppError::Other("named placement requires one library pair".into()));
+        };
+        if !reuse::linked(symbol, &pattern.name) {
+            return Err(AppError::Other("named placement footprint link mismatch".into()));
+        }
+        let mut matches = pcb.components.iter().filter(|p| p.name.eq_ignore_ascii_case(&pattern.name));
+        let name = if let Some(existing) = matches.next() {
+            if matches.next().is_some() {
+                return Err(AppError::Other("ambiguous destination footprint".into()));
+            }
+            if existing.name != pattern.name {
+                reuse::rewrite(symbol, &pattern.name, &existing.name)?;
+            }
+            incoming_pcb.components.clear();
+            incoming_pcb.models.clear();
+            existing.name.clone()
+        } else {
+            pattern.name.clone()
+        };
+        Some((symbol.name.clone(), name))
+    } else {
+        reuse::resolve(&pcb, &mut incoming_pcb, &mut incoming_schematic)?
+    };
     for incoming in incoming_schematic {
         let existing_index = schematic.iter().position(|current| {
             same_schematic_identity(current, &incoming)
@@ -121,22 +194,31 @@ pub fn merge_local_libraries(
         }
     }
 
+    // Parse each model's metadata once instead of once for every incoming pair.
+    let mut model_index = HashMap::new();
+    for (index, current) in pcb.models.iter().enumerate() {
+        if let Some(id) = pcblib_model_id(current) {
+            model_index.entry(id.to_ascii_uppercase()).or_insert(index);
+        }
+    }
     for incoming_model in incoming_pcb.models {
-        let incoming_id = pcblib_model_id(&incoming_model);
-        let existing_index = pcb
-            .models
-            .iter()
-            .position(|current| match incoming_id.as_deref() {
-                Some(id) => pcblib_model_id(current)
-                    .is_some_and(|current_id| current_id.eq_ignore_ascii_case(id)),
-                None => {
-                    current.entry == incoming_model.entry && current.stream == incoming_model.stream
-                }
-            });
+        let incoming_id = pcblib_model_id(&incoming_model).map(|id| id.to_ascii_uppercase());
+        let existing_index = match &incoming_id {
+            Some(id) => model_index.get(id).copied(),
+            None => pcb.models.iter().position(|current|
+                current.entry == incoming_model.entry && current.stream == incoming_model.stream),
+        };
         match existing_index {
+            Some(index) if pcb.models[index].stream != incoming_model.stream =>
+                return Err(AppError::Other("STEP model ID collision; refusing to change an existing footprint".into())),
             Some(index) if replace => pcb.models[index] = incoming_model,
             Some(_) => {}
-            None => pcb.models.push(incoming_model),
+            None => {
+                if let Some(id) = incoming_id {
+                    model_index.insert(id, pcb.models.len());
+                }
+                pcb.models.push(incoming_model);
+            }
         }
     }
 
@@ -149,18 +231,33 @@ pub fn merge_local_libraries(
     write_schlib_records(&schematic, output_schlib)?;
     write_pcblib_records(&pcb, output_pcblib)?;
 
+    let expected_symbols: Vec<_> = schematic.into_iter().map(|record| record.name).collect();
+    let expected_pads: Vec<_> = pcb.components.into_iter()
+        .map(|part| (part.name, part.primitive_count)).collect();
+    let expected_models: Vec<_> = pcb.models.into_iter()
+        .map(|model| (pcblib_model_id(&model), model.stream.len())).collect();
     let verified_schematic = read_schlib_records(output_schlib)?;
     let verified_pcb = read_pcblib_records(output_pcblib)?;
-    if verified_schematic.len() != schematic.len()
-        || verified_pcb.components.len() != pcb.components.len()
-        || verified_pcb.models.len() != pcb.models.len()
+    if verified_schematic.iter().map(|record| &record.name).ne(&expected_symbols)
+        || verified_pcb.components.iter().map(|part| (&part.name, part.primitive_count))
+            .ne(expected_pads.iter().map(|(name, n)| (name, *n)))
+        || verified_pcb.models.iter().map(|model| (pcblib_model_id(model), model.stream.len()))
+            .ne(expected_models)
     {
         return Err(AppError::Other(
-            "merged library verification count mismatch".to_string(),
+            "merged library symbol, footprint or model verification mismatch".to_string(),
         ));
     }
 
+    if let Some((symbol, name)) = &resolved {
+        let part = verified_schematic.iter().find(|s| s.name == *symbol);
+        if !verified_pcb.components.iter().any(|p| p.name == *name)
+            || !part.is_some_and(|s| reuse::linked(s, name)) {
+            return Err(AppError::Other(format!("footprint link verification failed: {symbol} / {name}")));
+        }
+    }
     Ok(LocalMergeSummary {
+        resolved_footprint: resolved.map(|(_, name)| name),
         schematic_components: verified_schematic.len(),
         pcb_components: verified_pcb.components.len(),
         models: verified_pcb.models.len(),
@@ -306,8 +403,22 @@ pub(crate) fn write_schlib_records(records: &[SchlibRecord], output_path: &Path)
     Ok(())
 }
 
+// CFB reads and writes many small sectors. For ordinary-sized libraries,
+// batch OS I/O without changing the compound file format or read-back checks.
+const BUFFER_LIMIT: u64 = 128 * 1024 * 1024;
+
 pub(crate) fn read_pcblib_records(path: &Path) -> Result<PcblibRecordLibrary> {
     let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    if size <= BUFFER_LIMIT {
+        let mut bytes = Vec::with_capacity(size as usize);
+        file.take(size).read_to_end(&mut bytes)?;
+        return read_pcb_from(Cursor::new(bytes));
+    }
+    read_pcb_from(file)
+}
+
+fn read_pcb_from(file: impl Read + Seek) -> Result<PcblibRecordLibrary> {
     let mut compound = CompoundFile::open(file)?;
     let names = read_pcblib_component_names(&mut compound)?;
     let derived_sections = collect_sections(names.iter().map(String::as_str));
@@ -332,6 +443,11 @@ pub(crate) fn read_pcblib_records(path: &Path) -> Result<PcblibRecordLibrary> {
         let wide_strings =
             read_stream_bytes(&mut compound, &format!("/{section_key}/WideStrings"))?;
         let data = read_stream_bytes(&mut compound, &format!("/{section_key}/Data"))?;
+        let extra = format!("/{section_key}/ExtendedPrimitiveInformation");
+        let extended = if compound.exists(&format!("{extra}/Data")) {
+            Some((read_storage_header(&mut compound, &format!("{extra}/Header"), "extended primitives")?,
+                read_stream_bytes(&mut compound, &format!("{extra}/Data"))?))
+        } else { None };
         let unique_id_primitive_information =
             read_unique_id_primitive_information(&mut compound, section_key);
         let parameter_pairs = first_param_block_pairs(&parameters, "PcbLib parameters")?;
@@ -343,6 +459,7 @@ pub(crate) fn read_pcblib_records(path: &Path) -> Result<PcblibRecordLibrary> {
             primitive_count,
             parameters,
             wide_strings,
+            extended,
             data,
             unique_id_primitive_information,
         });
@@ -365,9 +482,25 @@ pub(crate) fn write_pcblib_records(
     library: &PcblibRecordLibrary,
     output_path: &Path,
 ) -> Result<()> {
-    let file = File::create(output_path)?;
+    let size = library.models.iter().map(|m| m.stream.len() as u64).sum::<u64>()
+        + library.components.iter().map(|c| c.data.len() as u64).sum::<u64>();
+    if size <= BUFFER_LIMIT {
+        let mut buffer = Cursor::new(Vec::with_capacity((size + size / 16 + 65536) as usize));
+        write_pcb_to(library, output_path, &mut buffer)?;
+        fs::write(output_path, buffer.into_inner())?;
+        return Ok(());
+    }
+    write_pcb_to(library, output_path, File::create(output_path)?)
+}
+
+fn write_pcb_to(library: &PcblibRecordLibrary, output_path: &Path, file: impl Read + Write + Seek) -> Result<()> {
     let mut compound = CompoundFile::create(file)?;
-    let sections = collect_sections(library.components.iter().map(|record| record.name.as_str()));
+    // Keep PATTERN and SchLib links intact. AD sanitizes these characters
+    // when looking up the compound-file storage, not the logical name.
+    let mut used = HashSet::new();
+    let sections: Vec<_> = library.components.iter()
+        .map(|record| unique_section_key(&pcb_storage_alias(&record.name), &mut used))
+        .collect();
     let section_pairs = collect_section_key_pairs(
         library.components.iter().map(|record| record.name.as_str()),
         &sections,
@@ -447,11 +580,23 @@ pub(crate) fn write_pcblib_records(
             &format!("/{section_key}/Data"),
             &normalize_pcblib_component_data(&component.data, &component.name)?,
         )?;
+        if let Some((count, data)) = &component.extended {
+            let extra = format!("/{section_key}/ExtendedPrimitiveInformation");
+            compound.create_storage(&extra)?;
+            write_stream(&mut compound, &format!("{extra}/Header"), &storage_header_bytes(*count))?;
+            write_stream(&mut compound, &format!("{extra}/Data"), data)?;
+        }
         compound.create_storage(&format!("/{section_key}/UniqueIdPrimitiveInformation/"))?;
+        let mut offset = 0;
+        let mut id_count = 0;
+        while offset < component.unique_id_primitive_information.len() {
+            read_block(&component.unique_id_primitive_information, &mut offset, "primitive ID")?;
+            id_count += 1;
+        }
         write_stream(
             &mut compound,
             &format!("/{section_key}/UniqueIdPrimitiveInformation/Header"),
-            &storage_header_bytes(component.primitive_count),
+            &storage_header_bytes(id_count),
         )?;
         write_stream(
             &mut compound,
@@ -557,7 +702,7 @@ fn matches_param_name(name: &str) -> bool {
     )
 }
 
-fn read_pcblib_component_names(compound: &mut CompoundFile<File>) -> Result<Vec<String>> {
+fn read_pcblib_component_names(compound: &mut CompoundFile<impl Read + Seek>) -> Result<Vec<String>> {
     let data = read_stream_bytes(compound, "/Library/Data")?;
     let mut offset = 0usize;
     let _ = read_block(&data, &mut offset, "PcbLib library data params")?;
@@ -576,7 +721,7 @@ fn read_pcblib_component_names(compound: &mut CompoundFile<File>) -> Result<Vec<
     Ok(names)
 }
 
-fn read_pcblib_section_keys(compound: &mut CompoundFile<File>) -> Result<HashMap<String, String>> {
+fn read_pcblib_section_keys(compound: &mut CompoundFile<impl Read + Seek>) -> Result<HashMap<String, String>> {
     let data = match read_stream_bytes(compound, "/SectionKeys") {
         Ok(data) => data,
         Err(_) => return Ok(HashMap::new()),
@@ -603,7 +748,7 @@ fn read_pcblib_section_keys(compound: &mut CompoundFile<File>) -> Result<HashMap
 }
 
 fn read_pcblib_model_entries(
-    compound: &mut CompoundFile<File>,
+    compound: &mut CompoundFile<impl Read + Seek>,
     count: usize,
 ) -> Result<Vec<PcblibModelRecord>> {
     let data = read_stream_bytes(compound, "/Library/Models/Data")?;
@@ -636,7 +781,7 @@ fn read_pcblib_model_entries(
     Ok(records)
 }
 
-fn read_storage_header(compound: &mut CompoundFile<File>, path: &str, label: &str) -> Result<i32> {
+fn read_storage_header(compound: &mut CompoundFile<impl Read + Seek>, path: &str, label: &str) -> Result<i32> {
     let data = read_stream_bytes(compound, path)?;
     if data.len() < 4 {
         return Err(AppError::InvalidResponse(format!("invalid {label} stream")));
@@ -644,16 +789,15 @@ fn read_storage_header(compound: &mut CompoundFile<File>, path: &str, label: &st
     Ok(i32::from_le_bytes(data[..4].try_into().unwrap()))
 }
 
-fn read_stream_bytes(compound: &mut CompoundFile<File>, path: &str) -> Result<Vec<u8>> {
+fn read_stream_bytes(compound: &mut CompoundFile<impl Read + Seek>, path: &str) -> Result<Vec<u8>> {
     let mut stream = compound.open_stream(path)?;
     let mut data = Vec::new();
-    use std::io::Read as _;
     stream.read_to_end(&mut data)?;
     Ok(data)
 }
 
 fn read_unique_id_primitive_information(
-    compound: &mut CompoundFile<File>,
+    compound: &mut CompoundFile<impl Read + Seek>,
     section_key: &str,
 ) -> Vec<u8> {
     for storage_name in [
@@ -672,8 +816,12 @@ fn read_unique_id_primitive_information(
     Vec::new()
 }
 
+fn pcb_storage_alias(name: &str) -> String {
+    name.replace(['*', '?', '"', '<', '>', '|'], "_")
+}
+
 fn resolve_section_keys(
-    compound: &mut CompoundFile<File>,
+    compound: &mut CompoundFile<impl Read + Seek>,
     names: &[String],
     explicit_sections: &HashMap<String, String>,
     derived_sections: &[String],
@@ -729,6 +877,26 @@ fn resolve_section_keys(
         }) {
             used.insert(actual.clone());
             resolved[index] = Some(actual);
+        }
+    }
+
+    // Some Altium writers replace Windows filename punctuation in OLE keys
+    // without a SectionKeys entry. Reserve exact matches before trying aliases.
+    let mut aliases = HashMap::new();
+    for (index, name) in names.iter().enumerate() {
+        if resolved[index].is_none() && name.contains(['*', '?', '"', '<', '>', '|']) {
+            let key = section_key_from_name(&pcb_storage_alias(name));
+            aliases.entry(key.to_ascii_lowercase())
+                .and_modify(|candidate| *candidate = None)
+                .or_insert(Some(index));
+        }
+    }
+    for section in &available {
+        if !used.contains(section)
+            && let Some(Some(index)) = aliases.get(&section.to_ascii_lowercase())
+        {
+            resolved[*index] = Some(section.clone());
+            used.insert(section.clone());
         }
     }
 
@@ -1041,7 +1209,7 @@ fn push_unique_section_key(candidates: &mut Vec<String>, value: String) {
     candidates.push(value);
 }
 
-fn write_stream(compound: &mut CompoundFile<File>, path: &str, data: &[u8]) -> std::io::Result<()> {
+fn write_stream(compound: &mut CompoundFile<impl Read + Write + Seek>, path: &str, data: &[u8]) -> std::io::Result<()> {
     let mut stream = compound.create_stream(path)?;
     stream.write_all(data)
 }
@@ -1467,6 +1635,24 @@ mod tests {
     }
 
     #[test]
+    fn resolves_sanitized_storage_without_stealing_exact_names() {
+        let path = temp_path("npnp_punctuation", "PcbLib");
+        let mut compound = CompoundFile::create(File::create(&path).unwrap()).unwrap();
+        compound.create_storage("/QFN_40L(5_5)/").unwrap();
+        write_stream(&mut compound, "/QFN_40L(5_5)/Header", &[1,0,0,0]).unwrap();
+        let mut resolve = |names: &[String]| {
+            let derived = collect_sections(names.iter().map(String::as_str));
+            resolve_section_keys(&mut compound, names, &HashMap::new(), &derived, "Header")
+        };
+        let name = "QFN_40L(5*5)".to_string();
+        assert_eq!(resolve(std::slice::from_ref(&name)).unwrap(), ["QFN_40L(5_5)"]);
+        assert!(resolve(&[name.clone(), "QFN_40L(5_5)".into()]).is_err());
+        assert!(resolve(&[name, "QFN_40L(5?5)".into()]).is_err());
+        drop(compound);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn resolves_double_misdecoded_gbk_library_names_to_unicode_storages() {
         let path = temp_path("npnp_legacy_gbk_section_key", "PcbLib");
         let logical_names = vec!["6PINÁ¬½ÓÆ÷".to_string(), "12pÁ¬½Ó¶Ë×Ó".to_string()];
@@ -1671,6 +1857,23 @@ mod tests {
     }
 
     #[test]
+    fn pcb_storage_alias_preserves_pattern_and_id_count() {
+        let payload = serde_json::from_str(include_str!("../tests/fixtures/easyeda_footprint.json")).unwrap();
+        let library = build_pcblib_from_payload(&payload, "QFN_40L(5*5)", None).unwrap();
+        let mut records = pcblib_records_from_library(&library).unwrap();
+        records.components[0].name = "QFN_40L(5*5)".into();
+        records.components[0].unique_id_primitive_information.clear();
+        let path = temp_path("npnp_storage_alias", "PcbLib");
+        write_pcblib_records(&records, &path).unwrap();
+        let mut file = CompoundFile::open(File::open(&path).unwrap()).unwrap();
+        assert_eq!(super::read_pcblib_section_keys(&mut file).unwrap()["QFN_40L(5*5)"], "QFN_40L(5_5)");
+        assert_eq!(super::read_stream_bytes(&mut file, "/QFN_40L(5_5)/UniqueIdPrimitiveInformation/Header").unwrap(), [0; 4]);
+        assert_eq!(read_pcblib_records(&path).unwrap().components[0].name, "QFN_40L(5*5)");
+        drop(file);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn pcblib_records_round_trip_component_streams() {
         let payload: Value =
             serde_json::from_str(include_str!("../tests/fixtures/easyeda_footprint.json"))
@@ -1688,6 +1891,32 @@ mod tests {
         assert_eq!(round_trip.components[0].name, "插件,D12.5xL21mm");
         assert_eq!(round_trip.models.len(), 1);
         fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn share_only_matching_pads_and_embedded_step() {
+        let payload: Value = serde_json::from_str(include_str!("../tests/fixtures/easyeda_footprint.json")).unwrap();
+        let make = |name: &str| build_pcblib_from_payload(&payload, name, Some(STEP_FIXTURE)).unwrap();
+        let existing = pcblib_records_from_library(&make("0603-A")).unwrap();
+        let metadata = SchlibMetadata {
+            footprint_model_name: Some("0603-longer-B".into()),
+            footprint_library_file: Some("LCSC2AD.PcbLib".into()),
+            ..Default::default()
+        };
+        let symbol: Value = serde_json::from_str(include_str!("../tests/fixtures/easyeda_symbol.json")).unwrap();
+        let part = build_component_from_payload_with_metadata(&symbol,"R_B",&metadata).unwrap();
+        let mut symbol = [schlib_record_from_component(&part).unwrap()];
+        let mut library = make("0603-longer-B");
+        let mut incoming = pcblib_records_from_library(&library).unwrap();
+        let mut different_step = incoming.clone();
+        different_step.models[0].stream.push(1);
+        assert!(super::reuse::resolve(&existing,&mut different_step,&mut symbol).unwrap().is_none());
+        library.components[0].pads[0].designator = "X".into();
+        let mut different_pin = pcblib_records_from_library(&library).unwrap();
+        assert!(super::reuse::resolve(&existing,&mut different_pin,&mut symbol).unwrap().is_none());
+        assert_eq!(super::reuse::resolve(&existing,&mut incoming,&mut symbol).unwrap().unwrap().1,"0603-A");
+        assert!(super::reuse::linked(&symbol[0],"0603-A"));
+        assert!(incoming.components.is_empty() && incoming.models.is_empty());
     }
 
     #[test]
@@ -1790,6 +2019,15 @@ mod tests {
             1
         );
         assert!(pcb.components.iter().any(|record| record.name == "FP_C42"));
+
+        let selected = super::merge_selected_libraries(None, None, &incoming_sch, &incoming_pcb,
+            &output_sch, &output_pcb, false, Some(("COMP_B", "FP_C42")), false).unwrap();
+        assert_eq!(selected.schematic_components, 1);
+        assert_eq!(selected.pcb_components, 1);
+        assert_eq!(selected.models, 1);
+        assert_eq!(read_pcblib_records(&output_pcb).unwrap().components[0].name, "FP_C42");
+        assert!(super::merge_selected_libraries(None, None, &incoming_sch, &incoming_pcb,
+            &output_sch, &output_pcb, false, Some(("MISSING", "FP_C42")), false).is_err());
 
         for path in [
             existing_sch,

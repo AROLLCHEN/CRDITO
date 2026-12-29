@@ -49,7 +49,9 @@ public static class AltiumBridgeSerializer
         bool reusePublishedLibraries = false,
         CancellationToken cancellationToken = default,
         bool deletePlacedComponentOnEscape = true,
-        bool continuousPlacement = false)
+        bool continuousPlacement = false,
+        string? publishedFootprint = null,
+        int compactPlacementProcessId = 0, string? selectedFootprint = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(component);
@@ -70,23 +72,30 @@ public static class AltiumBridgeSerializer
         }
 
         var designItemId = GetDesignItemId(component);
-        var footprintName = GetFootprintName(component);
+        var footprintName = selectedFootprint ?? GetFootprintName(component);
         var libraryContentHash = ComputeLibraryContentHash(
-            component.ContentHash,
+            selectedFootprint == null ? component.ContentHash : "selected-pattern:" + component.ContentHash,
             designItemId,
             footprintName,
             GetSchematicDisplayProfile(component));
         var lines = new List<string>
         {
             Join("LCSC2AD_BRIDGE", SchemaVersion),
-            Join("TARGET", Path.GetFullPath(libraryRoot), designItemId, footprintName, conflictPolicy),
+            Join("TARGET", Path.GetFullPath(libraryRoot), designItemId,
+                reusePublishedLibraries ? publishedFootprint ?? footprintName : footprintName, conflictPolicy)
+                + (selectedFootprint == null ? "" : "\tNAMED_PATTERN"),
             Join("ACTION", placeSchematicAfterImport ? "PLACE_SCHEMATIC" : "LIBRARY_ONLY"),
             Join("COMPONENT", component.Source, component.SourcePartId, component.ManufacturerPartNumber,
                 component.Manufacturer, component.Name, component.Description ?? string.Empty, libraryContentHash),
             Join("SYMBOL", symbol.UnitCount)
         };
+        if (AltiumSchematicDisplayOptions.FromComponent(component) is { } display)
+            lines.Add(Join("DISPLAY", display.ShowDesignator, display.ShowComment, display.ShowPinNames, display.ShowPinNumbers)
+                + (display.NominalValue == null ? "" : "\t" + Join(display.NominalValue)));
         if (placeSchematicAfterImport)
         {
+            if (compactPlacementProcessId > 0)
+                lines.Add(Join("COMPACT_CANVAS", compactPlacementProcessId));
             lines.Add(Join("ESC_ACTION", deletePlacedComponentOnEscape ? "DELETE_COMPONENT" : "END_PLACEMENT"));
             lines.Add(Join("CONTINUOUS_PLACEMENT", continuousPlacement));
         }
@@ -184,23 +193,9 @@ public static class AltiumBridgeSerializer
             }
         }
 
-        // The PcbLib merger uses this exact model name as its component key.
-        // A normalized package title is not unique: for example, multiple
-        // connectors can legitimately be called "Connector" or normalize to
-        // the same English name while their pad geometry differs.  Replacing
-        // that shared key silently changes the footprint of an older symbol.
-        // Keep the readable package prefix, but add a stable content-derived
-        // discriminator.  It deliberately does not expose the LCSC part ID.
-        return CombineCompatibilityIdentifier(associationKey,
-            $"FP-{GetFootprintContentDiscriminator(component.ContentHash)}");
-    }
-
-    private static string GetFootprintContentDiscriminator(string contentHash)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(contentHash);
-        var payload = $"LCSC2AD-FOOTPRINT-IDENTITY\0{contentHash}";
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)))[..8]
-            .ToLowerInvariant();
+        // The unified library merger compares geometry and embedded models,
+        // reusing equivalent patterns or numbering actual name conflicts.
+        return associationKey;
     }
 
     private static string CombineCompatibilityIdentifier(string associationKey, string suffix)
@@ -254,8 +249,8 @@ public static class AltiumBridgeSerializer
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
     }
 
-    private static string GetSchematicDisplayProfile(ComponentRecord component) =>
-        component.Parameters.TryGetValue("LCSC2AD Schematic Display", out var value) ? value : string.Empty;
+    internal static string GetSchematicDisplayProfile(ComponentRecord component) =>
+        component.Parameters.TryGetValue(AltiumSchematicDisplayOptions.ProfileParameter, out var value) ? value : string.Empty;
 
     private static string Join(params object?[] values) => string.Join('\t', values.Select(value => Escape(ConvertValue(value))));
 

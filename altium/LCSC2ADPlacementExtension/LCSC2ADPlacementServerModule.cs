@@ -53,6 +53,67 @@ namespace CSharpPlugin
         private static IntPtr _keyboardHook;
         private static System.Threading.Thread _keyboardHookThread;
         private static IntPtr _subclassedCanvasWindow;
+        private static Action<Point> _followMouse;
+        private const int WmMouseMove = 0x0200;
+
+        // ChooseLocationInteractively can consume WM_MOUSEMOVE inside its modal
+        // loop before SchView receives it. Sample on that same UI thread, via
+        // a private message-only window, never on the keyboard/worker thread.
+        private sealed class HoverSampler : System.Windows.Forms.NativeWindow, IDisposable
+        {
+            private const int WmTimer = 0x0113;
+            private static readonly UIntPtr TimerId = new UIntPtr(1);
+            private readonly IntPtr _canvas;
+            public int Samples { get; private set; }
+            public int Hits { get; private set; }
+
+            public HoverSampler(IntPtr canvas)
+            {
+                _canvas = canvas;
+                CreateHandle(new System.Windows.Forms.CreateParams { Parent = new IntPtr(-3) });
+                if (SetTimer(Handle, TimerId, 16, IntPtr.Zero) == UIntPtr.Zero)
+                {
+                    DestroyHandle();
+                    throw new InvalidOperationException("Could not start compact hover sampling");
+                }
+            }
+
+            protected override void WndProc(ref System.Windows.Forms.Message message)
+            {
+                if (message.Msg != WmTimer || message.WParam.ToInt64() != 1)
+                {
+                    base.WndProc(ref message);
+                    return;
+                }
+                try
+                {
+                    Samples++;
+                    var follow = _followMouse;
+                    if (follow == null || _canvas != _subclassedCanvasWindow ||
+                        !IsCurrentApplicationForeground() || !TryGetLiveCanvasPoint(out var point)) return;
+                    Hits++;
+                    follow(point);
+                }
+                catch (Exception error)
+                {
+                    _followMouse = null;
+                    WriteDiagnostic("compact hover stopped: " + error.Message);
+                }
+            }
+
+            public void Dispose()
+            {
+                if (Handle == IntPtr.Zero) return;
+                KillTimer(Handle, TimerId);
+                DestroyHandle();
+            }
+
+            [DllImport("user32.dll")]
+            private static extern UIntPtr SetTimer(IntPtr window, UIntPtr id, uint interval, IntPtr callback);
+
+            [DllImport("user32.dll")]
+            private static extern bool KillTimer(IntPtr window, UIntPtr id);
+        }
         private static IntPtr _originalCanvasWindowProc;
         private static long _lastSchematicClickUtcTicks;
         private static int _lastSchematicClickCanvasX;
@@ -75,6 +136,10 @@ namespace CSharpPlugin
         private DateTime _lastDispatchUtc = DateTime.MinValue;
         private bool _lastDispatchFailed;
         private string _armedPlacementJob;
+        private bool _compactPlacement;
+        private CompactPickup _pickup;
+        private static string _waitingCompactJob;
+        private static string _cancelCompactJob;
         private DateTime _armedPlacementNotBeforeUtc = DateTime.MinValue;
 
         public PluginServerModule(IClient client, string moduleName)
@@ -132,14 +197,34 @@ namespace CSharpPlugin
                 ArmPlacementJob(pendingJob);
                 _nextScanUtc = DateTime.UtcNow + ArmedScanInterval;
 
+                if (_compactPlacement && (pendingJob == System.Threading.Volatile.Read(ref _cancelCompactJob) ||
+                    DateTime.UtcNow - _armedPlacementNotBeforeUtc > TimeSpan.FromSeconds(45)))
+                {
+                    var failed = Path.Combine(Directory.GetParent(pendingJob).Parent.FullName, "failed");
+                    Directory.CreateDirectory(failed);
+                    Directory.Move(pendingJob, Path.Combine(failed, Path.GetFileName(pendingJob)));
+                    System.Threading.Interlocked.Exchange(ref _waitingCompactJob, null);
+                    WritePlacementState(pendingJob, "CANCELLED");
+                    WriteDiagnostic("compact placement cancelled before dispatch");
+                    return;
+                }
+
                 if (!IsAutomaticPlacementReady())
                 {
                     return;
                 }
 
-                if (!TryConsumeRecentSchematicClick(
-                        _armedPlacementNotBeforeUtc,
-                        out var canvasClickPoint))
+                Point canvasClickPoint;
+                if (_compactPlacement)
+                {
+                    // The double-click in CRDITO is the gesture. Wait for the
+                    // physical pointer to enter this AD instance's actual canvas.
+                    if (!TryGetLiveCanvasPoint(out canvasClickPoint))
+                        return;
+                    System.Threading.Interlocked.Exchange(ref _waitingCompactJob, null);
+                }
+                else if (!TryConsumeRecentSchematicClick(
+                        _armedPlacementNotBeforeUtc, out canvasClickPoint))
                 {
                     return;
                 }
@@ -168,6 +253,157 @@ namespace CSharpPlugin
         protected override void InitializeCommands()
         {
             ((CommandLauncher)CommandLauncher).RegisterCommand("ProcessPendingPlacement", ProcessPendingPlacement);
+            ((CommandLauncher)CommandLauncher).RegisterCommand("RefreshPlacementCursor", RefreshPlacementCursor);
+            ((CommandLauncher)CommandLauncher).RegisterCommand("FollowPlacementCursor", FollowPlacementCursor);
+        }
+
+        private static string FollowFile(string job, string extension) => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "LCSC2AD", "placement-cursor", Path.GetFileName(job) + extension);
+
+        private static SCH.ISch_Component FindNewComponent(SCH.ISch_Document sheet, string uid)
+        {
+            if (string.IsNullOrWhiteSpace(uid)) return null;
+            var raw = sheet.Internal_SchIterator_Create();
+            try
+            {
+                var iterator = (SCH.ISch_Iterator)raw;
+                SCH.ISch_Component match = null;
+                for (var item = iterator.Internal_FirstSchObject(); item != null; item = iterator.Internal_NextSchObject())
+                {
+                    if (!(item is SCH.ISch_Component part) || part.GetState_UniqueId() != uid ||
+                        !part.GetState_Selection()) continue;
+                    if (match != null) return null;
+                    match = part;
+                }
+                return match;
+            }
+            finally { sheet.SchIterator_Destroy(ref raw); }
+        }
+
+        // Move Selection is a two-point edit. For a new compact part, the
+        // reference is already known. Ask AD only for the final snapped point.
+        private void FollowPlacementCursor(IServerDocumentView context, ref string parameters)
+        {
+            var job = _activePlacementJob;
+            if (!_compactPlacement || job == null || job != _armedPlacementJob) return;
+            try
+            {
+                var request = FollowFile(job, ".follow");
+                var uid = File.ReadAllText(request).Trim();
+                File.Delete(request);
+                if (!IsAutomaticPlacementReady()) return;
+                var view = _client.GetCurrentView();
+                var sheet = SCH.GlobalVars.SchServer?.Internal_GetCurrentSchDocument() as SCH.ISch_Document;
+                if (sheet == null) throw new InvalidOperationException("No active SchDoc");
+                var part = FindNewComponent(sheet, uid);
+                if (part == null) throw new InvalidOperationException("New component not uniquely selected");
+                var graphical = view as SCH.ISCH_GraphicalViewZoomableInterface;
+                if (graphical == null) throw new InvalidOperationException("No schematic graphical view");
+                view.SetFocus();
+                var snap = sheet.GetState_SnapGridOn();
+                int lastX = int.MinValue, lastY = int.MinValue, moves = 0;
+                if (_subclassedCanvasWindow == IntPtr.Zero)
+                    throw new InvalidOperationException("SchView is not attached");
+                var canvas = _subclassedCanvasWindow;
+                var updating = false;
+                _followMouse = point =>
+                {
+                    if (updating || !IsCurrentApplicationForeground()) return;
+                    updating = true;
+                    try
+                    {
+                        graphical.ClientToSCHLocation(point.X, point.Y, out var x, out var y);
+                        if (snap) { x = sheet.GridCoordinateClosest(x); y = sheet.GridCoordinateClosest(y); }
+                        if (x == lastX && y == lastY) return;
+                        part.GraphicallyInvalidate();
+                        part.MoveToXY(x, y);
+                        part.GraphicallyInvalidate();
+                        UpdateWindow(canvas);
+                        lastX = x;
+                        lastY = y;
+                        moves++;
+                    }
+                    catch (Exception error)
+                    {
+                        _followMouse = null;
+                        WriteDiagnostic("compact preview stopped: " + error.Message);
+                    }
+                    finally { updating = false; }
+                };
+                DXP.IPoint location = new DXP.Point();
+                bool confirmed;
+                try
+                {
+                    using (var hover = new HoverSampler(canvas))
+                    {
+                        if (TryGetLiveCanvasPoint(out var start)) _followMouse(start);
+                        WriteDiagnostic("compact follow started: hover sampling active");
+                        confirmed = sheet.ChooseLocationInteractively(ref location, "Click to place component; Esc to cancel");
+                        WriteDiagnostic($"compact hover: samples={hover.Samples}; canvas={hover.Hits}");
+                    }
+                }
+                finally { _followMouse = null; }
+                WriteDiagnostic($"compact follow: moves={moves}; confirmed={confirmed}");
+                if (confirmed && location != null)
+                {
+                    _pickup?.Update(location.GetX(), location.GetY());
+                    WritePlacementCursor(job, location.GetX(), location.GetY());
+                }
+                else
+                    File.WriteAllText(FollowFile(job, ".cancelled"), "CANCELLED");
+            }
+            catch (Exception error)
+            {
+                WriteDiagnostic($"compact follow failed: {error.GetType().Name}: {error.Message}");
+            }
+        }
+
+        private static bool TryGetLiveCanvasPoint(out Point point)
+        {
+            point = default;
+            return GetCursorPos(out var screen) && TryGetSchematicCanvasPoint(screen, out point, out var canvas)
+                && (_subclassedCanvasWindow == IntPtr.Zero || canvas == _subclassedCanvasWindow);
+        }
+
+        // Run on the AD UI thread, after merge and cache refresh. The cursor
+        // may have travelled across the sheet since the first pointer event.
+        private void RefreshPlacementCursor(IServerDocumentView context, ref string parameters)
+        {
+            try
+            {
+                var job = _activePlacementJob;
+                if (!_compactPlacement || job == null || job != _armedPlacementJob) return;
+                if (File.Exists(GetPlacementCancellationPath(job)) || !IsAutomaticPlacementReady())
+                {
+                    WriteDiagnostic("compact pickup stopped: Esc or inactive SchDoc");
+                    return;
+                }
+                var document = _client.GetCurrentView()?.Internal_GetOwnerDocument() as IServerDocument;
+                var pickup = _pickup;
+                if (pickup != null && !pickup.Matches(job, document?.GetFileName(), _subclassedCanvasWindow))
+                {
+                    WriteDiagnostic("compact pickup stopped: sheet or canvas changed");
+                    return;
+                }
+                if (TryGetLiveCanvasPoint(out var point) && TryGetSchematicLocation(point, out var x, out var y))
+                {
+                    pickup?.Update(x, y);
+                    WritePlacementCursor(job, x, y, true);
+                    WriteDiagnostic($"compact cursor refreshed at {x},{y}");
+                }
+                else if (pickup != null)
+                {
+                    // Reloading the libraries can temporarily cover SchView. The
+                    // hover sampler resumes live tracking as soon as it is visible.
+                    WritePlacementCursor(job, pickup.X, pickup.Y, true);
+                    WriteDiagnostic("compact pickup retained: transient canvas miss; waiting for confirmation");
+                }
+            }
+            catch (Exception error)
+            {
+                WriteDiagnostic("compact cursor unavailable: " + error.Message);
+            }
         }
 
         private void ProcessPendingPlacement(IServerDocumentView context, ref string parameters)
@@ -224,8 +460,15 @@ namespace CSharpPlugin
                 return false;
             }
 
-            return File.ReadLines(bridgePath).Any(line =>
-                string.Equals(line, "ACTION\tPLACE_SCHEMATIC", StringComparison.Ordinal));
+            var placement = false;
+            foreach (var line in File.ReadLines(bridgePath))
+            {
+                if (line.StartsWith("COMPACT_CANVAS\t", StringComparison.Ordinal))
+                    return placement && line == "COMPACT_CANVAS\t" + _hostProcessId.ToString(CultureInfo.InvariantCulture);
+                if (line.StartsWith("ACTION\t", StringComparison.Ordinal)) placement = line == "ACTION\tPLACE_SCHEMATIC";
+                if (line.StartsWith("PIN\t", StringComparison.Ordinal)) break;
+            }
+            return placement;
         }
 
         private bool IsRecentlyDispatched(string jobPath) =>
@@ -248,7 +491,9 @@ namespace CSharpPlugin
             return IsSchematicDocument(document);
         }
 
-        private static void PublishHeartbeat()
+        private string _projectPath = "";
+
+        private void PublishHeartbeat()
         {
             var now = DateTime.UtcNow;
             if (now < _nextHeartbeatUtc)
@@ -257,6 +502,22 @@ namespace CSharpPlugin
             }
 
             _nextHeartbeatUtc = now + HeartbeatInterval;
+            // Only sample on the idle heartbeat, never during library replacement
+            // or while the script project temporarily owns the workspace.
+            if (!_dispatchInProgress && _followMouse == null &&
+                now - _lastDispatchUtc > HeartbeatInterval)
+            {
+                try
+                {
+                    if (_client.IsQuitting()) return;
+                    var project = DXP.GlobalVars.DXPWorkSpace?.DM_FocusedProject();
+                    var path = project?.DM_ProjectFullPath();
+                    _projectPath = !string.IsNullOrWhiteSpace(path) &&
+                        string.Equals(Path.GetExtension(path), ".PrjPcb", StringComparison.OrdinalIgnoreCase)
+                        ? path : "";
+                }
+                catch { _projectPath = ""; }
+            }
             try
             {
                 var directory = Path.Combine(
@@ -267,6 +528,8 @@ namespace CSharpPlugin
                 File.WriteAllText(
                     path,
                     "PID\t" + _hostProcessId.ToString(CultureInfo.InvariantCulture) + Environment.NewLine +
+                    "COMPACT_CANVAS\t1" + Environment.NewLine +
+                    "PROJECT\t" + _projectPath + Environment.NewLine +
                     "HEARTBEAT_UTC\t" + now.ToString("O", CultureInfo.InvariantCulture) + Environment.NewLine,
                     Encoding.UTF8);
             }
@@ -286,10 +549,14 @@ namespace CSharpPlugin
             }
 
             var bridgePath = Path.Combine(jobPath, "altium-bridge.tsv");
+            _compactPlacement = File.ReadLines(bridgePath).Take(10).Any(line =>
+                line == "COMPACT_CANVAS\t" + _hostProcessId.ToString(CultureInfo.InvariantCulture));
+            System.Threading.Interlocked.Exchange(ref _waitingCompactJob, _compactPlacement ? jobPath : null);
             _armedPlacementJob = jobPath;
             _armedPlacementNotBeforeUtc = File.GetLastWriteTimeUtc(bridgePath);
             System.Threading.Interlocked.Exchange(ref _doubleClickCandidateUtcTicks, 0);
-            WriteDiagnostic($"placement job armed; waiting for a SchDoc canvas double-click after {_armedPlacementNotBeforeUtc:O}; job={Path.GetFileName(jobPath)}");
+            if (_compactPlacement) WriteDiagnostic("compact placement armed; waiting for SchDoc pointer");
+            else WriteDiagnostic($"placement job armed; waiting for a SchDoc canvas double-click after {_armedPlacementNotBeforeUtc:O}; job={Path.GetFileName(jobPath)}");
         }
 
         private static bool IsCurrentApplicationForeground()
@@ -420,7 +687,10 @@ namespace CSharpPlugin
 
         private static IntPtr FindVisibleSchematicCanvasWindow()
         {
-            var hostWindow = Process.GetCurrentProcess().MainWindowHandle;
+            // AD26 also has an invisible TApplication helper that can be
+            // returned as MainWindowHandle instead of the document frame.
+            var hostWindow = IsCurrentApplicationForeground() ? GetForegroundWindow() :
+                Process.GetCurrentProcess().MainWindowHandle;
             if (hostWindow == IntPtr.Zero)
             {
                 return IntPtr.Zero;
@@ -458,6 +728,10 @@ namespace CSharpPlugin
             var originalWindowProc = _originalCanvasWindowProc;
             try
             {
+                if (message == WmMouseMove && window == _subclassedCanvasWindow &&
+                    _followMouse != null && TryGetLiveCanvasPoint(out var cursor))
+                    _followMouse(cursor);
+
                 if ((message == WmLButtonDown || message == WmLButtonDblClk) &&
                     window == _subclassedCanvasWindow)
                 {
@@ -783,9 +1057,17 @@ namespace CSharpPlugin
                 ActivateHostWindow();
                 FocusActiveSchematicView();
             }
+            _pickup = null;
             if (canvasClickPoint.HasValue &&
                 TryGetSchematicLocation(canvasClickPoint.Value, out var cursorX, out var cursorY))
             {
+                if (_compactPlacement && _subclassedCanvasWindow != IntPtr.Zero)
+                {
+                    var sheet = _client.GetCurrentView()?.Internal_GetOwnerDocument() as IServerDocument;
+                    var file = sheet?.GetFileName();
+                    if (!string.IsNullOrWhiteSpace(file))
+                        _pickup = new CompactPickup(jobPath, file, _subclassedCanvasWindow, cursorX, cursorY);
+                }
                 WritePlacementCursor(jobPath, cursorX, cursorY);
                 WriteDiagnostic($"placement cursor anchored at schematic {cursorX},{cursorY}");
             }
@@ -884,7 +1166,7 @@ namespace CSharpPlugin
             return true;
         }
 
-        private static void WritePlacementCursor(string jobPath, int x, int y)
+        private static void WritePlacementCursor(string jobPath, int x, int y, bool supportsFollow = false)
         {
             var cursorDirectory = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -897,7 +1179,7 @@ namespace CSharpPlugin
             var temporaryPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllText(temporaryPath, $"{x}\t{y}", Encoding.Unicode);
+                File.WriteAllText(temporaryPath, $"{x}\t{y}" + (supportsFollow ? "\tFOLLOW" : ""), Encoding.Unicode);
                 if (File.Exists(targetPath))
                 {
                     File.Replace(temporaryPath, targetPath, null);
@@ -935,6 +1217,12 @@ namespace CSharpPlugin
 
         private static void RecordPlacementCancellation()
         {
+            var waiting = System.Threading.Volatile.Read(ref _waitingCompactJob);
+            if (waiting != null && Directory.Exists(waiting))
+            {
+                System.Threading.Interlocked.Exchange(ref _cancelCompactJob, waiting);
+                return;
+            }
             var jobPath = _activePlacementJob;
             if (string.IsNullOrWhiteSpace(jobPath))
             {
@@ -1032,6 +1320,12 @@ namespace CSharpPlugin
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool UpdateWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out Point point);
 
         [DllImport("user32.dll")]
         private static extern bool ScreenToClient(IntPtr hWnd, ref Point point);

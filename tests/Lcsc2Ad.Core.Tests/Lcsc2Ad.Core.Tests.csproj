@@ -15,6 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\Lcsc2Ad.App\DockLayout.cs" Link="DockLayout.cs" />
     <Using Include="Xunit" />
   </ItemGroup>
 

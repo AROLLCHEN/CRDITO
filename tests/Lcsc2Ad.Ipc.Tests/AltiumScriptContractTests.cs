@@ -3,6 +3,20 @@ namespace Lcsc2Ad.Ipc.Tests;
 public sealed class AltiumScriptContractTests
 {
     [Fact]
+    public void CompactPickup_ConfinesFallbackToTheSameTaskSheetAndCanvas()
+    {
+        var pickup = new CSharpPlugin.CompactPickup("job1", @"C:\A\Sheet.SchDoc", (IntPtr)12, 48054600, 59249000);
+        Assert.True(pickup.Matches("job1", @"c:\a\sheet.schdoc", (IntPtr)12));
+        Assert.Equal((48054600, 59249000), (pickup.X, pickup.Y));
+        Assert.False(pickup.Matches("job2", @"C:\A\Sheet.SchDoc", (IntPtr)12));
+        Assert.False(pickup.Matches("job1", @"C:\B\Sheet.SchDoc", (IntPtr)12));
+        Assert.False(pickup.Matches("job1", @"C:\A\Sheet.SchDoc", (IntPtr)13));
+        Assert.False(pickup.Matches("job1", @"C:\A\Sheet.SchDoc", IntPtr.Zero));
+        pickup.Update(10, 15);
+        Assert.Equal((10, 15), (pickup.X, pickup.Y));
+    }
+
+    [Fact]
     public void DevelopmentBridgePublishIsSelfContained()
     {
         var root = FindWorkspaceRoot();
@@ -49,6 +63,10 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("Pin.Orientation := AltiumPinOrientation(OrientationText);", script, StringComparison.Ordinal);
         Assert.Contains("Pin.ShowName := True;", script, StringComparison.Ordinal);
         Assert.Contains("Pin.ShowDesignator := True;", script, StringComparison.Ordinal);
+        Assert.Contains("Pin.ShowName := BooleanField(Field(SchematicDisplayLine, 3));", script, StringComparison.Ordinal);
+        Assert.Contains("Pin.ShowDesignator := BooleanField(Field(SchematicDisplayLine, 4));", script, StringComparison.Ordinal);
+        Assert.Contains("Component.Designator.IsHidden := Not BooleanField(Field(SchematicDisplayLine, 1));", script, StringComparison.Ordinal);
+        Assert.Contains("Component.Comment.IsHidden := Not BooleanField(Field(SchematicDisplayLine, 2));", script, StringComparison.Ordinal);
         Assert.Contains("eImplementation", script, StringComparison.Ordinal);
         Assert.Contains("library-output", script, StringComparison.Ordinal);
         Assert.Contains("'PREBUILT_VALIDATED'", script, StringComparison.Ordinal);
@@ -66,7 +84,10 @@ public sealed class AltiumScriptContractTests
             publishRelease.IndexOf("CloseDocumentAtPath(TargetRoot + '\\LCSC2AD.SchLib');", StringComparison.Ordinal),
             "Project references must be detached before unified library documents are closed.");
         Assert.Contains("UninstallPcbLibraryCache(TargetRoot + '\\LCSC2AD.PcbLib');", publishRelease, StringComparison.Ordinal);
-        Assert.Contains("Sleep(1000);", publishRelease, StringComparison.Ordinal);
+        Assert.DoesNotContain("Sleep(1000);", publishRelease, StringComparison.Ordinal);
+        Assert.Contains("If UsePrebuiltLibraries And Not PrebuiltLibrariesDirectlyValidated Then", script);
+        Assert.Contains("RunHost('complete-prebuilt --job '", script);
+        Assert.Contains("WriteLog('BridgeHost failed: ' + Result)", script);
         Assert.Contains("TargetRoot + '\\LCSC2AD.SchLib; pcblib=' + TargetRoot + '\\LCSC2AD.PcbLib');", publishRelease, StringComparison.Ordinal);
         var directlyValidatedPlacement = script.IndexOf(
             "NPNP direct read-back validation accepted; skipping duplicate AD library traversal.",
@@ -196,6 +217,10 @@ public sealed class AltiumScriptContractTests
         var availableStart = script.IndexOf("Procedure EnsurePcbLibraryAvailableForPlacement", StringComparison.Ordinal);
         var uninstallStart = script.IndexOf("Procedure UninstallPcbLibraryCache", StringComparison.Ordinal);
         var availableRegistration = script[availableStart..uninstallStart];
+        var freeDocument = availableRegistration.IndexOf("TextEquals(PlacementProject.DM_ProjectFullPath, 'Free Documents')", StringComparison.Ordinal);
+        Assert.Contains("PrebuiltLibrariesDirectlyValidated Or ReusePublishedLibraries", availableRegistration);
+        Assert.True(freeDocument > availableRegistration.IndexOf("RefreshInstalledLibraryIndex;", StringComparison.Ordinal));
+        Assert.True(availableRegistration.IndexOf("EnsurePcbLibraryLoadedForPlacement(PcbPath);", StringComparison.Ordinal) > freeDocument);
         Assert.True(
             availableRegistration.IndexOf("IntegratedLibraryManager.InstallLibrary(PcbPath);", StringComparison.Ordinal) <
             availableRegistration.IndexOf("RefreshInstalledLibraryIndex;", StringComparison.Ordinal),
@@ -224,11 +249,20 @@ public sealed class AltiumScriptContractTests
         Assert.DoesNotContain("Procedure AnnotateGeneratedSchematicComponent", script, StringComparison.Ordinal);
         Assert.DoesNotContain("TargetComponent.Designator.Text := Candidate;", script, StringComparison.Ordinal);
         Assert.DoesNotContain("Pos('Generated from EasyEDA symbol', Component.ComponentDescription)", script, StringComparison.Ordinal);
-        Assert.Contains("Procedure RefreshPlacementProject", script, StringComparison.Ordinal);
-        Assert.Contains("Placement project cache refresh deferred to Update PCB", script, StringComparison.Ordinal);
+        Assert.Contains("SchematicDocument.Notify_FullUpdate;", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Placement project cache refresh deferred", script, StringComparison.Ordinal);
         Assert.DoesNotContain("PlacementProject.DM_Compile", script, StringComparison.Ordinal);
         Assert.DoesNotContain("PlacementProject.DM_RefreshInWorkspaceForm", script, StringComparison.Ordinal);
-        Assert.Contains("RefreshPlacementProject;", script, StringComparison.Ordinal);
+        Assert.Equal(3, script.Split("CommitPlacedComponent(SchematicDocument, PlacedComponent);", StringSplitOptions.None).Length - 1);
+        Assert.Equal(3, script.Split('\n').Count(line => line.Trim() == "NotifyPlacementChange(SchematicDocument);"));
+        var follow = script[script.IndexOf("Function FollowCompactComponent", StringComparison.Ordinal)..
+            script.IndexOf("Function PlaceAdditionalSchematicComponent", StringComparison.Ordinal)];
+        var order = new[] { "RunProcess('LCSC2ADPlacement:FollowPlacementCursor')", "If Not HasPlacementCursor Then Raise",
+            "SchServer.ProcessControl.PreProcess", "SCHM_BeginModify", "PlacedComponent.MoveToXY(",
+            "SCHM_EndModify", "SchServer.ProcessControl.PostProcess" };
+        var positions = order.Select(item => follow.IndexOf(item, StringComparison.Ordinal)).ToArray();
+        Assert.All(positions, p => Assert.True(p >= 0));
+        Assert.Equal(positions.Order(), positions);
         Assert.Contains("If AnchoredPlacement Then", interactivePlacement, StringComparison.Ordinal);
         Assert.Contains("anchored-placement-complete", interactivePlacement, StringComparison.Ordinal);
         Assert.Contains("PlacementCursorX + MilsToCoord(1000 * (UnitIndex - 1))", interactivePlacement, StringComparison.Ordinal);
@@ -236,6 +270,11 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("RunProcess('Sch:MoveSelectedObjects');", script, StringComparison.Ordinal);
         Assert.DoesNotContain("PlacedComponent.MoveToXY(MilsToCoord(4000), MilsToCoord(3000));", script, StringComparison.Ordinal);
         Assert.Contains("Procedure LoadPlacementCursor", script, StringComparison.Ordinal);
+        Assert.Contains("RunProcess('LCSC2ADPlacement:RefreshPlacementCursor');", script, StringComparison.Ordinal);
+        Assert.Contains("If Not RefreshCompactAnchor Then Exit;", interactivePlacement, StringComparison.Ordinal);
+        Assert.Contains("RunProcess('LCSC2ADPlacement:FollowPlacementCursor');", script, StringComparison.Ordinal);
+        Assert.Equal(3, script.Split("If Not FollowCompactComponent(SchematicDocument, PlacedComponent)", StringSplitOptions.None).Length - 1);
+        Assert.Contains("If CompactCanvasPlacement And SupportsCompactFollow Then", interactivePlacement);
         Assert.Contains("PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY);", script, StringComparison.Ordinal);
         Assert.DoesNotContain("GetViewState", interactivePlacement, StringComparison.Ordinal);
         Assert.DoesNotContain("SetViewState", interactivePlacement, StringComparison.Ordinal);
@@ -358,6 +397,18 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("IsAutomaticPlacementReady()", extension, StringComparison.Ordinal);
         Assert.Contains("ArmPlacementJob(pendingJob);", extension, StringComparison.Ordinal);
         Assert.Contains("TryConsumeRecentSchematicClick(", extension, StringComparison.Ordinal);
+        Assert.Contains("TryGetLiveCanvasPoint(out canvasClickPoint)", extension, StringComparison.Ordinal);
+        Assert.Contains("TryGetSchematicLocation(point, out var x, out var y)", extension, StringComparison.Ordinal);
+        Assert.Contains("Command Name = 'RefreshPlacementCursor'", manifest, StringComparison.Ordinal);
+        Assert.Contains("Command Name = 'FollowPlacementCursor'", manifest);
+        Assert.Contains("sheet.ChooseLocationInteractively(ref location", extension);
+        Assert.Contains("part.GetState_UniqueId() != uid", extension);
+        Assert.Contains("part.MoveToXY(x, y)", extension);
+        Assert.Contains("message == WmMouseMove", extension);
+        Assert.Contains("using (var hover = new HoverSampler(canvas))", extension);
+        Assert.Contains("KillTimer(Handle, TimerId)", extension);
+        Assert.Contains("_canvas != _subclassedCanvasWindow", extension);
+        Assert.Contains("finally { _followMouse = null; }", extension);
         Assert.Contains("File.GetLastWriteTimeUtc(bridgePath)", extension, StringComparison.Ordinal);
         Assert.Contains("placement job armed; waiting for a SchDoc canvas double-click after", extension, StringComparison.Ordinal);
         Assert.Contains("SetWindowsHookEx", extension, StringComparison.Ordinal);
@@ -382,6 +433,14 @@ public sealed class AltiumScriptContractTests
         Assert.DoesNotContain("_leftButtonReleasedAfterArm", extension, StringComparison.Ordinal);
         Assert.Contains("ClientToSCHLocation", extension, StringComparison.Ordinal);
         Assert.Contains("WritePlacementCursor(jobPath, cursorX, cursorY);", extension, StringComparison.Ordinal);
+        var refresh = extension[extension.IndexOf("private void RefreshPlacementCursor", StringComparison.Ordinal)..
+            extension.IndexOf("private void ProcessPendingPlacement", StringComparison.Ordinal)];
+        Assert.Contains("File.Exists(GetPlacementCancellationPath(job))", refresh);
+        Assert.Contains("!IsAutomaticPlacementReady()", refresh);
+        Assert.Contains("!pickup.Matches(", refresh);
+        Assert.Contains("WritePlacementCursor(job, pickup.X, pickup.Y, true);", refresh);
+        Assert.True(refresh.IndexOf("TryGetLiveCanvasPoint", StringComparison.Ordinal) <
+            refresh.IndexOf("WritePlacementCursor(job, pickup.X", StringComparison.Ordinal));
         Assert.Contains("\"placement-cursor\"", extension, StringComparison.Ordinal);
         Assert.Contains("Marshal.PtrToStructure<MsllHookStruct>(data)", extension, StringComparison.Ordinal);
         Assert.Contains("SchematicCanvasWindowClass = \"SchView\"", extension, StringComparison.Ordinal);

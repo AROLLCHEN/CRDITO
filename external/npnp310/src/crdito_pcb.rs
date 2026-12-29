@@ -8,8 +8,9 @@ use std::{env, fs, path::Path};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all: Vec<_> = env::args().skip(1).collect();
     match all.as_slice() {
-        [mode, input, output, language, parallel, step, keep] if mode == "--cadence" => {
-            use npnp::cadence::{CadenceBatchOptions, CadenceExportOptions, export_cadence_batch};
+        [mode, input, output, language, parallel, step, keep, extra @ ..]
+            if (mode == "--cadence" && extra.is_empty()) || (mode == "--cadence-source" && extra.len() <= 1) => {
+            use npnp::cadence::{CadenceBatchOptions, CadenceExportOptions, workflow::export_with_sources};
             use std::sync::Arc;
             let models = Arc::new(npnp::step_model::ModelCleanup::new(keep != "keep"));
             let options = CadenceBatchOptions {
@@ -22,7 +23,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 english_metadata: language == "en", parallel: parallel.parse()?,
                 continue_on_error: true, append: false, models: models.clone(), progress: None,
             };
-            let summary = tokio::runtime::Runtime::new()?.block_on(export_cadence_batch(options))?;
+            let sources = match extra.first() {
+                Some(path) => Some(serde_json::from_slice(&fs::read(path)?)?),
+                None => None,
+            };
+            let summary = tokio::runtime::Runtime::new()?.block_on(
+                export_with_sources(options, mode == "--cadence-source", sources))?;
             println!("{}", serde_json::json!({
                 "Errors": summary.failed_ids.iter().zip(summary.failure_details.iter()).collect::<std::collections::BTreeMap<_,_>>(),
                 "Symbols": summary.symbols_written, "Footprints": summary.footprints_written,

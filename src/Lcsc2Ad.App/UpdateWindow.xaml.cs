@@ -34,12 +34,13 @@ public partial class UpdateWindow : Window
         ReleasePageButton.IsEnabled = release.ReleasePageUri is not null;
         InstallButton.IsEnabled = release.CanInstallSecurely;
         IntegrityStatusText.Text = release.CanInstallSecurely
-            ? "安装包将进行 SHA-256 完整性校验"
+            ? "安装前校验 SHA-256"
             : release.HasInstaller
                 ? "该版本没有校验文件，请从发布页手动下载"
                 : "该版本没有可用的 Windows x64 安装包";
         if (!release.CanInstallSecurely)
         {
+            IntegrityStatusTextLine.Kind = NoticeKind.Warning;
             InstallButton.Visibility = Visibility.Collapsed;
         }
 
@@ -61,6 +62,7 @@ public partial class UpdateWindow : Window
         try
         {
             var installerPath = await _downloadInstallerAsync(progress, _downloadCancellation.Token);
+            DownloadStatusTextLine.Kind = NoticeKind.Success;
             DownloadStatusText.Text = "校验完成，正在启动安装程序…";
             DownloadProgressBar.IsIndeterminate = false;
             DownloadProgressBar.Value = 100;
@@ -70,19 +72,16 @@ public partial class UpdateWindow : Window
         }
         catch (OperationCanceledException)
         {
+            DownloadStatusTextLine.Kind = NoticeKind.Info;
             DownloadStatusText.Text = "下载已取消";
             SetDownloadState(false);
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            DownloadStatusTextLine.Kind = NoticeKind.Error;
             DownloadStatusText.Text = "更新失败";
             SetDownloadState(false);
-            MessageBox.Show(
-                this,
-                exception.Message,
-                "无法完成更新",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+            Notices.Error(this, exception.Message, "无法完成更新");
         }
         finally
         {
@@ -118,9 +117,13 @@ public partial class UpdateWindow : Window
         InstallButton.IsEnabled = !downloading && _release.CanInstallSecurely;
         ReleasePageButton.IsEnabled = !downloading && _release.ReleasePageUri is not null;
         CancelButton.Content = downloading ? "取消下载" : "稍后";
+        DownloadProgressBar.IsIndeterminate = downloading;
         if (downloading)
         {
-            DownloadProgressBar.IsIndeterminate = true;
+            DownloadProgressBar.Value = 0;
+            DownloadSizeText.Text = "";
+            DownloadStatusText.Text = "正在准备下载…";
+            DownloadStatusTextLine.Kind = NoticeKind.Busy;
         }
     }
 

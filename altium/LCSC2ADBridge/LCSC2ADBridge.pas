@@ -9,6 +9,7 @@ Var
     DesignItemId;
     FootprintName;
     ComponentDescription;
+    SchematicDisplayLine;
     UnitCount;
     ContentHash;
     ConflictPolicy;
@@ -30,6 +31,8 @@ Var
     PlacementCursorX;
     PlacementCursorY;
     HasPlacementCursor;
+    CompactCanvasPlacement;
+    SupportsCompactFollow;
 
 Procedure WriteLog(MessageText);
 Var
@@ -98,7 +101,10 @@ Begin
         DeleteFile(ResponsePath);
     End;
     If (ExitCode <> 0) Or (Copy(Result, 1, 6) = 'ERROR' + #9) Then
+    Begin
+        WriteLog('BridgeHost failed: ' + Result);
         Raise('BridgeHost failed: ' + Result);
+    End;
 End;
 
 Function GetField(Line; WantedIndex);
@@ -241,6 +247,7 @@ Begin
     DesignItemId := '';
     FootprintName := '';
     ComponentDescription := '';
+    SchematicDisplayLine := '';
     UnitCount := 1;
     ContentHash := '';
     ConflictPolicy := 'CreateNewVersion';
@@ -253,6 +260,8 @@ Begin
     DeletePlacedComponentOnEscape := True;
     ContinuousPlacement := False;
     HasPlacementCursor := False;
+    CompactCanvasPlacement := False;
+    SupportsCompactFollow := False;
     For BridgeIndex := 0 To BridgeLines.Count - 1 Do
     Begin
         Line := BridgeLines[BridgeIndex];
@@ -270,8 +279,12 @@ Begin
         End
         Else If RecordKind(Line) = 'SYMBOL' Then
             UnitCount := StrToInt(Field(Line, 1))
+        Else If RecordKind(Line) = 'DISPLAY' Then
+            SchematicDisplayLine := Line
         Else If RecordKind(Line) = 'ACTION' Then
             PlaceSchematicAfterImport := Field(Line, 1) = 'PLACE_SCHEMATIC'
+        Else If RecordKind(Line) = 'COMPACT_CANVAS' Then
+            CompactCanvasPlacement := True
         Else If RecordKind(Line) = 'ESC_ACTION' Then
             DeletePlacedComponentOnEscape := TextEquals(Field(Line, 1), 'DELETE_COMPONENT')
         Else If RecordKind(Line) = 'CONTINUOUS_PLACEMENT' Then
@@ -313,6 +326,7 @@ Begin
             Raise('Invalid placement cursor metadata.');
         PlacementCursorX := StrToInt(GetField(CursorLines[0], 0));
         PlacementCursorY := StrToInt(GetField(CursorLines[0], 1));
+        If GetField(CursorLines[0], 2) = 'FOLLOW' Then SupportsCompactFollow := True;
         HasPlacementCursor := True;
     Finally
         CursorLines.Free;
@@ -458,6 +472,22 @@ Begin
     IntegratedLibraryManager.InstallLibrary(PcbPath);
     WriteLog('PcbLib installed in available libraries; pcblib=' + PcbPath);
     RefreshInstalledLibraryIndex;
+    { Free Documents has no PCB project to compile. Keep the installed index
+      and explicit on-disk link, but do not synchronously open every embedded
+      STEP model before the user can move a verified part. Real projects and
+      non-prevalidated imports still take the full ECO registration path. }
+    If PlaceSchematicAfterImport And
+       (PrebuiltLibrariesDirectlyValidated Or ReusePublishedLibraries) Then
+    Begin
+        If PlacementProject <> Nil Then
+        Begin
+            If TextEquals(PlacementProject.DM_ProjectFullPath, 'Free Documents') Then
+            Begin
+                WriteLog('Free Documents: skipped eager PCBServer load; pcblib=' + PcbPath);
+                Exit;
+            End;
+        End;
+    End;
     EnsurePcbLibraryLoadedForPlacement(PcbPath);
 End;
 
@@ -697,18 +727,25 @@ Begin
         SchematicPath + '; pcblib=' + PcbPath);
 End;
 
-{ Update PCB compiles the project as part of its normal command.  Forcing a
-  DM_Compile/DM_RefreshInWorkspaceForm cycle here races AD22's asynchronous
-  WorkspaceManager cleanup after an interactive placement and can terminate
-  X2.exe with an access violation.  The placed component already owns its
-  persisted PcbLib data-file link, so defer that cache rebuild to AD's standard
-  Update PCB flow. }
-Procedure RefreshPlacementProject;
+{ GraphicallyInvalidate only repaints. Notify the captured SchDoc, not the
+  focused project (which can be the script project). Never compile inline:
+  AD22 can still be unwinding its interactive command. }
+Procedure NotifyPlacementChange(SchematicDocument);
 Begin
-    If PlacementProject = Nil Then Exit;
-    CurrentPhase := 'refresh-placement-project';
-    WriteLog('Placement project cache refresh deferred to Update PCB; project=' +
-        PlacementProject.DM_ProjectFullPath);
+    Try
+        SchematicDocument.Notify_FullUpdate;
+        WriteLog('SchDoc full update notified; component=' + DesignItemId);
+    Except
+        { A notification failure must not undo a committed component or leave
+          the desktop placement button locked. }
+        WriteLog('SchDoc full update failed; component=' + DesignItemId);
+    End;
+End;
+
+Procedure CommitPlacedComponent(SchematicDocument; PlacedComponent);
+Begin
+    PlacedComponent.Selection := False;
+    NotifyPlacementChange(SchematicDocument);
 End;
 
 { PlaceSchComponent copies an implementation shell into the SchDoc, but AD 22
@@ -878,8 +915,91 @@ Begin
         WriteLog('Ended interactive placement and kept component; component=' +
             DesignItemId);
     End;
-    RefreshPlacementProject;
+    NotifyPlacementChange(SchematicDocument);
     WritePlacementState('CANCELLED');
+End;
+
+Function RefreshCompactAnchor : Boolean;
+Begin
+    Result := True;
+    If Not CompactCanvasPlacement Then Exit;
+    { Do not pull the pointer back to the pre-merge or previous unit position. }
+    HasPlacementCursor := False;
+    ResetParameters;
+    RunProcess('LCSC2ADPlacement:RefreshPlacementCursor');
+    LoadPlacementCursor;
+    If (Not HasPlacementCursor) Or HasPlacementCancellation Then
+    Begin
+        ConsumePlacementCancellation;
+        WritePlacementState('CANCELLED');
+        WriteLog('Compact placement cancelled: cursor outside active sheet or Esc.');
+        Result := False;
+    End;
+End;
+
+{ Only compact jobs have an explicit pickup anchor supplied by the extension.
+  The extension tracks this exact object while AD asks for ONE final point. }
+Function FollowCompactComponent(SchematicDocument; PlacedComponent) : Boolean;
+Var
+    BasePath;
+    Request;
+Begin
+    Result := False;
+    BasePath := SpecialFolder_LocalApplicationData + '\LCSC2AD\placement-cursor\' +
+        ExtractFileName(JobPath);
+    If FileExists(BasePath + '.cancelled') Then DeleteFile(BasePath + '.cancelled');
+    If FileExists(BasePath + '.tsv') Then DeleteFile(BasePath + '.tsv');
+    HasPlacementCursor := False;
+    Try
+        Request := TStringList.Create;
+        Try
+            Request.Add(PlacedComponent.UniqueId);
+            Request.SaveToFile(BasePath + '.follow');
+        Finally
+            Request.Free;
+        End;
+        WritePlacementState('MOVING');
+        ResetParameters;
+        RunProcess('LCSC2ADPlacement:FollowPlacementCursor');
+        If FileExists(BasePath + '.cancelled') Then
+        Begin
+            DeleteFile(BasePath + '.cancelled');
+            ConsumePlacementCancellation;
+            FinishCancelledPlacement(SchematicDocument, PlacedComponent);
+            Exit;
+        End;
+        LoadPlacementCursor;
+        If Not HasPlacementCursor Then Raise('No compact placement result.');
+        { The compact hover loop only moves graphics. Commit the final point
+          through the schematic editor's change notifications, once per unit.
+          Do not re-register the object already added by PlaceSchComponent. }
+        Try
+            SchServer.ProcessControl.PreProcess(SchematicDocument, '');
+            Try
+                SchServer.RobotManager.SendMessage(PlacedComponent.I_ObjectAddress,
+                    c_BroadCast, SCHM_BeginModify, c_NoEventData);
+                Try
+                    PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY);
+                Finally
+                    SchServer.RobotManager.SendMessage(PlacedComponent.I_ObjectAddress,
+                        c_BroadCast, SCHM_EndModify, c_NoEventData);
+                End;
+            Finally
+                SchServer.ProcessControl.PostProcess(SchematicDocument, '');
+            End;
+        Except
+            WriteLog('Using direct compact move; editor change notification unavailable.');
+            PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY);
+        End;
+        SchematicDocument.GraphicallyInvalidate;
+        Result := True;
+    Except
+        RemoveCancelledPlacedComponent(SchematicDocument, PlacedComponent);
+        NotifyPlacementChange(SchematicDocument);
+        WritePlacementState('FAILED');
+        WriteLog('Compact follow failed; removed temporary component.');
+    End;
+    If FileExists(BasePath + '.follow') Then DeleteFile(BasePath + '.follow');
 End;
 
 { Add one more copy of the verified component and keep its native move command
@@ -902,6 +1022,11 @@ Begin
             Exit;
         End;
 
+        If Not RefreshCompactAnchor Then
+        Begin
+            Result := False;
+            Exit;
+        End;
         PlacedComponent := Nil;
         SchematicDocument.LockViewUpdate;
         Try
@@ -915,6 +1040,7 @@ Begin
                 Raise('Continuous component has no designator object.');
             PlacedComponent.Designator.Text := SharedDesignator;
             AttachPlacedComponentFootprint(PlacedComponent, PcbPath);
+            If CompactCanvasPlacement Then PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY);
         Finally
             SchematicDocument.UnLockViewUpdate;
         End;
@@ -923,15 +1049,26 @@ Begin
         PlacedComponent.Selection := True;
         WriteLog('continuous-placement-begin; unit=' + IntToStr(UnitIndex) + '/' +
             IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
-        ResetParameters;
-        RunProcess('Sch:MoveSelectedObjects');
+        If CompactCanvasPlacement And SupportsCompactFollow Then
+        Begin
+            If Not FollowCompactComponent(SchematicDocument, PlacedComponent) Then
+            Begin
+                Result := False;
+                Exit;
+            End;
+        End
+        Else
+        Begin
+            ResetParameters;
+            RunProcess('Sch:MoveSelectedObjects');
+        End;
         If ConsumePlacementCancellation Then
         Begin
             FinishCancelledPlacement(SchematicDocument, PlacedComponent);
             Result := False;
             Exit;
         End;
-        PlacedComponent.Selection := False;
+        CommitPlacedComponent(SchematicDocument, PlacedComponent);
         WriteLog('continuous-placement-returned; unit=' + IntToStr(UnitIndex) + '/' +
             IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
     End;
@@ -985,6 +1122,7 @@ Begin
     RegisterUnifiedLibrariesForPlacement(SchematicDocument, SchematicPath, PcbPath);
     CurrentPhase := 'repair-existing-pcb-implementations';
     RepairGeneratedFootprintLinks(SchematicDocument, PcbPath);
+    If Not RefreshCompactAnchor Then Exit;
     AnchoredPlacement := HasPlacementCursor;
 
     { IntegratedLibrary:PlaceLibraryComponent crashes WorkspaceManager in AD 22
@@ -1036,14 +1174,21 @@ Begin
     PlacedComponent.Selection := True;
     WriteLog('interactive-placement-begin; unit=1/' + IntToStr(PlacedUnitCount) +
         '; designator=' + SharedDesignator);
-    ResetParameters;
-    RunProcess('Sch:MoveSelectedObjects');
+    If CompactCanvasPlacement And SupportsCompactFollow Then
+    Begin
+        If Not FollowCompactComponent(SchematicDocument, PlacedComponent) Then Exit;
+    End
+    Else
+    Begin
+        ResetParameters;
+        RunProcess('Sch:MoveSelectedObjects');
+    End;
     If ConsumePlacementCancellation Then
     Begin
         FinishCancelledPlacement(SchematicDocument, PlacedComponent);
         Exit;
     End;
-    PlacedComponent.Selection := False;
+    CommitPlacedComponent(SchematicDocument, PlacedComponent);
     WriteLog('interactive-placement-returned; unit=1/' + IntToStr(PlacedUnitCount) +
         '; designator=' + SharedDesignator);
     If AnchoredPlacement Then
@@ -1056,6 +1201,7 @@ Begin
       the correct unit-specific graphics and pins for each placed object. }
     For UnitIndex := 2 To PlacedUnitCount Do
     Begin
+        If Not RefreshCompactAnchor Then Exit;
         PlacedComponent := Nil;
         SchematicDocument.LockViewUpdate;
         Try
@@ -1073,7 +1219,9 @@ Begin
                     ' has no designator object.');
             PlacedComponent.Designator.Text := SharedDesignator;
             AttachPlacedComponentFootprint(PlacedComponent, PcbPath);
-            If AnchoredPlacement Then
+            If CompactCanvasPlacement Then
+                PlacedComponent.MoveToXY(PlacementCursorX, PlacementCursorY)
+            Else If AnchoredPlacement Then
                 PlacedComponent.MoveToXY(
                     PlacementCursorX + MilsToCoord(1000 * (UnitIndex - 1)),
                     PlacementCursorY);
@@ -1084,14 +1232,21 @@ Begin
         PlacedComponent.Selection := True;
         WriteLog('interactive-placement-begin; unit=' + IntToStr(UnitIndex) + '/' +
             IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
-        ResetParameters;
-        RunProcess('Sch:MoveSelectedObjects');
+        If CompactCanvasPlacement And SupportsCompactFollow Then
+        Begin
+            If Not FollowCompactComponent(SchematicDocument, PlacedComponent) Then Exit;
+        End
+        Else
+        Begin
+            ResetParameters;
+            RunProcess('Sch:MoveSelectedObjects');
+        End;
         If ConsumePlacementCancellation Then
         Begin
             FinishCancelledPlacement(SchematicDocument, PlacedComponent);
             Exit;
         End;
-        PlacedComponent.Selection := False;
+        CommitPlacedComponent(SchematicDocument, PlacedComponent);
         WriteLog('interactive-placement-returned; unit=' + IntToStr(UnitIndex) + '/' +
             IntToStr(PlacedUnitCount) + '; designator=' + SharedDesignator);
         If AnchoredPlacement Then
@@ -1110,7 +1265,6 @@ Begin
                 Exit;
         End;
     End;
-    RefreshPlacementProject;
     WritePlacementState('COMPLETED');
     WriteLog('Placed verified component in current SchDoc; schlib=' +
         SchematicPath + '; component=' + DesignItemId + '; units=' +
@@ -1366,8 +1520,16 @@ Begin
     Pin.Orientation := AltiumPinOrientation(OrientationText);
     Pin.Electrical := PinElectrical(Field(Line, 8));
     Pin.IsHidden := Not BooleanField(Field(Line, 9));
-    Pin.ShowName := True;
-    Pin.ShowDesignator := True;
+    If SchematicDisplayLine = '' Then
+    Begin
+        Pin.ShowName := True;
+        Pin.ShowDesignator := True;
+    End
+    Else
+    Begin
+        Pin.ShowName := BooleanField(Field(SchematicDisplayLine, 3));
+        Pin.ShowDesignator := BooleanField(Field(SchematicDisplayLine, 4));
+    End;
     Component.AddSchObject(Pin);
 End;
 
@@ -1450,6 +1612,19 @@ Begin
     CurrentLib.AddSchComponent(Component);
     CurrentLib.CurrentSchComponent := Component;
     If Component.Designator <> Nil Then Component.Designator.Text := 'U?';
+    If SchematicDisplayLine <> '' Then
+    Begin
+        If Component.Designator <> Nil Then
+            Component.Designator.IsHidden := Not BooleanField(Field(SchematicDisplayLine, 1));
+        If Component.Comment <> Nil Then
+        Begin
+            If Field(SchematicDisplayLine, 5) <> '' Then
+                Component.Comment.Text := Field(SchematicDisplayLine, 5)
+            Else
+                Component.Comment.Text := DesignItemId;
+            Component.Comment.IsHidden := Not BooleanField(Field(SchematicDisplayLine, 2));
+        End;
+    End;
 
     For BridgeIndex := 0 To BridgeLines.Count - 1 Do
     Begin
@@ -2196,6 +2371,7 @@ Begin
         JobPath := CompletedJobPath;
         BridgeLines := Nil;
         LoadBridge;
+        If Field(LatestResult, 4) <> '' Then FootprintName := Field(LatestResult, 4);
         ValidationDirectory := SpecialFolder_LocalApplicationData +
             '\LCSC2AD\validation\' + FormatDateTime('yyyymmdd-hhnnss', Now) +
             '-' + DesignItemId;
@@ -2390,6 +2566,7 @@ Begin
         FinalSchematicPath := Field(CompleteResult, 2);
         FinalPcbPath := Field(CompleteResult, 3);
         CompletionCode := Field(CompleteResult, 4);
+        If Field(CompleteResult, 5) <> '' Then FootprintName := Field(CompleteResult, 5);
         If (CompletedJobPath = '') Or (FinalSchematicPath = '') Or (FinalPcbPath = '') Then
             Raise('Published-library reuse response is missing library paths: ' + CompleteResult);
         PlaceSchematicComponent(FinalSchematicPath, FinalPcbPath);
@@ -2405,7 +2582,7 @@ Begin
     SchematicPath := OutputPath + '\' + DesignItemId + '.SchLib';
     PcbPath := OutputPath + '\' + DesignItemId + '.PcbLib';
     CurrentPhase := 'create-pcblib';
-    If UsePrebuiltLibraries Then
+    If UsePrebuiltLibraries And Not PrebuiltLibrariesDirectlyValidated Then
     Begin
         CurrentPhase := 'stage-prebuilt-libraries';
         CompleteResult := RunHost('stage-prebuilt --job ' + QuoteArg(JobPath) +
@@ -2413,7 +2590,7 @@ Begin
         If Copy(CompleteResult, 1, 7) <> 'STAGED' + #9 Then
             Raise('Unexpected prebuilt-library staging response: ' + CompleteResult);
     End
-    Else
+    Else If Not UsePrebuiltLibraries Then
     Begin
         CreatePcbLibrary(PcbPath);
         CurrentPhase := 'create-schlib';
@@ -2454,19 +2631,26 @@ Begin
     UninstallPcbLibraryCache(TargetRoot + '\LCSC2AD.PcbLib');
     CloseDocumentAtPath(TargetRoot + '\LCSC2AD.SchLib');
     CloseDocumentAtPath(TargetRoot + '\LCSC2AD.PcbLib');
-    Sleep(1000);
-    WriteLog('Unified library handles released before publish; schlib=' +
+    { BridgeHost retries locked files. Start the merge immediately, while AD
+      releases its handles, instead of blocking the SchDoc on every placement. }
+    WriteLog('Unified library release requested before publish; schlib=' +
         TargetRoot + '\LCSC2AD.SchLib; pcblib=' + TargetRoot + '\LCSC2AD.PcbLib');
     CurrentPhase := 'publish-libraries';
-    CompleteResult := RunHost('complete --job ' + QuoteArg(JobPath) +
-        ' --output ' + QuoteArg(OutputPath) +
-        ' --library-root ' + QuoteArg(TargetRoot));
+    If PrebuiltLibrariesDirectlyValidated Then
+        CompleteResult := RunHost('complete-prebuilt --job ' + QuoteArg(JobPath) +
+            ' --output ' + QuoteArg(OutputPath) +
+            ' --library-root ' + QuoteArg(TargetRoot))
+    Else
+        CompleteResult := RunHost('complete --job ' + QuoteArg(JobPath) +
+            ' --output ' + QuoteArg(OutputPath) +
+            ' --library-root ' + QuoteArg(TargetRoot));
     If Copy(CompleteResult, 1, 10) <> 'COMPLETED' + #9 Then
         Raise('Unexpected completion response: ' + CompleteResult);
     CompletedJobPath := Field(CompleteResult, 1);
     FinalSchematicPath := Field(CompleteResult, 2);
     FinalPcbPath := Field(CompleteResult, 3);
     CompletionCode := Field(CompleteResult, 4);
+    If Field(CompleteResult, 5) <> '' Then FootprintName := Field(CompleteResult, 5);
     If (CompletedJobPath = '') Or (FinalSchematicPath = '') Or (FinalPcbPath = '') Then
         Raise('Completion response is missing published library paths: ' + CompleteResult);
     If PrebuiltLibrariesDirectlyValidated Then

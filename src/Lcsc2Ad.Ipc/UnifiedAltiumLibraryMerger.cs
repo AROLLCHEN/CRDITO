@@ -8,16 +8,19 @@ using OriginalCircuit.Altium.Serialization.Writers;
 
 namespace Lcsc2Ad.Ipc;
 
-public sealed record UnifiedAltiumLibraryPaths(string SchematicLibraryPath, string PcbLibraryPath);
+public sealed record UnifiedAltiumLibraryPaths(string SchematicLibraryPath, string PcbLibraryPath, string? ResolvedFootprint = null);
+public sealed record LibrarySelection(string Symbol, string Footprint, bool PreferName = false);
 
 public interface IUnifiedAltiumLibraryMerger
 {
+    bool ContainsPlacement(string schematic, string pcb, string symbol, string footprint, string? sourceHash);
+
     Task<UnifiedAltiumLibraryPaths> MergeAsync(
         string libraryDirectory,
         string incomingSchematicLibraryPath,
         string incomingPcbLibraryPath,
         bool replaceExisting,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default, LibrarySelection? selection = null);
 }
 
 /// <summary>
@@ -27,9 +30,57 @@ public interface IUnifiedAltiumLibraryMerger
 /// </summary>
 public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
 {
+    public bool ContainsPlacement(string schematic, string pcb, string symbol, string footprint, string? sourceHash)
+    {
+        // A receipt identifies mutable files, not a snapshot. The project may
+        // have been recreated under the same path since the last placement.
+        try
+        {
+            var part = ReadSchLib(schematic).Components.OfType<SchComponent>().SingleOrDefault(c =>
+                string.Equals(c.Name, symbol, StringComparison.OrdinalIgnoreCase));
+            if (part == null || !part.Implementations.OfType<SchImplementation>().Any(m =>
+                m.IsCurrent && string.Equals(m.ModelType, "PCBLIB", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(System.Net.WebUtility.HtmlDecode(m.ModelName), footprint, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            if (sourceHash != null && !part.Parameters.OfType<SchParameter>().Any(p =>
+                p.Name == "Source Model Hash" && string.Equals(p.Value, sourceHash, StringComparison.OrdinalIgnoreCase)))
+                return false;
+
+            // Storage aliases may be shorter than PATTERN. Read only the small
+            // parameter streams, never decompress embedded models for a cache hit.
+            using var root = OpenMcdf.RootStorage.OpenRead(pcb, OpenMcdf.StorageModeFlags.None);
+            foreach (var entry in root.EnumerateEntries())
+            {
+                if (entry.Type != OpenMcdf.EntryType.Storage || entry.Name == "Library") continue;
+                var storage = root.OpenStorage(entry.Name);
+                if (!storage.TryOpenStream("Parameters", out var stream)) continue;
+                using (stream)
+                {
+                    if (stream.Length is < 5 or > 1048576) continue;
+                    var bytes = new byte[(int)stream.Length];
+                    stream.ReadExactly(bytes);
+                    var fields = Encoding.UTF8.GetString(bytes, 4, bytes.Length - 4).TrimEnd('\0').Split('|');
+                    var pattern = fields.FirstOrDefault(f => f.StartsWith("%UTF8%PATTERN=", StringComparison.OrdinalIgnoreCase))
+                        ?? fields.FirstOrDefault(f => f.StartsWith("PATTERN=", StringComparison.OrdinalIgnoreCase));
+                    if (pattern == null || !string.Equals(pattern[(pattern.IndexOf('=') + 1)..], footprint,
+                            StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!storage.TryOpenStream("Data", out var data)) return false;
+                    using (data) return data.Length > 4;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+        {
+            Debug.WriteLine(ex);
+        }
+        return false;
+    }
+
     public const string UnifiedLibraryName = "LCSC2AD";
     private static readonly TimeSpan[] ReplacementRetryDelays =
     [
+        TimeSpan.FromMilliseconds(40),
+        TimeSpan.FromMilliseconds(100),
         TimeSpan.FromMilliseconds(250),
         TimeSpan.FromMilliseconds(500),
         TimeSpan.FromSeconds(1),
@@ -38,14 +89,27 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
         TimeSpan.FromSeconds(8)
     ];
 
-    public async Task<UnifiedAltiumLibraryPaths> MergeAsync(
+    public Task<UnifiedAltiumLibraryPaths> MergeAsync(
         string libraryDirectory,
         string incomingSchematicLibraryPath,
         string incomingPcbLibraryPath,
         bool replaceExisting,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, LibrarySelection? selection = null) =>
+        MergeIntoAsync(new(Path.Combine(libraryDirectory, UnifiedLibraryName + ".SchLib"),
+            Path.Combine(libraryDirectory, UnifiedLibraryName + ".PcbLib")), incomingSchematicLibraryPath,
+            incomingPcbLibraryPath, replaceExisting, cancellationToken, selection);
+
+    public async Task<UnifiedAltiumLibraryPaths> MergeIntoAsync(
+        UnifiedAltiumLibraryPaths target, string incomingSchematicLibraryPath, string incomingPcbLibraryPath,
+        bool replaceExisting, CancellationToken cancellationToken = default, LibrarySelection? selection = null)
     {
-        var directory = Path.GetFullPath(libraryDirectory);
+        var finalSch = Path.GetFullPath(target.SchematicLibraryPath);
+        var finalPcb = Path.GetFullPath(target.PcbLibraryPath);
+        var directory = Path.GetDirectoryName(finalSch)!;
+        if (!finalSch.EndsWith(".SchLib", StringComparison.OrdinalIgnoreCase) ||
+            !finalPcb.EndsWith(".PcbLib", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(directory, Path.GetDirectoryName(finalPcb), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("请选择同一目录中的 SchLib 和 PcbLib，确保两个库可一起回滚。");
         var incomingSch = Path.GetFullPath(incomingSchematicLibraryPath);
         var incomingPcb = Path.GetFullPath(incomingPcbLibraryPath);
         if (!File.Exists(incomingSch) || !File.Exists(incomingPcb))
@@ -54,8 +118,6 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
         }
 
         Directory.CreateDirectory(directory);
-        var finalSch = Path.Combine(directory, UnifiedLibraryName + ".SchLib");
-        var finalPcb = Path.Combine(directory, UnifiedLibraryName + ".PcbLib");
         if (File.Exists(finalSch) != File.Exists(finalPcb))
         {
             throw new InvalidDataException("统一库损坏：SchLib/PcbLib 必须同时存在或同时不存在。");
@@ -63,8 +125,8 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
 
         var staging = Path.Combine(directory, $".{UnifiedLibraryName}.{Guid.NewGuid():N}.publishing");
         Directory.CreateDirectory(staging);
-        var stagedSch = Path.Combine(staging, UnifiedLibraryName + ".SchLib");
-        var stagedPcb = Path.Combine(staging, UnifiedLibraryName + ".PcbLib");
+        var stagedSch = Path.Combine(staging, Path.GetFileName(finalSch));
+        var stagedPcb = Path.Combine(staging, Path.GetFileName(finalPcb));
         try
         {
             var arguments = new List<string>
@@ -75,6 +137,16 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
                 "--output-schlib", stagedSch,
                 "--output-pcblib", stagedPcb
             };
+            if (selection != null)
+            {
+                arguments.Add("--select-symbol=" + selection.Symbol);
+                arguments.Add("--select-footprint=" + selection.Footprint);
+                if (selection.PreferName)
+                {
+                    if (!replaceExisting) throw new InvalidOperationException("指定封装不能使用跳过策略。");
+                    arguments.Add("--prefer-named-pattern");
+                }
+            }
             if (File.Exists(finalSch))
             {
                 arguments.Add("--existing-schlib");
@@ -87,15 +159,30 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
                 arguments.Add("--replace");
             }
 
-            await RunNpnpAsync(arguments, cancellationToken).ConfigureAwait(false);
+            var footprint = await RunNpnpAsync(arguments, cancellationToken).ConfigureAwait(false);
             ValidateStagedPair(stagedSch, stagedPcb);
+            if (selection is { PreferName: true })
+            {
+                if (!string.Equals(footprint, selection.Footprint, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("合并后的封装与手动指定的名称不一致。");
+                var symbol = ReadSchLib(incomingSch).Components.OfType<SchComponent>().Single();
+                var pattern = ReadPcbLib(stagedPcb).Components.OfType<PcbComponent>().SingleOrDefault(
+                    p => string.Equals(p.Name, footprint, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidDataException($"无法核对目标库中的封装 {footprint}。");
+                var pins = symbol.Pins.OfType<SchPin>().Select(p => p.Designator?.Trim() ?? "")
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var pads = pattern.Pads.OfType<PcbPad>().Select(p => p.Designator?.Trim() ?? "")
+                    .Where(n => n.Length > 0);
+                if (pins.Count == 0 || !pins.SetEquals(pads))
+                    throw new InvalidDataException($"目标库同名封装 {footprint} 的焊盘编号与符号不匹配，未修改工程库。");
+            }
             await ReplacePairWithRetryAsync(
                 stagedSch,
                 stagedPcb,
                 finalSch,
                 finalPcb,
                 cancellationToken).ConfigureAwait(false);
-            return new UnifiedAltiumLibraryPaths(finalSch, finalPcb);
+            return new UnifiedAltiumLibraryPaths(finalSch, finalPcb, footprint);
         }
         finally
         {
@@ -432,10 +519,13 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
             if (pcbBackedUp && File.Exists(backupPcb)) File.Move(backupPcb, finalPcb);
             throw;
         }
-        finally
+        // Never discard a backup on rollback failure or retry an already
+        // committed pair just because an antivirus scan delays cleanup.
+        foreach (var backup in new[] { backupSch, backupPcb })
         {
-            if (File.Exists(backupSch)) File.Delete(backupSch);
-            if (File.Exists(backupPcb)) File.Delete(backupPcb);
+            try { File.Delete(backup); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
@@ -465,7 +555,7 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
         }
     }
 
-    private static async Task RunNpnpAsync(IReadOnlyCollection<string> arguments, CancellationToken cancellationToken)
+    private static async Task<string?> RunNpnpAsync(IReadOnlyCollection<string> arguments, CancellationToken cancellationToken)
     {
         var executable = ResolveBackendPath();
         var startInfo = new ProcessStartInfo
@@ -502,6 +592,8 @@ public sealed class NpnpUnifiedAltiumLibraryMerger : IUnifiedAltiumLibraryMerger
         {
             throw new InvalidOperationException($"npnp 统一库合并失败（退出码 {process.ExitCode}）：{LastUsefulLine(error, output)}");
         }
+        const string prefix = "CRDITO_FOOTPRINT=";
+        return output.Split(['\r','\n']).SingleOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..];
     }
 
     private static string ResolveBackendPath()

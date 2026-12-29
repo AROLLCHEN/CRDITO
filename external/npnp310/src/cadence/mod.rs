@@ -16,6 +16,7 @@
 //! footprints keep the manufacturer's lands with IPC-7352 courtyard and silkscreen
 //! rules.
 
+mod ad_geometry;
 pub mod allegro;
 pub mod capture;
 pub mod ipc7352;

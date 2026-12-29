@@ -665,12 +665,14 @@ fn build_component(
         }
     }
 
-    if !is_two_pin_passive && let Some(show_pin_names) = metadata.show_pin_names {
+    // Explicit CRDITO visibility already accounts for part type, polarity and
+    // manual overrides. Leave the legacy defaults above for unconfigured CLI use.
+    if let Some(show_pin_names) = metadata.show_pin_names {
         for pin in &mut component.pins {
             pin.show_name = show_pin_names;
         }
     }
-    if !is_two_pin_passive && let Some(show_pin_designators) = metadata.show_pin_designators {
+    if let Some(show_pin_designators) = metadata.show_pin_designators {
         for pin in &mut component.pins {
             pin.show_designator = show_pin_designators;
         }
@@ -2339,6 +2341,21 @@ mod tests {
         assert!(component.pins.iter().all(|pin| !pin.show_name));
         assert_eq!(component.pins[0].designator, "1");
         assert_eq!(component.pins[1].designator, "2");
+    }
+
+    #[test]
+    fn explicit_visibility_takes_precedence_over_passive_defaults() {
+        let metadata = SchlibMetadata {
+            designator: Some("C?".to_string()),
+            show_pin_names: Some(false),
+            show_pin_designators: Some(true),
+            ..SchlibMetadata::default()
+        };
+        let component = build_component_from_payload_with_metadata(
+            &sample_payload(), "POLARIZED_CAP", &metadata
+        ).unwrap();
+        assert_eq!(component.pins.len(), 2);
+        assert!(component.pins.iter().all(|pin| pin.show_designator && !pin.show_name));
     }
 
     #[test]

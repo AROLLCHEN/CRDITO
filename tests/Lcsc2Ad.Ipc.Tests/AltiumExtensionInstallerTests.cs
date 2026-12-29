@@ -36,7 +36,7 @@ public sealed class AltiumExtensionInstallerTests : IDisposable
         Assert.StartsWith(Path.GetDirectoryName(registry)!, extensionPath, StringComparison.OrdinalIgnoreCase);
         Assert.EndsWith("LCSC2ADPlacement.dll", Path.Combine(extensionPath, "LCSC2ADPlacement.dll"), StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(extensionPath, "LCSC2ADPlacement.dll")));
-        Assert.Equal("1.0.9.0", (string?)installed.Element("Version"));
+        Assert.Equal("1.0.14.0", (string?)installed.Element("Version"));
         Assert.Equal("1.0.16.17", (string?)installed.Element("PlatformVersions")!.Element("DXP")!.Attribute("BuildNumber"));
         Assert.True(File.Exists(registry + ".lcsc2ad.bak"));
     }
@@ -114,6 +114,22 @@ public sealed class AltiumExtensionInstallerTests : IDisposable
         }
 
         return source;
+    }
+
+    [Fact]
+    public void InstallAndUninstallOnlyTouchProfileRegistries()
+    {
+        CreateRegistry();
+        var agile = Path.Combine(_root, "Altium Designer Agile {TEST}");
+        var real = Directory.CreateDirectory(Path.Combine(agile, "Extensions"));
+        File.WriteAllText(Path.Combine(real.FullName, "ExtensionsRegistry.xml"), "<Extensions />");
+        var cache = Directory.CreateDirectory(Path.Combine(agile, "WebView2Cache", "EBWebView", "Extensions"));
+        var unrelated = Path.Combine(cache.FullName, "ExtensionsRegistry.xml");
+        File.WriteAllText(unrelated, "not an AD registry");
+        Assert.Equal(2, AltiumExtensionInstaller.Install(CreateSource(), _root).UpdatedRegistryCount);
+        Assert.Equal(2, AltiumExtensionInstaller.Uninstall(_root).RegistryCount);
+        Assert.Equal("not an AD registry", File.ReadAllText(unrelated));
+        Assert.Single(Directory.GetFileSystemEntries(cache.FullName));
     }
 
     private string CreateRegistry()

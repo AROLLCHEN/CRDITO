@@ -15,6 +15,12 @@ internal sealed record LcscProductPageDto(
     [property: JsonPropertyName("total")] long Total,
     [property: JsonPropertyName("total_page")] long TotalPages);
 
+internal sealed record LcscCatalogCategoryDto(
+    [property: JsonPropertyName("children")] IReadOnlyList<LcscCatalogCategoryDto>? Children,
+    [property: JsonPropertyName("id")] int Id,
+    [property: JsonPropertyName("name")] string? Name,
+    [property: JsonPropertyName("product_quantity")] long? ProductQuantity);
+
 internal sealed record LcscProductDto
 {
     [JsonPropertyName("attributes")]

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 476" width="1060" height="476" role="img" aria-labelledby="name">
+  <title id="name">CRDITO · 器件工作台布局参考（自绘示意，非产品截图）</title>
+  <style>
+    text{font:13px "Segoe UI","Microsoft YaHei UI",sans-serif;fill:#182535} .label{font-size:12px;fill:#526479}
+    .head{font-size:15px;font-weight:600} .title{font-size:20px;font-weight:600}
+    .panel{fill:#fff;stroke:#c4cfdc}.bar{fill:#e7edf3}.accent{fill:#0f62bd}.sel{fill:#dbebff}
+    .wire{stroke:#526479;stroke-width:1.3;fill:none}
+  </style>
+  <rect width="1060" height="476" fill="#f1f4f8"/>
+  <text class="title" x="32" y="39">CRDITO   /   器件工作台</text>
+  <text x="1028" y="38" text-anchor="end" class="label">自绘参考布局 · 非产品截图</text>
+  <defs>
+    <g id="table"><path stroke="#e7edf3" stroke-width="6" d="M0 0h87 M0 15h65 M0 30h81 M0 45h74 M0 60h86 M0 75h60"/></g>
+    <g id="chip"><rect x="-20" y="-25" width="40" height="50" fill="#fffdf7"/>
+      <path class="wire" d="M-20-25h40v50h-40z M-32-18h12m-12 12h12m-12 12h12m-12 12h12 M20-18h12m-12 12h12m-12 12h12m-12 12h12"/>
+      <circle cx="-12" cy="-17" r="2.4" class="accent"/></g>
+  </defs>
+  <g transform="translate(32 80)">
+    <text class="head">Altium  /  器件面板</text>
+    <rect y="14" width="316" height="160" class="panel"/>
+    <rect y="15" width="72" height="158" fill="#f7f9fc"/>
+    <path stroke="#c4cfdc" d="M72 15v158M196 15v158M196 95h120"/>
+    <use href="#table" transform="translate(9 38) scale(.63 1.2)"/>
+    <rect x="82" y="25" width="104" height="18" rx="3" class="panel"/>
+    <rect x="78" y="68" width="111" height="18" class="sel"/>
+    <use href="#table" x="89" y="58"/><use href="#chip" transform="translate(256 55) scale(.8)"/>
+    <use href="#table" transform="translate(218 106) scale(.85 .7)"/>
+    <text y="198">来源、列表、详情按任务顺序排列</text>
+    <text y="218" class="label">保留可收起的详情，不照搬宿主面板层级。</text>
+  </g>
+  <g transform="translate(372 80)">
+    <text class="head">KiCad  /  符号选择</text>
+    <rect y="14" width="316" height="160" class="panel"/>
+    <rect x="10" y="23" width="296" height="22" class="panel" rx="3"/>
+    <text x="18" y="39" class="label">RP2040</text><path stroke="#c4cfdc" d="M158 52v120"/>
+    <use href="#table" transform="translate(16 61) scale(1.36 1.2)"/>
+    <rect x="10" y="85" width="138" height="20" class="sel"/>
+    <use href="#chip" transform="translate(235 110) scale(1.5)"/>
+    <text y="198">直接输入，按需显示列，就地核对符号</text>
+    <text y="218" class="label">优先键盘操作，不增加二次确认对话框。</text>
+  </g>
+  <g transform="translate(712 80)">
+    <text class="head">VS Code  /  工作区</text>
+    <rect y="14" width="316" height="160" class="panel"/>
+    <rect y="14" width="28" height="160" fill="#1d232b"/>
+    <path stroke="#b0bdcc" stroke-width="10" d="M9 32h10M9 56h10M9 80h10M9 156h10"/>
+    <rect y="47" width="3" height="18" fill="#85beff"/>
+    <rect x="28" y="14" width="86" height="160" fill="#f7f9fc"/>
+    <use href="#table" transform="translate(40 30) scale(.68 1.5)"/>
+    <path stroke="#c4cfdc" d="M114 14v160M114 42h202M214 42v132"/>
+    <rect x="116" y="14" width="64" height="2" class="accent"/>
+    <use href="#table" transform="translate(126 60) scale(.84 1.2)"/>
+    <use href="#table" transform="translate(224 60) scale(.84 1.2)"/>
+    <text y="198">全局切换留在侧边，选择不打断工作区</text>
+    <text y="218" class="label">保留图标下方文字，不做多层级侧栏。</text>
+  </g>
+  <g transform="translate(32 326)">
+    <rect width="996" height="118" class="panel"/>
+    <g transform="translate(20 20)">
+      <text class="label" y="10">界面色  /  图层独立</text>
+      <path stroke-width="26" stroke="#182535" d="M0 41h60"/><path stroke-width="26" stroke="#526479" d="M68 41h60"/>
+      <path stroke-width="26" stroke="#0f62bd" d="M136 41h60"/><path stroke-width="26" stroke="#dbebff" d="M204 41h60"/>
+      <text y="75" class="label">正文　　　　辅助　　　　操作　　　　选择</text>
+    </g>
+    <g transform="translate(336 28)">
+      <text class="title" y="8">RP2040</text><text y="35">C2040 · Raspberry Pi</text><text class="label" y="60">LQFN-56  /  7 × 7 mm</text>
+    </g>
+    <g transform="translate(584 30)">
+      <rect width="220" height="36" rx="4" class="panel"/><text x="12" y="23">LQFN-56_7x7</text>
+      <path d="M195 16l5 5 5-5" class="wire"/>
+      <rect x="232" width="152" height="36" rx="4" class="accent"/><text style="fill:#fff" x="308" y="23" text-anchor="middle">放置到 Capture</text>
+      <text y="60" class="label">4 DIP 基准 · 底栏固定 · 当前目标决定主操作</text>
+    </g>
+  </g>
+</svg>

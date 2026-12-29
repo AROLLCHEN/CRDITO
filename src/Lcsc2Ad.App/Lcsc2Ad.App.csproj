@@ -8,18 +8,23 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>Assets\Crdito.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WPF owns Main; the WinForms template's ApplicationConfiguration.Initialize
+         never runs. Set awareness in the manifest before WPF creates any HWND. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <Product>CRDITO</Product>
     <Company>AROLLCHEN</Company>
     <Description>嘉立创器件库与 Altium Designer 的本地桥接工具</Description>
     <Copyright>Copyright (c) 2026 AROLLCHEN. All rights reserved.</Copyright>
     <LegalTrademarks>CRDITO is an independent product. Third-party names and marks belong to their respective owners.</LegalTrademarks>
-    <Version>1.0.13</Version>
-    <AssemblyVersion>1.0.13.0</AssemblyVersion>
-    <FileVersion>1.0.13.0</FileVersion>
+    <Version>1.0.14</Version>
+    <AssemblyVersion>1.0.14.0</AssemblyVersion>
+    <FileVersion>1.0.14.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <None Remove="Assets\Crdito.ico" />
+    <EmbeddedResource Include="Cadence\crditoPlacement.tcl" LogicalName="CRDITO.Capture.tcl"/>
     <Resource Include="Assets\Crdito.ico" />
     <Using Remove="System.Drawing" />
     <Using Remove="System.Windows.Forms" />
@@ -51,6 +56,17 @@
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
   </ItemGroup>
+
+  <!-- OCCSharp's native resolver requires its NuGet subdirectory. Keep one
+       copy rather than publishing flattened files and copying them again. -->
+  <Target Name="LayoutOcctRuntime" AfterTargets="ComputeFilesToPublish" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <ItemGroup>
+      <ResolvedFileToPublish Update="@(ResolvedFileToPublish)"
+          Condition="'%(ResolvedFileToPublish.NuGetPackageId)' == 'OCCSharp' and '%(ResolvedFileToPublish.AssetType)' == 'native'">
+        <RelativePath>runtimes\win-x64\native\%(Filename)%(Extension)</RelativePath>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <Content Include="..\Lcsc2Ad.Ipc\Config\footprint-name-compatibility.json"

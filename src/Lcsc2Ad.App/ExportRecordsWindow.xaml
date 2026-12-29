@@ -1,0 +1,53 @@
+<Window x:Class="Lcsc2Ad.App.ExportRecordsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="900" Height="480" MinWidth="730" MinHeight="360"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True"
+        FontSize="13" FontFamily="Segoe UI, Microsoft YaHei UI"
+        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}">
+    <Window.Resources>
+        <Style x:Key="RecordText" TargetType="TextBlock">
+            <Setter Property="Margin" Value="8,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <Style.Triggers>
+                <Trigger Property="Text" Value="默认">
+                    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+    <Border Padding="12" Background="{DynamicResource WindowBrush}">
+    <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+            <StackPanel x:Name="Search" Orientation="Horizontal" DockPanel.Dock="Right">
+                <TextBox x:Name="Term" Width="240" ToolTip="按编号、文件或目录筛选" KeyDown="Term_KeyDown"/>
+                <Button Click="Search_Click" Margin="6,0,0,0" Content="查找"/>
+            </StackPanel>
+            <TextBlock x:Name="Help" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+        </DockPanel>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+            <Button x:Name="Apply" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Click="Apply_Click"/>
+            <Button DockPanel.Dock="Right" Margin="0,0,8,0" IsCancel="True" Content="取消"/>
+            <Button DockPanel.Dock="Right" x:Name="Browse" Content="打开目录" Margin="0,0,8,0" Click="Browse_Click"/>
+            <StackPanel x:Name="Pages" Orientation="Horizontal">
+                <Button x:Name="Prev" Content="上一页" Click="Previous_Click"/>
+                <TextBlock x:Name="PageLabel" Margin="12,0" VerticalAlignment="Center"/>
+                <Button x:Name="Next" Content="下一页" Click="Next_Click"/>
+            </StackPanel>
+            <TextBlock x:Name="CountLabel" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+        </DockPanel>
+        <Border Style="{StaticResource WorkspacePane}">
+            <Grid>
+                <DataGrid x:Name="Rows" HeadersVisibility="Column" AutoGenerateColumns="False" RowHeight="36"
+                          GridLinesVisibility="Horizontal" ClipboardCopyMode="ExcludeHeader"
+                          SelectionUnit="FullRow" SelectionChanged="Selection_Changed" CanUserAddRows="False"
+                          CanUserDeleteRows="False" CanUserResizeRows="False" FrozenColumnCount="1" BorderThickness="0"/>
+                <TextBlock x:Name="Empty" Text="没有导出记录" Visibility="Collapsed"
+                           Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+            </Grid>
+        </Border>
+    </DockPanel>
+    </Border>
+</Window>

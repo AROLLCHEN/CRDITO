@@ -77,7 +77,8 @@ public static class NpnpDirectLibraryExporter
         string? componentName = null,
         string? footprintName = null,
         AltiumSchematicDisplayOptions? schematicDisplay = null,
-        string? linkedPcbLibraryFileName = null)
+        string? linkedPcbLibraryFileName = null,
+        string? existingPcbLibrary = null)
     {
         ArgumentNullException.ThrowIfNull(component);
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
@@ -103,6 +104,9 @@ public static class NpnpDirectLibraryExporter
         var linkedPcbLibraryFile = ResolveLinkedPcbLibraryFileName(linkedPcbLibraryFileName);
         var sourceMode = !string.IsNullOrWhiteSpace(symbolSourcePath) ||
                          !string.IsNullOrWhiteSpace(footprintSourcePath);
+        if (existingPcbLibrary != null && (!sourceMode || string.IsNullOrWhiteSpace(footprintName)
+            || !File.Exists(existingPcbLibrary) || stepPath != null))
+            throw new InvalidDataException("请重新选择已有封装库，不能同时使用在线 STEP。");
         schematicDisplay ??= new AltiumSchematicDisplayOptions();
         if (sourceMode &&
             (string.IsNullOrWhiteSpace(symbolSourcePath) || !File.Exists(symbolSourcePath) ||
@@ -122,7 +126,7 @@ public static class NpnpDirectLibraryExporter
                 var metadataPath = Path.Combine(staging, "schlib-metadata.json");
                 await File.WriteAllTextAsync(
                     metadataPath,
-                    JsonSerializer.Serialize(AltiumComponentMetadata.BuildParameters(component)),
+                    JsonSerializer.Serialize(AltiumComponentMetadata.BuildParameters(component, display: schematicDisplay)),
                     cancellationToken).ConfigureAwait(false);
                 string[] schArguments =
                     [
@@ -139,6 +143,36 @@ public static class NpnpDirectLibraryExporter
                         "--output", staging, "--force"
                     ];
                 (string Output, string Error) schResult = ("", "");
+                if (existingPcbLibrary != null)
+                {
+                    // Extract the native pattern, including its own model streams. Never
+                    // regenerate the online geometry under a user-selected library name.
+                    var backend = ResolveBackendPath();
+                    await RunBackendAsync(backend, staging, schArguments, cancellationToken).ConfigureAwait(false);
+                    var single = Directory.CreateDirectory(Path.Combine(staging, "selected")).FullName;
+                    var sch = Path.Combine(single, "selected.SchLib");
+                    var pcb = Path.Combine(single, "selected.PcbLib");
+                    await RunBackendAsync(backend, staging, [
+                        "merge-local", "--incoming-schlib", Directory.GetFiles(staging, "*.SchLib").Single(),
+                        "--incoming-pcblib", Path.GetFullPath(existingPcbLibrary),
+                        "--select-symbol=" + resolvedComponentName, "--select-footprint=" + resolvedFootprintName,
+                        "--output-schlib", sch, "--output-pcblib", pcb
+                    ], cancellationToken).ConfigureAwait(false);
+                    var verified = ValidateLibraries(component, sch, pcb, resolvedComponentName,
+                        resolvedFootprintName, linkedPcbLibraryFile, selectedPattern: true);
+                    var report = Path.Combine(single, "selected.validation.txt");
+                    await File.WriteAllTextAsync(report,
+                        $"backend=npnp-selected\npins={verified.PinCount}\npads={verified.PadCount}\npassed=true\n",
+                        cancellationToken).ConfigureAwait(false);
+                    // This path is only used with a fresh placement staging directory.
+                    string Publish(string file)
+                    {
+                        var target = Path.Combine(destination, Path.GetFileName(file));
+                        File.Move(file, target);
+                        return target;
+                    }
+                    return new(Publish(sch), Publish(pcb), Publish(report), verified.PinCount, verified.PadCount);
+                }
 
                 var pcbArguments = new List<string>
                 {
@@ -392,7 +426,7 @@ public static class NpnpDirectLibraryExporter
         string pcbLibPath,
         string expectedComponentName,
         string expectedFootprintName,
-        string expectedPcbLibraryFile)
+        string expectedPcbLibraryFile, bool selectedPattern = false)
     {
         using var schInput = File.OpenRead(schLibPath);
         var schLibrary = new SchLibReader().Read(schInput);
@@ -452,7 +486,7 @@ public static class NpnpDirectLibraryExporter
                                        pcbLibPath,
                                        "Parameters",
                                        "PATTERN");
-        if (footprints.Length == 0 && expectedFootprintName.Any(character => character > 0x7f))
+        if (!selectedPattern && footprints.Length == 0 && expectedFootprintName.Any(character => character > 0x7f))
         {
             ValidateNativeUnicodeFootprintStorage(
                 pcbLibPath,
@@ -469,7 +503,15 @@ public static class NpnpDirectLibraryExporter
         {
             throw new InvalidDataException($"PcbLib 封装名称不一致：预期 {expectedFootprintName}，实际 {footprint.Name}。");
         }
-        AltiumLibraryExporter.ValidatePads(source.Footprint!, footprint.Pads.Cast<PcbPad>().ToArray());
+        if (selectedPattern)
+        {
+            var pins = source.Symbol.Pins.Select(p => p.Number.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var pads = footprint.Pads.Cast<PcbPad>().Select(p => p.Designator?.Trim() ?? "")
+                .Where(n => n.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (pins.Count == 0 || !pins.SetEquals(pads))
+                throw new InvalidDataException($"封装 {expectedFootprintName} 的焊盘编号与符号不匹配。缺少：{string.Join(", ", pins.Except(pads, pins.Comparer).Take(8))}；多出：{string.Join(", ", pads.Except(pins, pins.Comparer).Take(8))}。");
+        }
+        else AltiumLibraryExporter.ValidatePads(source.Footprint!, footprint.Pads.Cast<PcbPad>().ToArray());
         return (schematic.Pins.Count, footprint.Pads.Count, schematic.PartCount);
     }
 

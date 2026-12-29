@@ -361,9 +361,16 @@ pub fn export_schlib_from_source_file_with_footprint(
             value: value.clone(),
         });
     }
+    // The desktop resolves the display string per device. A hidden parameter
+    // named Comment is not the visible SchLib Comment field.
+    let comment = parameters
+        .iter()
+        .position(|parameter| parameter.name == "Comment")
+        .map(|index| parameters.remove(index).value);
     let metadata = SchlibMetadata {
         parameters,
         description,
+        comment,
         show_designator,
         show_comment,
         show_pin_names,

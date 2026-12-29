@@ -28,9 +28,9 @@ internal static class StepMaterialMeshImporter
     private static readonly Color BodyColor = Color.FromRgb(45, 48, 54);
     private static readonly Color MetalColor = Color.FromRgb(214, 219, 228);
 
-    public static StepMaterialModel Import(string path)
+    public static StepMaterialModel Import(string path, string? contentHash = null)
     {
-        var loaded = StepMeshCache.LoadOrCreate(path, ParallelStepMeshReader.Read);
+        var loaded = StepMeshCache.LoadOrCreate(path, ParallelStepMeshReader.Read, contentHash);
         if (loaded.Meshes.Count == 0)
         {
             throw new InvalidDataException("STEP 文件没有有效的三角网格。");

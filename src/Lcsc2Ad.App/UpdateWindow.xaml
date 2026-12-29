@@ -1,6 +1,7 @@
 <Window x:Class="Lcsc2Ad.App.UpdateWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="clr-namespace:Lcsc2Ad.App"
         Title="CRDITO 更新" Width="580" Height="470" MinWidth="520" MinHeight="420"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}"
@@ -43,8 +44,11 @@
                      Background="{DynamicResource SurfaceBrush}" Padding="12" />
             <StackPanel x:Name="ProgressPanel" Grid.Row="2" Margin="0,14,0,0" Visibility="Collapsed">
                 <Grid>
-                    <TextBlock x:Name="DownloadStatusText" Text="正在准备下载…" />
-                    <TextBlock x:Name="DownloadSizeText" HorizontalAlignment="Right" Foreground="{DynamicResource MutedBrush}" />
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <local:NoticeLine x:Name="DownloadStatusTextLine" Kind="Busy">
+                        <TextBlock x:Name="DownloadStatusText" Text="正在准备下载…" />
+                    </local:NoticeLine>
+                    <TextBlock x:Name="DownloadSizeText" Grid.Column="1" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
                 </Grid>
                 <ProgressBar x:Name="DownloadProgressBar" Height="7" Margin="0,8,0,0" Minimum="0" Maximum="100" />
             </StackPanel>
@@ -53,8 +57,11 @@
         <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="0,1,0,0" Padding="22,12">
             <Grid>
-                <TextBlock x:Name="IntegrityStatusText" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <local:NoticeLine x:Name="IntegrityStatusTextLine" Margin="0,0,10,0">
+                    <TextBlock x:Name="IntegrityStatusText" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+                </local:NoticeLine>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="ReleasePageButton" Content="查看发布页" Click="ReleasePageButton_OnClick" Margin="0,0,8,0" />
                     <Button x:Name="CancelButton" Content="稍后" Click="CancelButton_OnClick" Margin="0,0,8,0" />
                     <Button x:Name="InstallButton" Content="下载并安装" Style="{StaticResource PrimaryButton}"

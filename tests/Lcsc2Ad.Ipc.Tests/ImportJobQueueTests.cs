@@ -3,6 +3,7 @@ using Lcsc2Ad.Ipc;
 using Lcsc2Ad.Persistence;
 using Lcsc2Ad.Providers.Models;
 using Lcsc2Ad.Core.Versioning;
+using Lcsc2Ad.Core.Models;
 
 namespace Lcsc2Ad.Ipc.Tests;
 
@@ -144,6 +145,98 @@ public sealed class ImportJobQueueTests : IDisposable
     }
 
     [Fact]
+    public async Task PublishedPair_RecreatedFilesCannotReuseStaleCacheOrReceipt()
+    {
+        var paths = new AppDataPaths(_root);
+        var part = MockComponentFactory.Create0603Resistor();
+        var writer = CreateWriter(paths);
+        await writer.CreatePendingAsync(part);
+        var fixture = CreateQueue(paths);
+        var job = Assert.IsType<string>(await fixture.ClaimNextAsync());
+        await fixture.CompleteAsync(job, await CreateStagedOutputAsync(job, "different library at the same path"));
+        var queue = new ImportJobQueue(paths);
+        Assert.Null(await queue.FindPublishedLibrariesAsync(part));
+
+        await writer.CreatePendingAsync(part, new ImportJobOptions
+        {
+            ExistingComponent = part, PlaceSchematicAfterImport = true, ReusePublishedLibraries = true
+        });
+        var reuse = Assert.IsType<string>(await queue.ClaimNextPlacementAsync());
+        await Assert.ThrowsAsync<InvalidDataException>(() => queue.CompleteExistingAsync(
+            reuse, paths.UnifiedSchematicLibrary, paths.UnifiedPcbLibrary));
+        Assert.True(Directory.Exists(reuse));
+    }
+
+    [Fact]
+    public async Task FindPublishedLibraries_PreservesVerifiedCacheAcrossCleanupAndRejectsChangedModels()
+    {
+        var paths = new AppDataPaths(_root);
+        var part = MockComponentFactory.Create0603Resistor();
+        await CreateWriter(paths).CreatePendingAsync(part);
+        var queue = CreateQueue(paths);
+        var job = Assert.IsType<string>(await queue.ClaimNextAsync());
+        await queue.CompleteAsync(job, await CreateStagedOutputAsync(job, "verified"));
+        await queue.ClearAllAsync();
+        Directory.Delete(paths.JobsCompleted);
+        var pair = Assert.IsType<UnifiedAltiumLibraryPaths>(await queue.FindPublishedLibrariesAsync(part));
+        Assert.Equal(paths.UnifiedSchematicLibrary, pair.SchematicLibraryPath);
+        Assert.Null(await queue.FindPublishedLibrariesAsync(part with { PackageName = "SOT-89" }));
+        Assert.Null(await queue.FindPublishedLibrariesAsync(part with
+        {
+            Parameters = new Dictionary<string,string>(part.Parameters) { ["LCSC2AD Schematic Display"] = "other" }
+        }));
+        await File.WriteAllTextAsync(pair.PcbLibraryPath, "");
+        Assert.Null(await queue.FindPublishedLibrariesAsync(part));
+    }
+
+    [Fact]
+    public async Task ChangingDisplayInvalidatesOldProfileEvenWhenBothJobsShareOneLibrary()
+    {
+        var paths = new AppDataPaths(_root);
+        var queue = CreateQueue(paths);
+        var part = MockComponentFactory.Create0603Resistor();
+        var settings = new AltiumSchematicDisplayOptions { ShowComment = true, ShowPinNames = false, ShowPinNumbers = false };
+        ComponentRecord Profile(AltiumSchematicDisplayOptions p) => part with
+        {
+            Parameters = new Dictionary<string,string> { [AltiumSchematicDisplayOptions.ProfileParameter] = p.ToProfileKey() }
+        };
+        var automatic = Profile(settings);
+        var manual = Profile(settings with { ShowPinNumbers = true });
+        foreach (var version in new[] { automatic, manual, automatic })
+        {
+            Assert.Null(await queue.FindPublishedLibrariesAsync(version));
+            var path = await CreateWriter(paths).CreatePendingAsync(version);
+            Assert.Contains("DISPLAY\t1\t1\t0\t" + (version == manual ? "1" : "0"),
+                await File.ReadAllLinesAsync(Path.Combine(path, AltiumBridgeSerializer.FileName)));
+            var job = Assert.IsType<string>(await queue.ClaimNextAsync());
+            await queue.CompleteAsync(job, await CreateStagedOutputAsync(job, "profile"));
+            Assert.NotNull(await queue.FindPublishedLibrariesAsync(version));
+        }
+    }
+
+    [Fact]
+    public async Task FindPublishedLibraries_LegacyFallbackRequiresCompletedReceiptAndMatchingPair()
+    {
+        var paths = new AppDataPaths(_root);
+        var part = MockComponentFactory.Create0603Resistor();
+        await CreateWriter(paths).CreatePendingAsync(part);
+        var queue = CreateQueue(paths);
+        var job = Assert.IsType<string>(await queue.ClaimNextAsync());
+        var done = await queue.CompleteAsync(job, await CreateStagedOutputAsync(job, "legacy"));
+        await File.WriteAllTextAsync(Assert.Single(Directory.GetFiles(paths.PlacementLibraryCache)), "{");
+        Assert.NotNull(await queue.FindPublishedLibrariesAsync(part));
+        var receipt = Path.Combine(done, "result.json");
+        var original = await File.ReadAllTextAsync(receipt);
+        await File.WriteAllTextAsync(receipt, original.Replace("\"completed\"", "\"failed\""));
+        Assert.Null(await queue.FindPublishedLibrariesAsync(part));
+        await File.WriteAllTextAsync(receipt, "{}");
+        Assert.Null(await queue.FindPublishedLibrariesAsync(part));
+        await File.WriteAllTextAsync(receipt, original);
+        File.Delete(paths.UnifiedPcbLibrary);
+        Assert.Null(await queue.FindPublishedLibrariesAsync(part));
+    }
+
+    [Fact]
     public async Task StagePrebuilt_CopiesVerifiedJobLibrariesToCanonicalNames()
     {
         var paths = new AppDataPaths(_root);
@@ -221,7 +314,8 @@ public sealed class ImportJobQueueTests : IDisposable
             {
                 ExistingComponent = component,
                 PlaceSchematicAfterImport = true,
-                ReusePublishedLibraries = true
+                ReusePublishedLibraries = true,
+                PublishedFootprint = "Shared-R0603"
             });
         var reuseProcessing = Assert.IsType<string>(await queue.ClaimNextPlacementAsync());
         var completed = await queue.CompleteExistingAsync(reuseProcessing, schematic, pcb);
@@ -231,6 +325,8 @@ public sealed class ImportJobQueueTests : IDisposable
         using var receipt = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(completed, "result.json")));
         Assert.Equal("completed", receipt.RootElement.GetProperty("state").GetString());
         Assert.Equal("IMPORT_IDENTICAL", receipt.RootElement.GetProperty("errorCode").GetString());
+        Assert.Equal("Shared-R0603", receipt.RootElement.GetProperty("resolvedFootprint").GetString());
+        Assert.Equal("Shared-R0603", (await queue.FindPublishedLibrariesAsync(component))?.ResolvedFootprint);
         Assert.Equal(schematic, receipt.RootElement.GetProperty("schematicLibraryPath").GetString());
         Assert.Equal(pcb, receipt.RootElement.GetProperty("pcbLibraryPath").GetString());
     }
@@ -427,13 +523,21 @@ public sealed class ImportJobQueueTests : IDisposable
 
     private sealed class TestUnifiedLibraryMerger : IUnifiedAltiumLibraryMerger
     {
+        public bool ContainsPlacement(string schematic, string pcb, string symbol, string footprint, string? sourceHash) =>
+            File.Exists(schematic) && File.Exists(pcb);
+
         public async Task<UnifiedAltiumLibraryPaths> MergeAsync(
             string libraryDirectory,
             string incomingSchematicLibraryPath,
             string incomingPcbLibraryPath,
             bool replaceExisting,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default, LibrarySelection? selection = null)
         {
+            if (selection != null)
+            {
+                Assert.False(string.IsNullOrWhiteSpace(selection.Symbol));
+                Assert.False(string.IsNullOrWhiteSpace(selection.Footprint));
+            }
             Directory.CreateDirectory(libraryDirectory);
             var schematic = Path.Combine(libraryDirectory, "LCSC2AD.SchLib");
             var pcb = Path.Combine(libraryDirectory, "LCSC2AD.PcbLib");

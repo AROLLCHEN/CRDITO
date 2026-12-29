@@ -17,7 +17,7 @@ const DEFAULT_GRAPHIC_WIDTH_MM: f64 = 0.05;
 const CIRCLE_SEGMENTS: usize = 32;
 const PATH_ARC_SEGMENT_DEGREES: f64 = 10.0;
 const ROUNDED_RECT_CORNER_SEGMENTS: usize = 8;
-const DEFAULT_CORNER_RADIUS_PERCENTAGE: u8 = 25;
+pub(crate) const DEFAULT_CORNER_RADIUS_PERCENTAGE: u8 = 25;
 const MIN_COMPONENT_BODY_HEIGHT_MM: f64 = 0.2;
 const CUSTOM_PAD_HOTSPOT_UNITS: f64 = 2.3792;
 const DEFAULT_PAD_SOLDER_MASK_EXPANSION_MIL: f64 = 1.969;
@@ -628,6 +628,7 @@ pub fn build_pcblib_from_payload_with_model(
             });
         }
     }
+    coalesce_overlay(&mut component.tracks);
     let custom_copper_region_start = component.pads.len()
         + component.tracks.len()
         + component.arcs.len()
@@ -1055,6 +1056,41 @@ fn coord_from_easy_units(x: f64, y: f64) -> CoordPoint {
 fn raw_point_to_coord(point: RawPoint) -> CoordPoint {
     coord_from_easy_units(point.x, point.y)
 }
+// Some packages contain both an outline and partial copies of the same
+// strokes. Merge only exact axis-aligned overlaps; never bridge a clearance.
+fn coalesce_overlay(tracks: &mut Vec<PcbTrack>) {
+    let mut runs = Vec::new();
+    for (index, t) in tracks.iter().enumerate() {
+        if !matches!(t.layer, LAYER_TOP_OVERLAY | LAYER_BOTTOM_OVERLAY) { continue; }
+        let vertical = t.start.x == t.end.x;
+        let (fixed, a, b) = if vertical {
+            (t.start.x, t.start.y, t.end.y)
+        } else if t.start.y == t.end.y {
+            (t.start.y, t.start.x, t.end.x)
+        } else { continue };
+        runs.push(((t.layer, t.width_raw, vertical, fixed), a.min(b), a.max(b), index));
+    }
+    runs.sort_unstable();
+    let mut removed = vec![false; tracks.len()];
+    let mut iter = runs.into_iter().peekable();
+    while let Some((key, start, mut end, index)) = iter.next() {
+        let mut merged = false;
+        while let Some(&(_, _, next, other)) = iter.peek().filter(|(k, low, _, _)| *k == key && *low <= end) {
+            end = end.max(next);
+            removed[other] = true;
+            merged = true;
+            iter.next();
+        }
+        if merged {
+            let t = &mut tracks[index];
+            if key.2 { t.start.y = start; t.end.y = end; }
+            else { t.start.x = start; t.end.x = end; }
+        }
+    }
+    let mut removed = removed.into_iter();
+    tracks.retain(|_| !removed.next().unwrap());
+}
+
 fn resolve_graphic_width_raw(width: f64) -> i32 {
     let raw = raw_from_easy_units(width);
     if raw != 0 {

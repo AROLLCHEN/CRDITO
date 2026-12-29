@@ -1,0 +1,36 @@
+<Window x:Class="Lcsc2Ad.App.BasicPartsWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="clr-namespace:Lcsc2Ad.App"
+ Title="基础元器件" Width="760" Height="650" MinWidth="715" MinHeight="460"
+ ShowInTaskbar="False" UseLayoutRounding="True" WindowStartupLocation="CenterOwner"
+ FontSize="13" FontFamily="Segoe UI, Microsoft YaHei UI"
+ Foreground="{DynamicResource TextBrush}" Background="{DynamicResource WindowBrush}">
+ <DockPanel Margin="16">
+  <StackPanel DockPanel.Dock="Top">
+   <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="17" TextTrimming="CharacterEllipsis"/>
+   <TextBlock x:Name="Description" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,5,0,10"/>
+   <DockPanel Margin="0,0,0,8">
+    <Button DockPanel.Dock="Right" x:Name="Clear" Content="清空" Style="{StaticResource QuietButton}" Click="Clear_Click"/>
+    <Button DockPanel.Dock="Right" x:Name="All" Content="全选" Style="{StaticResource QuietButton}" Click="All_Click"/>
+    <CheckBox x:Name="Include" Content="同时加入基础元器件" VerticalAlignment="Center" Click="Include_Click"/>
+   </DockPanel>
+  </StackPanel>
+  <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+   <Button x:Name="Confirm" Content="加入本地库" DockPanel.Dock="Right" MinWidth="106" IsDefault="True"
+           Style="{StaticResource PrimaryButton}" Click="Confirm_Click"/>
+   <Button x:Name="Cancel" Content="取消" DockPanel.Dock="Right" Margin="0,0,8,0" Click="Cancel_Click" IsCancel="True"/>
+   <local:NoticeLine x:Name="SummaryLine">
+       <TextBlock x:Name="Summary" VerticalAlignment="Center" TextWrapping="Wrap"/>
+   </local:NoticeLine>
+  </DockPanel>
+  <TextBox x:Name="Errors" DockPanel.Dock="Bottom" Visibility="Collapsed" IsReadOnly="True" MaxHeight="90"
+           VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" Margin="0,8,0,0"/>
+  <ProgressBar x:Name="Progress" DockPanel.Dock="Bottom" Height="4" Margin="0,8,0,0" Visibility="Collapsed"/>
+  <Border Style="{StaticResource WorkspacePane}">
+   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel x:Name="Groups" Margin="10,0,10,10"/>
+   </ScrollViewer>
+  </Border>
+ </DockPanel>
+</Window>

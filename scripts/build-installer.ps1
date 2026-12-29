@@ -1,6 +1,7 @@
 param(
     [ValidateSet('Debug', 'Release')]
-    [string]$Configuration = 'Release'
+    [string]$Configuration = 'Release',
+    [switch]$StageOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -60,7 +61,7 @@ dotnet publish (Join-Path $workspaceRoot 'src\Lcsc2Ad.App\Lcsc2Ad.App.csproj') `
     --runtime win-x64 `
     --self-contained true `
     --output $appOutput `
-    -p:PublishReadyToRun=true
+    -p:DebugType=None -p:DebugSymbols=false
 if ($LASTEXITCODE -ne 0) { throw 'Application publish failed.' }
 Assert-FileExists -Path (Join-Path $appOutput 'Lcsc2Ad.App.exe')
 Assert-FileExists -Path (Join-Path $appOutput 'crdito-pcb.exe')
@@ -73,14 +74,14 @@ Assert-FileExists -Path (Join-Path $appOutput 'coreclr.dll')
 # the exact backend selected by NpnpDirectLibraryExporter at runtime.
 $npnpSource = Join-Path $workspaceRoot 'external\npnp\target\release\npnp.exe'
 $npnpDestination = Join-Path $appOutput 'npnp.exe'
-if (-not (Test-Path -LiteralPath $npnpSource -PathType Leaf)) {
+if (Test-Path -LiteralPath (Join-Path $workspaceRoot 'external\npnp\Cargo.toml')) {
     $cargo = Get-Command cargo -ErrorAction SilentlyContinue
     if (-not $cargo) {
         throw 'Rust cargo was not found and the npnp backend must be built.'
     }
 
     & $cargo.Source build `
-        --release `
+        --release --locked --bin npnp `
         --manifest-path (Join-Path $workspaceRoot 'external\npnp\Cargo.toml')
     if ($LASTEXITCODE -ne 0) { throw 'npnp release build failed.' }
 }
@@ -90,41 +91,17 @@ if (-not (Test-Path -LiteralPath $npnpDestination -PathType Leaf)) {
     throw 'npnp backend was not included in the application publish output.'
 }
 
-# OCCSharp 7.8 resolves its P/Invoke libraries from this exact NuGet runtime
-# subdirectory. Self-contained publish flattens native assets into the output
-# root, so restore the package layout before Inno Setup collects the files.
-$appAssetsPath = Join-Path $workspaceRoot 'src\Lcsc2Ad.App\obj\project.assets.json'
-$appAssets = Get-Content -LiteralPath $appAssetsPath -Raw | ConvertFrom-Json
-$occLibrary = $appAssets.libraries.PSObject.Properties |
-    Where-Object { $_.Name -like 'OCCSharp/*' } |
-    Select-Object -First 1
-if (-not $occLibrary) { throw 'OCCSharp package was not found in project.assets.json.' }
-
-$occVersion = $occLibrary.Name.Split('/', 2)[1]
-$globalPackagesOutput = (& dotnet nuget locals global-packages --list | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or -not $globalPackagesOutput.Contains(':')) {
-    throw 'Unable to resolve the NuGet global-packages directory.'
+$native = Join-Path $appOutput 'runtimes\win-x64\native'
+Assert-FileExists -Path (Join-Path $native 'OCCSTKXSBase.dll')
+if (Test-Path -LiteralPath (Join-Path $appOutput 'OCCSTKXSBase.dll')) {
+    throw 'Duplicate OCCT native payload in application root.'
 }
-
-$globalPackagesRoot = $globalPackagesOutput.Substring($globalPackagesOutput.IndexOf(':') + 1).Trim()
-$occNativeSource = Join-Path $globalPackagesRoot "occsharp\$occVersion\runtimes\win-x64\native"
-$occNativeDestination = Join-Path $appOutput 'runtimes\win-x64\native'
-if (-not (Test-Path -LiteralPath (Join-Path $occNativeSource 'OCCSTKXSBase.dll'))) {
-    throw "OCCSharp native runtime is incomplete: $occNativeSource"
-}
-
-New-Item -ItemType Directory -Path $occNativeDestination -Force | Out-Null
-Copy-Item -Path (Join-Path $occNativeSource '*') -Destination $occNativeDestination -Recurse -Force
-if (-not (Test-Path -LiteralPath (Join-Path $occNativeDestination 'OCCSTKXSBase.dll'))) {
-    throw 'OCCSharp native runtime layout was not preserved in publish output.'
-}
-
 dotnet publish (Join-Path $workspaceRoot 'src\Lcsc2Ad.BridgeHost\Lcsc2Ad.BridgeHost.csproj') `
     --configuration $Configuration `
     --runtime win-x64 `
     --self-contained true `
     --output $bridgeOutput `
-    -p:PublishReadyToRun=true
+    -p:DebugType=None -p:DebugSymbols=false
 if ($LASTEXITCODE -ne 0) { throw 'BridgeHost publish failed.' }
 Assert-FileExists -Path (Join-Path $bridgeOutput 'Lcsc2Ad.BridgeHost.exe')
 Assert-FileExists -Path (Join-Path $bridgeOutput 'hostfxr.dll')
@@ -154,6 +131,12 @@ foreach ($fileName in $adExtensionFiles) {
     Assert-FileExists -Path (Join-Path $adExtensionOutput $fileName)
 }
 
+if ($StageOnly) {
+    foreach ($bridgeScript in @('LCSC2ADBridge.pas', 'LCSC2ADBridge.PrjScr')) {
+        Copy-Item -LiteralPath (Join-Path $workspaceRoot "altium\LCSC2ADBridge\$bridgeScript") -Destination $bridgeOutput -Force
+    }
+    return
+}
 if (-not (Test-MicrosoftSignature -Path $vcRedistPath)) {
     if (Test-Path -LiteralPath $vcRedistPath) {
         Remove-Item -LiteralPath $vcRedistPath -Force

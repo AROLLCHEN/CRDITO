@@ -112,6 +112,9 @@ public sealed class AtomicJobWriter
         {
             throw new InvalidOperationException("Published library paths require a published-library reuse job.");
         }
+        if (options.SelectedFootprint != null && (!options.PrebuiltLibrariesDirectlyValidated ||
+            !options.PlaceSchematicAfterImport || string.IsNullOrWhiteSpace(options.SelectedFootprint)))
+            throw new InvalidOperationException("手选封装仅适用于已校验的预生成放置库。");
         var libraryRoot = _libraryRoot;
         if (hasPublishedSchLib)
         {
@@ -168,16 +171,18 @@ public sealed class AtomicJobWriter
                 options.ConflictPolicy,
                 difference?.Changes);
 
-            await WriteJsonAsync(Path.Combine(temporaryDirectory, "component.json"), component, cancellationToken);
-            await WriteJsonAsync(Path.Combine(temporaryDirectory, "symbol.json"), component.Symbol, cancellationToken);
-            await WriteJsonAsync(Path.Combine(temporaryDirectory, "footprint.json"), component.Footprint, cancellationToken);
-            await WriteJsonAsync(Path.Combine(temporaryDirectory, "parameters.json"), component.Parameters, cancellationToken);
-            await WriteJsonAsync(Path.Combine(temporaryDirectory, "validation.json"), validation, cancellationToken);
-            await WriteJsonAsync(Path.Combine(temporaryDirectory, "manifest.json"), manifest, cancellationToken);
+            await Task.WhenAll(
+                WriteJsonAsync(Path.Combine(temporaryDirectory, "component.json"), component, cancellationToken),
+                WriteJsonAsync(Path.Combine(temporaryDirectory, "symbol.json"), component.Symbol, cancellationToken),
+                WriteJsonAsync(Path.Combine(temporaryDirectory, "footprint.json"), component.Footprint, cancellationToken),
+                WriteJsonAsync(Path.Combine(temporaryDirectory, "parameters.json"), component.Parameters, cancellationToken),
+                WriteJsonAsync(Path.Combine(temporaryDirectory, "validation.json"), validation, cancellationToken),
+                WriteJsonAsync(Path.Combine(temporaryDirectory, "manifest.json"), manifest, cancellationToken));
             if (hasPrebuiltSchLib)
             {
-                await CopyLibraryAsync(options.PrebuiltSchematicLibraryPath!, Path.Combine(temporaryDirectory, "prebuilt.SchLib"), cancellationToken);
-                await CopyLibraryAsync(options.PrebuiltPcbLibraryPath!, Path.Combine(temporaryDirectory, "prebuilt.PcbLib"), cancellationToken);
+                await Task.WhenAll(
+                    CopyLibraryAsync(options.PrebuiltSchematicLibraryPath!, Path.Combine(temporaryDirectory, "prebuilt.SchLib"), cancellationToken),
+                    CopyLibraryAsync(options.PrebuiltPcbLibraryPath!, Path.Combine(temporaryDirectory, "prebuilt.PcbLib"), cancellationToken));
                 if (options.PrebuiltLibrariesDirectlyValidated)
                 {
                     var report = await File.ReadAllTextAsync(options.PrebuiltValidationReportPath!, cancellationToken);
@@ -199,7 +204,8 @@ public sealed class AtomicJobWriter
                 options.ReusePublishedLibraries,
                 cancellationToken,
                 options.DeletePlacedComponentOnEscape,
-                options.ContinuousPlacement);
+                options.ContinuousPlacement, options.PublishedFootprint, options.CompactPlacementProcessId,
+                options.SelectedFootprint);
             await File.WriteAllTextAsync(
                 Path.Combine(temporaryDirectory, "preview-symbol.svg"),
                 SvgPreviewRenderer.RenderSymbol(component),
@@ -225,7 +231,12 @@ public sealed class AtomicJobWriter
                 .OrderBy(Path.GetFileName, StringComparer.Ordinal)
                 .ToDictionary(
                     file => Path.GetFileName(file) ?? throw new InvalidOperationException("任务文件名无效。"),
-                    file => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant(),
+                    file =>
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        using var stream = File.OpenRead(file);
+                        return Convert.ToHexStringLower(SHA256.HashData(stream));
+                    },
                     StringComparer.Ordinal);
             await WriteJsonAsync(Path.Combine(temporaryDirectory, "checksum.json"), checksums, cancellationToken);
 
@@ -238,6 +249,7 @@ public sealed class AtomicJobWriter
                     "ACTIVE\t" + DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) + Environment.NewLine,
                     cancellationToken);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(temporaryDirectory, pendingDirectory);
             return pendingDirectory;
         }

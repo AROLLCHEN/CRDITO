@@ -1,0 +1,33 @@
+<Window x:Class="Lcsc2Ad.App.CadenceFoldersWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="clr-namespace:Lcsc2Ad.App"
+ Title="Cadence · 关联封装目录" Width="660" Height="434" MinWidth="500" MinHeight="320"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True"
+ FontSize="13" FontFamily="Segoe UI, Microsoft YaHei UI"
+ Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}">
+ <DockPanel Margin="16">
+  <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+   <Button DockPanel.Dock="Right" Content="添加目录…" Click="Add_Click" Margin="12,0,0,0"/>
+   <StackPanel>
+    <TextBlock x:Name="Library" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+    <TextBlock Text="勾选此符号库使用的封装目录，包含子目录中的 DRA 和 PSM。" Foreground="{DynamicResource MutedBrush}"
+               TextWrapping="Wrap" Margin="0,5,0,0"/>
+   </StackPanel>
+  </DockPanel>
+  <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
+   <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" IsDefault="True" Content="保存关联" Click="Save_Click"/>
+   <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" Margin="8,0,8,0" MinWidth="70"/>
+   <local:NoticeLine><TextBlock x:Name="Summary" TextWrapping="Wrap"/></local:NoticeLine>
+  </DockPanel>
+  <Border Style="{StaticResource WorkspacePane}">
+   <Grid>
+    <TextBlock x:Name="Empty" Text="点击「添加目录…」可一次选择多个文件夹" HorizontalAlignment="Center"
+               Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <StackPanel x:Name="Rows" Margin="8"/>
+    </ScrollViewer>
+   </Grid>
+  </Border>
+ </DockPanel>
+</Window>

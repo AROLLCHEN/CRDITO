@@ -22,9 +22,9 @@ internal static class StepMeshCache
 
     public static StepMeshLoadResult LoadOrCreate(
         string stepPath,
-        Func<string, IReadOnlyList<StepSourceMesh>> factory)
+        Func<string, IReadOnlyList<StepSourceMesh>> factory, string? contentHash = null)
     {
-        var cachePath = GetCachePath(stepPath);
+        var cachePath = GetCachePath(contentHash ?? ContentHash(stepPath));
         if (File.Exists(cachePath))
         {
             try
@@ -42,10 +42,14 @@ internal static class StepMeshCache
         return new StepMeshLoadResult(meshes, FromCache: false);
     }
 
-    private static string GetCachePath(string stepPath)
+    internal static string ContentHash(string stepPath)
     {
         using var stream = File.OpenRead(stepPath);
-        var hash = Convert.ToHexString(SHA256.HashData(stream));
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+
+    private static string GetCachePath(string hash)
+    {
         var root = Environment.GetEnvironmentVariable("LCSC2AD_MESH_CACHE_ROOT");
         if (string.IsNullOrWhiteSpace(root))
         {

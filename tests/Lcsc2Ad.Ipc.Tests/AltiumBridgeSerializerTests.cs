@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Lcsc2Ad.Ipc;
 using Lcsc2Ad.Providers.Models;
 
@@ -7,6 +6,21 @@ namespace Lcsc2Ad.Ipc.Tests;
 public sealed class AltiumBridgeSerializerTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "Lcsc2Ad.Tests", Guid.NewGuid().ToString("N"));
+
+    [Theory]
+    [InlineData(true, 123, true)]
+    [InlineData(true, 0, false)]
+    [InlineData(false, 123, false)]
+    public async Task CompactGestureOnlyAppliesToExplicitPlacement(bool place, int target, bool expected)
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, AltiumBridgeSerializer.FileName);
+        await AltiumBridgeSerializer.WriteAsync(path, MockComponentFactory.Create0603Resistor(), _root,
+            Lcsc2Ad.Core.Versioning.ImportConflictPolicy.CreateNewVersion, place, false, compactPlacementProcessId: target);
+        var rows = await File.ReadAllLinesAsync(path);
+        Assert.Equal(expected, rows.Any(row => row.StartsWith("COMPACT_CANVAS\t", StringComparison.Ordinal)));
+        if (expected) Assert.Contains("COMPACT_CANVAS\t123", rows.Take(10));
+    }
 
     [Fact]
     public async Task WriteAsync_PreservesUnicodeAndEscapesRecordDelimiters()
@@ -127,7 +141,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         Assert.Equal(64, firstLibraryHash.Length);
         Assert.NotEqual(component.ContentHash, firstLibraryHash);
         Assert.Equal(firstLibraryHash, secondLibraryHash);
-        Assert.Equal("1.1.51", AltiumBridgeSerializer.LibraryGeneratorVersion);
+        Assert.Equal("1.1.52", AltiumBridgeSerializer.LibraryGeneratorVersion);
         Assert.Contains($"PARAM\tSource Model Hash\t{component.ContentHash}", firstLines);
         Assert.Contains($"PARAM\tLibrary Generator Version\t{AltiumBridgeSerializer.LibraryGeneratorVersion}", firstLines);
     }
@@ -163,7 +177,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         };
 
         var name = AltiumBridgeSerializer.GetFootprintName(component);
-        Assert.Matches("^Through-Hole-D8xL9mm-FP-[0-9a-f]{8}$", name);
+        Assert.Matches("^Through-Hole-D8xL9mm$", name);
         Assert.DoesNotContain(component.SourcePartId, name, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -177,7 +191,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
     {
         var component = MockComponentFactory.Create0603Resistor() with { PackageName = packageName };
 
-        Assert.Matches($"^{Regex.Escape(expected)}-FP-[0-9a-f]{{8}}$", AltiumBridgeSerializer.GetFootprintName(component));
+        Assert.Equal(expected, AltiumBridgeSerializer.GetFootprintName(component));
     }
 
     [Fact]
@@ -190,7 +204,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         Assert.Equal(first, second);
         Assert.StartsWith("SPECIAL-", first, StringComparison.Ordinal);
         Assert.Contains("-SOCKET-D5mm-", first, StringComparison.Ordinal);
-        Assert.Matches("-RC0603FR-0710KL-FP-[0-9a-f]{8}$", first);
+        Assert.Matches("-RC0603FR-0710KL$", first);
         Assert.DoesNotContain('异', first);
         Assert.DoesNotContain('形', first);
         Assert.DoesNotContain('座', first);
@@ -211,7 +225,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         };
 
         Assert.Matches(
-            "^Through-Hole-D10xL12.5mm-FP-[0-9a-f]{8}$",
+            "^Through-Hole-D10xL12.5mm$",
             AltiumBridgeSerializer.GetFootprintName(component));
     }
 
@@ -226,7 +240,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         };
 
         var name = AltiumBridgeSerializer.GetFootprintName(component);
-        Assert.Matches("^Through-Hole-HX-DC005B-FP-[0-9a-f]{8}$", name);
+        Assert.Matches("^Through-Hole-HX-DC005B$", name);
         Assert.DoesNotContain("C123456", name, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -241,7 +255,7 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         };
 
         Assert.Equal("RC0603-10K", AltiumBridgeSerializer.GetDesignItemId(component));
-        Assert.Matches("^0603-FP-[0-9a-f]{8}$", AltiumBridgeSerializer.GetFootprintName(component));
+        Assert.Matches("^0603$", AltiumBridgeSerializer.GetFootprintName(component));
     }
 
     [Fact]
@@ -252,11 +266,11 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
             PackageName = "LQFP-100(14x14)"
         };
 
-        Assert.Matches("^LQFP-100-14x14-FP-[0-9a-f]{8}$", AltiumBridgeSerializer.GetFootprintName(component));
+        Assert.Matches("^LQFP-100-14x14$", AltiumBridgeSerializer.GetFootprintName(component));
     }
 
     [Fact]
-    public void GetFootprintName_DistinguishesDifferentConnectorFootprintsWithTheSamePackageTitle()
+    public void GetFootprintName_UsesReadableTitleAndKeepsContentIdentitySeparate()
     {
         var first = MockComponentFactory.Create0603Resistor() with
         {
@@ -275,11 +289,34 @@ public sealed class AltiumBridgeSerializerTests : IDisposable
         var firstName = AltiumBridgeSerializer.GetFootprintName(first);
         var secondName = AltiumBridgeSerializer.GetFootprintName(second);
 
-        Assert.Matches("^Connector-FP-[0-9a-f]{8}$", firstName);
-        Assert.Matches("^Connector-FP-[0-9a-f]{8}$", secondName);
-        Assert.NotEqual(firstName, secondName);
+        Assert.Matches("^Connector$", firstName);
+        Assert.Matches("^Connector$", secondName);
+        Assert.Equal(firstName, secondName);
+        Assert.NotEqual(AltiumBridgeSerializer.ComputeLibraryContentHash(first.ContentHash),
+            AltiumBridgeSerializer.ComputeLibraryContentHash(second.ContentHash));
         Assert.DoesNotContain(first.SourcePartId, firstName, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(second.SourcePartId, secondName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SelectedFootprint_UsesExactLinkAndDoesNotReuseAutomaticIdentity()
+    {
+        Directory.CreateDirectory(_root);
+        var part = MockComponentFactory.Create0603Resistor();
+        var path = Path.Combine(_root, AltiumBridgeSerializer.FileName);
+        async Task<string[]> Payload(string? selected)
+        {
+            await AltiumBridgeSerializer.WriteAsync(path, part, _root,
+                Lcsc2Ad.Core.Versioning.ImportConflictPolicy.CreateNewVersion, true, true, true,
+                selectedFootprint: selected);
+            return await File.ReadAllLinesAsync(path);
+        }
+        var automatic = await Payload(null);
+        var manual = await Payload(AltiumBridgeSerializer.GetFootprintName(part));
+        Assert.NotEqual(automatic.Single(x => x.StartsWith("COMPONENT\t")), manual.Single(x => x.StartsWith("COMPONENT\t")));
+        var changed = await Payload("R_0402");
+        Assert.Equal("R_0402", changed.Single(x => x.StartsWith("TARGET\t")).Split('\t')[3]);
+        Assert.Equal("R_0402", changed.Single(x => x.StartsWith("FOOTPRINT\t")).Split('\t')[1]);
     }
 
     [Fact]

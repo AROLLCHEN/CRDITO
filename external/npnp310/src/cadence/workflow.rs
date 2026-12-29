@@ -14,7 +14,7 @@
 //! The models are written as EasyEDA serves them (without the logo, by default) and
 //! each footprint maps its model where EasyEDA places it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,7 +25,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::cadence::allegro::{
-    StepModel, allegro_identifier, build_allegro_footprint_with, footprint_name_for, library_script,
+    StepModel, allegro_identifier, build_with_outline, footprint_name_for, library_script,
 };
 use crate::cadence::capture::{
     PinLabels, build_capture_part_with, capture_identifier, package_blocks, render_library_xml,
@@ -184,6 +184,8 @@ enum ModelOutcome {
 
 /// State the parallel parts share.
 struct Shared {
+    source_geometry: bool,
+    sources: Option<HashMap<String, PathBuf>>,
     api: EasyedaApi,
     lcsc: Option<LcscClient>,
     layout: CadenceLayout,
@@ -196,6 +198,23 @@ struct Shared {
 }
 
 pub async fn export_cadence_batch(options: CadenceBatchOptions) -> Result<CadenceBatchSummary> {
+    export_with_geometry(options, false).await
+}
+
+/// Keep the stock npnp API and IPC policy for existing callers. Source mode
+/// bypasses both land-pattern generation and courtyard/silkscreen rewriting.
+pub async fn export_with_geometry(
+    options: CadenceBatchOptions,
+    source_geometry: bool,
+) -> Result<CadenceBatchSummary> {
+    export_with_sources(options, source_geometry, None).await
+}
+
+pub async fn export_with_sources(
+    options: CadenceBatchOptions,
+    source_geometry: bool,
+    sources: Option<HashMap<String, PathBuf>>,
+) -> Result<CadenceBatchSummary> {
     validate_options(&options)?;
     let layout = CadenceLayout::new(&options.output, &options.library_name);
     reject_existing_library(&options, &layout)?;
@@ -229,6 +248,8 @@ pub async fn export_cadence_batch(options: CadenceBatchOptions) -> Result<Cadenc
     }
 
     let shared = Arc::new(Shared {
+        source_geometry,
+        sources,
         api: EasyedaApi::new(),
         lcsc: options.english_metadata.then(LcscClient::new),
         layout: layout.clone(),
@@ -469,15 +490,55 @@ async fn export_part(shared: &Shared, lcsc_id: &str) -> Result<ExportedPart> {
     let export = &shared.export;
     let layout = &shared.layout;
     let title = strip_lcsc_suffix(&component.title, lcsc_id);
-    let part_name = capture_identifier(&format!("{title}_{lcsc_id}"));
+    let part_name = capture_part_name(&title, lcsc_id, component.symbol_parts.len());
     let mut notes = Vec::new();
 
     // The symbol's pins say which pad is the cathode; the footprint name is set
     // once the footprint is known.
     let mut ki_symbol = build_ki_symbol(&component, &part_name, String::new());
     let first = first_pin(ki_symbol.as_ref().ok(), &component.designator);
-    let chosen = footprint_for(&component, lcsc_id, &title, &first, &mut notes)?;
-    let footprint_name = chosen.name.clone();
+    let native = shared.sources.as_ref().map(|paths| {
+        let path = paths.get(lcsc_id).ok_or_else(|| AppError::Other(format!("{lcsc_id}: missing AD footprint source")))?;
+        super::ad_geometry::read(path)
+    }).transpose()?;
+    let chosen = if shared.source_geometry {
+        let name = footprint_name_for(lcsc_id, &title);
+        let easyeda = build_ki_footprint(&component, &name)?;
+        ChosenFootprint {
+            name,
+            footprint: native.as_ref().map(|g| g.pattern.clone()).unwrap_or_else(|| easyeda.clone()),
+            easyeda,
+            ipc: None,
+        }
+    } else {
+        footprint_for(&component, lcsc_id, &title, &first, &mut notes)?
+    };
+    // Resolve the actual output before claiming a shared name. The same IPC
+    // label does not imply identical lands, polarity, or STEP placement.
+    let refdes = designator_prefix(&component.designator).unwrap_or_else(|| "U".to_string());
+    let model_bytes = if export.targets_model_3d() && let Some(info) = &component.model_3d {
+        let raw = shared.api.download_3d_step(&info.uuid).await?;
+        Some(shared.models.clean(lcsc_id, &raw).into_owned())
+    } else {
+        None
+    };
+    let mut transform = model_bytes.as_ref().map(|bytes| {
+        model_on_footprint(&component, &chosen.easyeda, chosen.ipc, Some(bytes), &mut notes)
+    });
+    if let (Some(geometry), Some(model)) = (&native, &mut transform)
+        && !super::ad_geometry::register(&chosen.easyeda, &geometry.pattern, model)
+    {
+        notes.push(format!("{lcsc_id}: STEP registration could not be verified against numbered pads; check 3D alignment"));
+    }
+    let template = build_with_outline(
+        &chosen.footprint, "pattern", &refdes,
+        transform.map(|transform| StepModel { file: "pattern.step", dir: Path::new("."), transform }),
+        native.as_ref(),
+    );
+    let footprint_name = shared_pattern_name(
+        if chosen.ipc.is_some() { &chosen.name } else { "fp" },
+        &template.script, model_bytes.as_deref(),
+    );
 
     let mut symbol = None;
     if export.targets_symbol()
@@ -490,6 +551,11 @@ async fn export_part(shared: &Shared, lcsc_id: &str) -> Result<ExportedPart> {
             .as_mut()
             .map_err(|err| AppError::Other(err.to_string()))?;
         ki_symbol.footprint = footprint_name.clone();
+        // The shared symbol importer can default every reference to "U".
+        // Use the device's actual prefix, as the Allegro writer already does.
+        if let Some(reference) = designator_prefix(&component.designator) {
+            ki_symbol.reference = reference;
+        }
         let part = build_capture_part_with(
             ki_symbol,
             &part_name,
@@ -513,13 +579,10 @@ async fn export_part(shared: &Shared, lcsc_id: &str) -> Result<ExportedPart> {
             None => ModelOutcome::Missing,
             Some(_) if !first_user => ModelOutcome::Skipped,
             Some(_) if model_file.exists() && !export.force => ModelOutcome::Skipped,
-            Some(info) => {
-                let step = shared.api.download_3d_step(&info.uuid).await?;
-                // Written as EasyEDA has it: the footprint maps it with EasyEDA's own
-                // placement (see `step_place`).
-                let step = shared.models.clean(lcsc_id, &step);
+            Some(_) => {
                 fs::create_dir_all(&layout.model_dir)?;
-                fs::write(&model_file, &step)?;
+                fs::write(&model_file, model_bytes.as_deref().ok_or_else(||
+                    AppError::Other("missing STEP during footprint generation".into()))?)?;
                 ModelOutcome::Written
             }
         });
@@ -532,25 +595,9 @@ async fn export_part(shared: &Shared, lcsc_id: &str) -> Result<ExportedPart> {
     if footprint_written {
         let model_dir = layout.model_dir.clone();
         let model_name = format!("{footprint_name}.step");
-        let step = if model_file.exists() && component.model_3d.is_some() {
-            let data = fs::read(&model_file).ok();
-            Some(StepModel {
-                file: &model_name,
-                dir: &model_dir,
-                transform: model_on_footprint(
-                    &component,
-                    &chosen.easyeda,
-                    chosen.ipc,
-                    data.as_deref(),
-                    &mut notes,
-                ),
-            })
-        } else {
-            None
-        };
-        let refdes = designator_prefix(&component.designator).unwrap_or_else(|| "U".to_string());
+        let step = transform.map(|transform| StepModel { file: &model_name, dir: &model_dir, transform });
         let allegro =
-            build_allegro_footprint_with(&chosen.footprint, &footprint_name, &refdes, step);
+            build_with_outline(&chosen.footprint, &footprint_name, &refdes, step, native.as_ref());
         notes.extend(allegro.warnings.iter().map(|w| format!("footprint: {w}")));
         fs::create_dir_all(&layout.allegro_dir)?;
         fs::write(&script, allegro.script)?;
@@ -565,6 +612,16 @@ async fn export_part(shared: &Shared, lcsc_id: &str) -> Result<ExportedPart> {
         model,
         notes,
     })
+}
+
+fn shared_pattern_name(prefix: &str, script: &str, step: Option<&[u8]>) -> String {
+    use ring::digest::{Context, SHA256};
+    let mut digest = Context::new(&SHA256);
+    digest.update(&(script.len() as u64).to_le_bytes());
+    digest.update(script.as_bytes());
+    if let Some(bytes) = step { digest.update(bytes); }
+    let key: String = digest.finish().as_ref()[..10].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}_{key}", allegro_identifier(prefix, MAX_FOOTPRINT_NAME - 21))
 }
 
 /// The footprint chosen for a part.
@@ -641,6 +698,24 @@ fn first_pin(symbol: Option<&KiSymbol>, designator: &str) -> String {
     "1".to_string()
 }
 
+fn capture_part_name(title: &str, id: &str, units: usize) -> String {
+    // Capture 17.4 rejects identifiers longer than 31 characters (ORDBDLL-1099).
+    // Keep the unique source suffix and reserve space for cell letters A..AA.
+    let mut suffix_len = 0;
+    let mut n = if units > 1 { units } else { 0 };
+    while n > 0 {
+        suffix_len += 1;
+        n = (n - 1) / 26;
+    }
+    let mut name = capture_identifier(&format!("{title}_{id}"));
+    let limit = 31 - suffix_len;
+    if name.len() > limit {
+        name.truncate(limit.saturating_sub(id.len() + 1));
+        name = format!("{}_{id}", name.trim_end_matches('_'));
+    }
+    name
+}
+
 /// `BAT54WS_C466657` -> `BAT54WS` for part C466657.
 fn strip_lcsc_suffix(title: &str, lcsc_id: &str) -> String {
     let title = title.trim();
@@ -703,6 +778,15 @@ fn pin_labels(component: &ComponentData) -> PinLabels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_names_depend_on_artwork_and_step() {
+        let name = shared_pattern_name("resistor_0603", "pad 1", Some(b"body"));
+        assert!(name.len() <= MAX_FOOTPRINT_NAME);
+        assert_eq!(name, shared_pattern_name("resistor_0603", "pad 1", Some(b"body")));
+        assert_ne!(name, shared_pattern_name("resistor_0603", "pad 2", Some(b"body")));
+        assert_ne!(name, shared_pattern_name("resistor_0603", "pad 1", Some(b"different")));
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let stamp = std::time::SystemTime::now()
@@ -801,5 +885,16 @@ mod tests {
         assert_eq!(designator_prefix("R?").as_deref(), Some("R"));
         assert_eq!(designator_prefix("U12").as_deref(), Some("U"));
         assert_eq!(designator_prefix("?"), None);
+    }
+
+    #[test]
+    fn capture_reference_names_fit_even_with_page_letters() {
+        let title = "210S-1_2P_L_11_6MMGold-plated_black";
+        for (count, suffix) in [(1, ""), (26, "Z"), (27, "AA")] {
+            let name = capture_part_name(title, "C124375", count);
+            assert!(name.ends_with("_C124375"));
+            assert!(name.len() + suffix.len() <= 31);
+        }
+        assert_eq!(capture_part_name("LM358", "C7950", 1), "LM358_C7950");
     }
 }

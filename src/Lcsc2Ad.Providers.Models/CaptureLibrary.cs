@@ -1,9 +1,24 @@
 using System.Xml.Linq;
+using Lcsc2Ad.Core.Models;
 
 namespace Lcsc2Ad.Providers.Models;
 
 public static class CaptureLibrary
 {
+    // Capture's Command Window invokes PlacePartEx on the active schematic.
+    // Literal Tcl words prevent substitution of '$', '[...]' or ';' in part names.
+    public static string PlacementCommand(string library, string symbol)
+    {
+        if (!Path.IsPathFullyQualified(library) ||
+            !Path.GetExtension(library).Equals(".olb", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("请选择 OLB 文件的完整路径。");
+        var file = library.Replace('\\', '/');
+        if (string.IsNullOrWhiteSpace(symbol) || symbol.Contains('\\') ||
+            (file + symbol).Any(c => char.IsControl(c) || c is '{' or '}'))
+            throw new ArgumentException("路径或符号名含有不支持的 Tcl 字符。");
+        return $"::PlacePartEx {{{file}}} {{{symbol}}} \"\" 0";
+    }
+
     private static async Task ConvertAsync(string bin, string dir, string commands, CancellationToken token)
     {
         var shell = Path.Combine(bin, "tclsh.exe");
@@ -28,6 +43,80 @@ public static class CaptureLibrary
 
     public static string Name(XElement package) => (string?)package.Element("Defn")?.Attribute("name")
         ?? throw new InvalidDataException("缺少符号名。");
+
+    // Pin positions restart in each unit, but Capture checks names across the package.
+    public static bool QualifyDuplicatePins(XElement package)
+    {
+        var pins = new List<(XAttribute Name, string Number)>();
+        foreach (var unit in package.Elements("LibPart"))
+        {
+            var numbers = unit.Descendants("PinNumber").Elements("Defn")
+                .ToDictionary(d => (string?)d.Attribute("position") ?? "", d => (string?)d.Attribute("number"));
+            foreach (var pin in unit.Descendants("SymbolPinScalar").Elements("Defn"))
+            {
+                if (pin.Attribute("name") is not { } name || string.IsNullOrWhiteSpace(name.Value)) continue;
+                if (!numbers.TryGetValue((string?)pin.Attribute("position") ?? "", out var number)
+                    || string.IsNullOrWhiteSpace(number))
+                    throw new InvalidDataException($"Capture 引脚 {name.Value} 缺少对应编号。");
+                pins.Add((name, number.Trim()));
+            }
+        }
+
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var groups = pins.ToLookup(p => p.Name.Value.Trim(), comparer);
+        var reserved = groups.Select(g => g.Key).ToHashSet(comparer);
+        var changed = false;
+        foreach (var group in groups.Where(g => g.Count() > 1))
+        {
+            foreach (var (name, number) in group)
+            {
+                var stem = $"{name.Value.Trim()}#{number}";
+                var candidate = stem;
+                for (var n = 2; !reserved.Add(candidate); n++) candidate = $"{stem}_{n}";
+                name.Value = candidate;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    public static void ApplyDisplay(XElement package, IReadOnlyDictionary<string, AltiumSchematicDisplayOptions> profiles)
+    {
+        var id = package.Descendants("SymbolUserProp").Elements("Defn")
+            .FirstOrDefault(p => (string?)p.Attribute("name") == "LCSC Part")?.Attribute("val")?.Value;
+        var display = id == null ? null : profiles.GetValueOrDefault(id);
+        if (display?.NominalValue == null)
+        {
+            // A pasted ID can be exported without a cached EasyEDA Pro symbol.
+            // Derive its profile directly from the generated Capture package.
+            var item = NativeLibrary.ReadPackage("", package);
+            var reference = item.Properties["位号前缀"];
+            var value = SchematicValue.Find(reference, item.Properties);
+            display ??= SchematicDisplayPolicy.Decide(reference, value ?? item.Name,
+                item.Schematic!.PartCount, item.Pins.Select(p => (p.Number, p.Name)), item.Schematic);
+            display = display with { NominalValue = value };
+        }
+        foreach (var view in package.Elements("LibPart").Elements("NormalView"))
+        {
+            if (display.NominalValue is { } nominal &&
+                view.Element("PartValue")?.Element("Defn")?.Attribute("name") is { } original && original.Value != nominal)
+            {
+                if (original.Value.Length > 0 && !view.Elements("SymbolUserProp").Elements("Defn")
+                    .Any(p => (string?)p.Attribute("name") == "Manufacturer Part Number"))
+                    view.Element("SymbolColor")?.AddBeforeSelf(new XElement("SymbolUserProp",
+                        new XElement("Defn", new XAttribute("name", "Manufacturer Part Number"), new XAttribute("val", original.Value))));
+                original.Value = nominal;
+            }
+            view.Element("IsPinNamesVisible")?.Element("Defn")?.SetAttributeValue("val", display.ShowPinNames ? 1 : 0);
+            view.Element("IsPinNumbersVisible")?.Element("Defn")?.SetAttributeValue("val", display.ShowPinNumbers ? 1 : 0);
+            foreach (var prop in view.Elements("SymbolDisplayProp").ToArray())
+            {
+                var name = (string?)prop.Element("Defn")?.Attribute("name");
+                if (name == "Part Reference" && !display.ShowDesignator || name == "Value" && !display.ShowComment)
+                    prop.Remove();
+            }
+        }
+    }
 
     public static void Merge(XDocument library, XDocument incoming)
     {

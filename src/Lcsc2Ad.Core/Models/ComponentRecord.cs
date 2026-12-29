@@ -23,6 +23,18 @@ public sealed record ComponentRecord
     public DateTimeOffset? SupplyDataUpdatedAt { get; init; }
     public IReadOnlyDictionary<string, string> Parameters { get; init; } = new Dictionary<string, string>();
     public IReadOnlyList<PriceTier> PriceTiers { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? PriceBreakdown
+    {
+        get
+        {
+            var rows = PriceTiers.Where(t => t.MinimumQuantity > 0 && t.UnitPrice >= 0)
+                .OrderBy(t => t.MinimumQuantity)
+                .Select(t => $"{t.MinimumQuantity:N0} 件起    {t.Currency} {t.UnitPrice:0.######}");
+            var lines = string.Join(Environment.NewLine, rows);
+            return lines.Length == 0 ? null : $"阶梯单价 · {SourcePartId}{Environment.NewLine}{lines}";
+        }
+    }
     public string PriceSummary
     {
         get
@@ -53,5 +65,7 @@ public sealed record ComponentRecord
     public AltiumPreviewScene? PreviewScene { get; init; }
     public ThreeDModel? ThreeDModel { get; init; }
     public required string ModelVersion { get; init; }
+    // Identifies the symbol and footprint sources independently of optional STEP data.
+    public string? GeometryHash { get; init; }
     public required string ContentHash { get; init; }
 }

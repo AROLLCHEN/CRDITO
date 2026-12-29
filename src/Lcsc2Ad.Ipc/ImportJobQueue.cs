@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using System.Text;
 using Lcsc2Ad.Core.Diagnostics;
 using Lcsc2Ad.Core.Jobs;
+using Lcsc2Ad.Core.Models;
 using Lcsc2Ad.Core.Versioning;
 using Lcsc2Ad.Persistence;
 
@@ -16,7 +17,8 @@ public sealed record ImportJobReceipt(
     string ErrorCode,
     string Message,
     string? SchematicLibraryPath = null,
-    string? PcbLibraryPath = null);
+    string? PcbLibraryPath = null,
+    string? ResolvedFootprint = null);
 
 public sealed record ImportJobClearResult(int DeletedDirectoryCount, IReadOnlyList<string> Failures);
 
@@ -28,7 +30,8 @@ public sealed record PlacementLibraryCacheEntry(
     string LibraryContentHash,
     string SchematicLibraryPath,
     string PcbLibraryPath,
-    DateTimeOffset VerifiedAt);
+    DateTimeOffset VerifiedAt,
+    string? ResolvedFootprint = null);
 
 public sealed class ImportJobQueue
 {
@@ -309,20 +312,22 @@ public sealed class ImportJobQueue
             schematicLibraryPath,
             ".SchLib");
         var pcb = ResolveExistingPublishedLibraryPath(sourceTarget, pcbLibraryPath, ".PcbLib");
+        if (!libraryMerger.ContainsPlacement(schematic, pcb, target.DesignItemId, target.Footprint, null))
+            throw new InvalidDataException($"统一库已变化，无法复用 {target.DesignItemId} / {target.Footprint}，请重新放置。");
 
         var published = string.Equals(
             Path.TrimEndingDirectorySeparator(sourceTarget.LibraryRoot),
             Path.TrimEndingDirectorySeparator(target.LibraryRoot),
             StringComparison.OrdinalIgnoreCase)
-            ? new UnifiedAltiumLibraryPaths(schematic, pcb)
+            ? new UnifiedAltiumLibraryPaths(schematic, pcb, target.Footprint)
             : await libraryMerger.MergeAsync(
                 target.LibraryRoot,
                 schematic,
                 pcb,
                 replaceExisting: false,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, new LibrarySelection(target.DesignItemId, target.Footprint)).ConfigureAwait(false);
 
-        await WritePlacementLibraryCacheAsync(target.ContentHash, published, cancellationToken)
+        await WritePlacementLibraryCacheAsync(target, published, cancellationToken)
             .ConfigureAwait(false);
         return await MoveToTerminalAsync(
                 processing,
@@ -332,7 +337,7 @@ public sealed class ImportJobQueue
                 "Reused an existing content-identical Altium library for placement.",
                 published.SchematicLibraryPath,
                 published.PcbLibraryPath,
-                cancellationToken)
+                cancellationToken, published.ResolvedFootprint)
             .ConfigureAwait(false);
     }
 
@@ -361,7 +366,8 @@ public sealed class ImportJobQueue
         string message,
         string? schematicLibraryPath = null,
         string? pcbLibraryPath = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? resolvedFootprint = null)
     {
         var processing = ResolveProcessingJob(processingJobDirectory);
         var jobId = Path.GetFileName(processing);
@@ -372,7 +378,7 @@ public sealed class ImportJobQueue
             errorCode,
             message,
             schematicLibraryPath,
-            pcbLibraryPath);
+            pcbLibraryPath, resolvedFootprint);
         var temporaryReceipt = Path.Combine(processing, $".result.{Guid.NewGuid():N}.tmp");
         await using (var stream = new FileStream(
             temporaryReceipt,
@@ -462,10 +468,11 @@ public sealed class ImportJobQueue
             Path.Combine(staged, schematicFileName),
             Path.Combine(staged, pcbFileName),
             replaceExisting: target.ConflictPolicy != ImportConflictPolicy.Skip,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, target.NamedPattern
+                ? new LibrarySelection(target.DesignItemId, target.Footprint, PreferName: true) : null).ConfigureAwait(false);
 
-        await WritePlacementLibraryCacheAsync(target.ContentHash, merged, cancellationToken)
-            .ConfigureAwait(false);
+        if (target.ConflictPolicy != ImportConflictPolicy.Skip)
+            await WritePlacementLibraryCacheAsync(target, merged, cancellationToken).ConfigureAwait(false);
         return await MoveToTerminalAsync(
             processing,
             paths.JobsCompleted,
@@ -480,7 +487,7 @@ public sealed class ImportJobQueue
             },
             merged.SchematicLibraryPath,
             merged.PcbLibraryPath,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, merged.ResolvedFootprint).ConfigureAwait(false);
     }
 
     private static string ResolveExistingPublishedLibraryPath(
@@ -514,14 +521,105 @@ public sealed class ImportJobQueue
         return fullPath;
     }
 
+    public async Task<UnifiedAltiumLibraryPaths?> FindPublishedLibrariesAsync(
+        ComponentRecord part, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var hash = AltiumBridgeSerializer.ComputeLibraryContentHash(
+            part.ContentHash, AltiumBridgeSerializer.GetDesignItemId(part), AltiumBridgeSerializer.GetFootprintName(part),
+            AltiumBridgeSerializer.GetSchematicDisplayProfile(part));
+        var profiled = AltiumSchematicDisplayOptions.FromComponent(part) != null;
+        var cache = PlacementCachePath(hash, profiled ? AltiumBridgeSerializer.GetDesignItemId(part) : null);
+        if (File.Exists(cache))
+        {
+            try
+            {
+                await using var stream = File.OpenRead(cache);
+                var entry = await JsonSerializer.DeserializeAsync<PlacementLibraryCacheEntry>(
+                    stream, JsonOptions, token).ConfigureAwait(false);
+                if (entry != null && hash.Equals(entry.LibraryContentHash, StringComparison.OrdinalIgnoreCase) &&
+                    ValidPair(entry.SchematicLibraryPath, entry.PcbLibraryPath) &&
+                    await Task.Run(() => CanReuse(part, entry.SchematicLibraryPath, entry.PcbLibraryPath,
+                        entry.ResolvedFootprint), token).ConfigureAwait(false))
+                    return new(entry.SchematicLibraryPath, entry.PcbLibraryPath, entry.ResolvedFootprint);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                // Older installations can still have a complete receipt.
+            }
+        }
+
+        // Historical receipts point to the mutable unified library, not to a
+        // snapshot. An older profile may have been replaced in that same file.
+        if (profiled) return null;
+        // A new device can miss in a large history. Never walk that history on the UI thread.
+        return await Task.Run(() => FindReceipt(part, hash, token), token).ConfigureAwait(false);
+    }
+
+    private UnifiedAltiumLibraryPaths? FindReceipt(ComponentRecord part, string hash, CancellationToken token)
+    {
+        string[] jobs;
+        try
+        {
+            if (!Directory.Exists(paths.JobsCompleted)) return null;
+            jobs = Directory.GetDirectories(paths.JobsCompleted);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        Array.Sort(jobs, StringComparer.Ordinal);
+        for (var i = jobs.Length - 1; i >= 0; i--)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                // COMPONENT is in the short header, before any drawing or pin records.
+                var file = Path.Combine(jobs[i], AltiumBridgeSerializer.FileName);
+                if (!File.Exists(file)) continue;
+                var fields = File.ReadLines(file, Encoding.Unicode)
+                    .FirstOrDefault(line => line.StartsWith("COMPONENT\t", StringComparison.Ordinal))?.Split('\t');
+                if (fields is not { Length: >= 8 } || Unescape(fields[1]) != part.Source ||
+                    Unescape(fields[2]) != part.SourcePartId || !hash.Equals(fields[7], StringComparison.OrdinalIgnoreCase))
+                    continue;
+                using var stream = File.OpenRead(Path.Combine(jobs[i], "result.json"));
+                var receipt = JsonSerializer.Deserialize<ImportJobReceipt>(stream, JsonOptions);
+                if (receipt is { State: JobState.Completed, SchematicLibraryPath: { } sch, PcbLibraryPath: { } pcb } &&
+                    ValidPair(sch, pcb) && CanReuse(part, sch, pcb, receipt.ResolvedFootprint))
+                    return new(sch, pcb, receipt.ResolvedFootprint);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                // Skip incomplete, moved or malformed records. No match means a fresh conversion.
+            }
+        }
+        return null;
+    }
+
+    private bool CanReuse(ComponentRecord part, string sch, string pcb, string? footprint) =>
+        libraryMerger.ContainsPlacement(sch, pcb, AltiumBridgeSerializer.GetDesignItemId(part),
+            footprint ?? AltiumBridgeSerializer.GetFootprintName(part), part.ContentHash);
+
+    private static bool ValidPair(string? sch, string? pcb) =>
+        !string.IsNullOrWhiteSpace(sch) && !string.IsNullOrWhiteSpace(pcb) &&
+        Path.IsPathFullyQualified(sch) && Path.IsPathFullyQualified(pcb) &&
+        string.Equals(Path.GetFileName(sch), "LCSC2AD.SchLib", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(Path.GetFileName(pcb), "LCSC2AD.PcbLib", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(Path.GetDirectoryName(sch), Path.GetDirectoryName(pcb), StringComparison.OrdinalIgnoreCase) &&
+        File.Exists(sch) && File.Exists(pcb) && new FileInfo(sch).Length > 0 && new FileInfo(pcb).Length > 0;
+
+    // One live entry per symbol, not per display variant. This prevents an
+    // auto -> manual -> auto switch reusing the last manual version as "auto".
+    private string PlacementCachePath(string hash, string? symbol) =>
+        Path.Combine(paths.PlacementLibraryCache, (symbol == null ? hash :
+            "symbol-" + AltiumBridgeSerializer.ComputeLibraryContentHash(symbol.ToUpperInvariant())) + ".json");
+
     private async Task WritePlacementLibraryCacheAsync(
-        string libraryContentHash,
+        BridgeTarget target,
         UnifiedAltiumLibraryPaths libraries,
         CancellationToken cancellationToken)
     {
+        var libraryContentHash = target.ContentHash;
         ArgumentException.ThrowIfNullOrWhiteSpace(libraryContentHash);
         paths.EnsureCreated();
-        var targetPath = Path.Combine(paths.PlacementLibraryCache, libraryContentHash + ".json");
+        var targetPath = PlacementCachePath(libraryContentHash, target.HasDisplay ? target.DesignItemId : null);
         var temporaryPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -529,7 +627,7 @@ public sealed class ImportJobQueue
                 libraryContentHash,
                 libraries.SchematicLibraryPath,
                 libraries.PcbLibraryPath,
-                DateTimeOffset.UtcNow);
+                DateTimeOffset.UtcNow, libraries.ResolvedFootprint ?? target.Footprint);
             await using (var stream = new FileStream(
                 temporaryPath,
                 FileMode.CreateNew,
@@ -556,29 +654,42 @@ public sealed class ImportJobQueue
 
     private static async Task<BridgeTarget> ReadBridgeTargetAsync(string processing, CancellationToken cancellationToken)
     {
-        var lines = await File.ReadAllLinesAsync(
-            Path.Combine(processing, AltiumBridgeSerializer.FileName),
-            Encoding.UTF8,
-            cancellationToken).ConfigureAwait(false);
-        var target = lines.Select(line => line.Split('\t'))
-            .SingleOrDefault(fields => fields.Length >= 4 && fields[0] == "TARGET")
-            ?? throw new InvalidDataException("Altium 桥接载荷缺少 TARGET 记录。");
-        var component = lines.Select(line => line.Split('\t'))
-            .SingleOrDefault(fields => fields.Length >= 8 && fields[0] == "COMPONENT")
-            ?? throw new InvalidDataException("Altium 桥接载荷缺少 COMPONENT 记录。");
+        // Keep duplicate checks but don't allocate arrays for the thousands of pin/shape rows.
+        string[]? target = null, component = null, librarySource = null, display = null;
+        var bridge = Path.Combine(processing, AltiumBridgeSerializer.FileName);
+        await foreach (var line in File.ReadLinesAsync(bridge, Encoding.UTF8, cancellationToken).ConfigureAwait(false))
+        {
+            if (line.StartsWith("TARGET\t", StringComparison.Ordinal))
+                target = ParseUniqueRow(line, target, 4);
+            else if (line.StartsWith("COMPONENT\t", StringComparison.Ordinal))
+                component = ParseUniqueRow(line, component, 8);
+            else if (line.StartsWith("LIBRARY_SOURCE\t", StringComparison.Ordinal))
+                librarySource = ParseUniqueRow(line, librarySource, 2);
+            else if (line.StartsWith("DISPLAY\t", StringComparison.Ordinal))
+                display = ParseUniqueRow(line, display, 5);
+        }
+        if (target == null) throw new InvalidDataException("Altium 桥接载荷缺少 TARGET 记录。");
+        if (component == null) throw new InvalidDataException("Altium 桥接载荷缺少 COMPONENT 记录。");
         var conflictPolicy = target.Length >= 5 && Enum.TryParse<ImportConflictPolicy>(Unescape(target[4]), ignoreCase: true, out var parsedPolicy)
             ? parsedPolicy
             : ImportConflictPolicy.CreateNewVersion;
-        var librarySource = lines.Select(line => line.Split('\t'))
-            .SingleOrDefault(fields => fields.Length >= 2 && fields[0] == "LIBRARY_SOURCE");
         var reusePublishedLibraries = librarySource is not null &&
                                       string.Equals(Unescape(librarySource[1]), "PUBLISHED", StringComparison.OrdinalIgnoreCase);
         return new BridgeTarget(
             Unescape(target[1]),
             Unescape(target[2]),
+            Unescape(target[3]),
             Unescape(component[7]),
             conflictPolicy,
-            reusePublishedLibraries);
+            reusePublishedLibraries, display != null, target.Length > 5 && target[5] == "NAMED_PATTERN");
+
+        static string[] ParseUniqueRow(string line, string[]? previous, int minFields)
+        {
+            var fields = line.Split('\t');
+            if (previous != null || fields.Length < minFields)
+                throw new InvalidDataException($"Altium 桥接载荷的 {fields[0]} 记录重复或不完整。");
+            return fields;
+        }
     }
 
     private static string Unescape(string value)
@@ -622,9 +733,11 @@ public sealed class ImportJobQueue
     private sealed record BridgeTarget(
         string LibraryRoot,
         string DesignItemId,
+        string Footprint,
         string ContentHash,
         ImportConflictPolicy ConflictPolicy,
-        bool ReusePublishedLibraries);
+        bool ReusePublishedLibraries,
+        bool HasDisplay, bool NamedPattern);
 
     private string ResolveProcessingJob(string value)
     {

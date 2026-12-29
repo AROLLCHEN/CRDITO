@@ -103,6 +103,76 @@ public sealed class LcscOfficialMetadataProvider : IComponentMetadataProvider
         return MapProduct(product);
     }
 
+    /// <summary>
+    /// Reads the complete official LCSC category tree. The category API is the
+    /// supported catalog-discovery entry point; it avoids attempting to infer
+    /// a complete catalog from keyword search prefixes.
+    /// </summary>
+    public async Task<IReadOnlyList<LcscCatalogCategory>> GetCatalogCategoriesAsync(CancellationToken cancellationToken)
+    {
+        var roots = await GetAsync<IReadOnlyList<LcscCatalogCategoryDto>>(
+            "/rest/wmsc2agent/category",
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            cancellationToken).ConfigureAwait(false);
+        var result = new List<LcscCatalogCategory>();
+        foreach (var root in roots)
+        {
+            AddCategory(root, parentId: null, result);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Reads a page from the official category product list. user_type=2 is
+    /// explicitly documented to return only product id, LCSC number and stock,
+    /// which is sufficient for a complete conversion manifest.
+    /// </summary>
+    public async Task<LcscCatalogPage> GetCatalogPageAsync(
+        int categoryId,
+        int currentPage,
+        int pageSize,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(categoryId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(currentPage);
+        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, 100);
+
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["category_id"] = categoryId.ToString(CultureInfo.InvariantCulture),
+            ["current_page"] = currentPage.ToString(CultureInfo.InvariantCulture),
+            ["page_size"] = pageSize.ToString(CultureInfo.InvariantCulture),
+            ["user_type"] = "2"
+        };
+        var page = await GetAsync<LcscProductPageDto>(
+            $"/rest/wmsc2agent/category/product/{categoryId.ToString(CultureInfo.InvariantCulture)}",
+            parameters,
+            cancellationToken).ConfigureAwait(false);
+        if (page.CurrentPage != currentPage)
+        {
+            throw new LcscApiException(
+                "E_API_RESPONSE_INVALID",
+                $"LCSC category {categoryId} returned page {page.CurrentPage}, expected {currentPage}.",
+                false);
+        }
+
+        if (page.PageSize <= 0 || page.PageSize > 100 || page.Total < 0 || page.TotalPages < 0)
+        {
+            throw new LcscApiException("E_API_RESPONSE_INVALID", "LCSC category response has invalid paging values.", false);
+        }
+
+        var items = (page.Products ?? [])
+            .Select(product => product.Number?.Trim())
+            .Select(number => string.IsNullOrWhiteSpace(number)
+                ? throw new LcscApiException("E_API_RESPONSE_INVALID", "LCSC category response contains a product without number.", false)
+                : number)
+            .Select((number, index) => new LcscCatalogItem(number, page.Products![index].Quantity))
+            .ToArray();
+        return new LcscCatalogPage(categoryId, page.CurrentPage, page.PageSize, page.Total, page.TotalPages, items);
+    }
+
     private async Task<T> GetAsync<T>(string path, IReadOnlyDictionary<string, string> parameters, CancellationToken cancellationToken)
     {
         for (var attempt = 0; ; attempt++)
@@ -186,6 +256,26 @@ public sealed class LcscOfficialMetadataProvider : IComponentMetadataProvider
             {
                 await DelayBeforeRetryAsync(attempt, cancellationToken);
             }
+        }
+    }
+
+    private static void AddCategory(LcscCatalogCategoryDto category, int? parentId, ICollection<LcscCatalogCategory> result)
+    {
+        if (category.Id <= 0 || string.IsNullOrWhiteSpace(category.Name) || category.ProductQuantity is < 0)
+        {
+            throw new LcscApiException("E_API_RESPONSE_INVALID", "LCSC category response contains an invalid category node.", false);
+        }
+
+        var children = category.Children ?? [];
+        result.Add(new LcscCatalogCategory(
+            category.Id,
+            category.Name.Trim(),
+            category.ProductQuantity ?? 0,
+            children.Count == 0,
+            parentId));
+        foreach (var child in children)
+        {
+            AddCategory(child, category.Id, result);
         }
     }
 

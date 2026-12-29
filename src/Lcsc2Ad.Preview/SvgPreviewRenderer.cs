@@ -16,12 +16,14 @@ public static class SvgPreviewRenderer
         var svg = StartSvg(width, height);
         AppendGrid(svg, width, height, schematic: true);
         var titleAnchor = transform(new PointUm(symbol.BoundingBox.MinimumX, symbol.BoundingBox.MaximumY));
-        var designator = SchematicUnitDesignator.ForCurrentUnit("U?", unitIndex, sourceSymbol.UnitCount);
-        svg.Append(CultureInfo.InvariantCulture, $"<text x=\"{titleAnchor.X:0.##}\" y=\"{Math.Max(12, titleAnchor.Y - 24):0.##}\" fill=\"#004080\" font-size=\"11\">{designator}</text>");
-        var pageTitle = sourceSymbol.UnitCount == 1
-            ? component.ManufacturerPartNumber
-            : $"{component.ManufacturerPartNumber}  ({unitIndex}/{sourceSymbol.UnitCount})";
-        svg.Append(CultureInfo.InvariantCulture, $"<text x=\"{titleAnchor.X:0.##}\" y=\"{Math.Max(27, titleAnchor.Y - 9):0.##}\" fill=\"#004080\" font-size=\"11\">{Escape(pageTitle)}</text>");
+        var display = AltiumSchematicDisplayOptions.FromComponent(component);
+        var designator = SchematicUnitDesignator.ForCurrentUnit(component.PreviewScene?.Schematic?.Designator?.Text, unitIndex, sourceSymbol.UnitCount);
+        if (display?.ShowDesignator != false)
+            svg.Append(CultureInfo.InvariantCulture, $"<text x=\"{titleAnchor.X:0.##}\" y=\"{Math.Max(12, titleAnchor.Y - 24):0.##}\" fill=\"#004080\" font-size=\"11\">{Escape(designator)}</text>");
+        var title = display?.NominalValue ?? SchematicValue.For(component) ?? component.ManufacturerPartNumber;
+        var pageTitle = sourceSymbol.UnitCount == 1 ? title : $"{title}  ({unitIndex}/{sourceSymbol.UnitCount})";
+        if (display?.ShowComment != false)
+            svg.Append(CultureInfo.InvariantCulture, $"<text x=\"{titleAnchor.X:0.##}\" y=\"{Math.Max(27, titleAnchor.Y - 9):0.##}\" fill=\"#004080\" font-size=\"11\">{Escape(pageTitle)}</text>");
 
         foreach (var line in symbol.Lines)
         {
@@ -41,7 +43,7 @@ public static class SvgPreviewRenderer
             AppendLine(svg, new GraphicLine(pin.ConnectionPoint, end), transform, "#800000", 1);
             var p = transform(pin.ConnectionPoint);
             var inner = transform(end);
-            AppendPinLabels(svg, pin, p, inner);
+            AppendPinLabels(svg, pin, p, inner, display);
         }
 
         svg.Append("</svg>");
@@ -153,7 +155,7 @@ public static class SvgPreviewRenderer
         StringBuilder svg,
         SymbolPin pin,
         (double X, double Y) connection,
-        (double X, double Y) inner)
+        (double X, double Y) inner, AltiumSchematicDisplayOptions? display)
     {
         var pinName = string.IsNullOrWhiteSpace(pin.Name) ? "(未命名)" : pin.Name;
         var midpoint = ((connection.X + inner.X) / 2, (connection.Y + inner.Y) / 2);
@@ -162,7 +164,9 @@ public static class SvgPreviewRenderer
             PinOrientation.Right or PinOrientation.Left => (midpoint.Item1, midpoint.Item2 - 4, "middle"),
             _ => (midpoint.Item1 + 4, midpoint.Item2 + 3, "start")
         };
-        svg.Append(CultureInfo.InvariantCulture, $"<text x=\"{numberX:0.##}\" y=\"{numberY:0.##}\" fill=\"#800000\" text-anchor=\"{numberAnchor}\" font-size=\"10\">{Escape(pin.Number)}</text>");
+        if (display?.ShowPinNumbers != false)
+            svg.Append(CultureInfo.InvariantCulture, $"<text x=\"{numberX:0.##}\" y=\"{numberY:0.##}\" fill=\"#800000\" text-anchor=\"{numberAnchor}\" font-size=\"10\">{Escape(pin.Number)}</text>");
+        if (display?.ShowPinNames == false) return;
         if (pin.Orientation is PinOrientation.Up or PinOrientation.Down)
         {
             var nameY = inner.Y + (pin.Orientation == PinOrientation.Up ? -5 : 5);

@@ -9,6 +9,115 @@ namespace Lcsc2Ad.Provider.Tests;
 public sealed class JlcEdaOnlineProviderTests
 {
     [Fact]
+    public void Inspector_ShowsEngineeringValues_WithoutMutatingSourceOrDebugFields()
+    {
+        var part = MockComponentFactory.Create0603Resistor() with
+        {
+            Source = JlcEdaOnlineProvider.SourceName,
+            SearchAttributes = new Dictionary<string, string> { ["精度"] = "1%" },
+            Parameters = new Dictionary<string, string>
+            {
+                ["JLC EDA Device UUID"] = "internal",
+                ["Experimental online source"] = "yes",
+                ["Voltage - Supply"] = "5 V",
+                ["Tolerance"] = "5%",
+                ["绝缘类别"] = "B",
+                ["3D Model Transform"] = "model transform"
+            }
+        };
+        var fields = JlcSearchAttributes.DisplayFields(part, debug: false);
+        Assert.Equal(part.SourcePartId, fields["立创编号"]);
+        Assert.Equal("1%", fields["精度"]);
+        Assert.Equal("5 V", fields["供电电压"]);
+        Assert.Equal("B", fields["绝缘类别"]);
+        Assert.DoesNotContain("internal", fields.Values);
+        Assert.DoesNotContain("Experimental online source", fields.Keys);
+        Assert.DoesNotContain("3D Model Transform", fields.Keys);
+        Assert.Same(part.Parameters, JlcSearchAttributes.DisplayFields(part, debug: true));
+        Assert.Equal("internal", part.Parameters["JLC EDA Device UUID"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SelectedRow_BatchesByUuid_AndRetriesOnlyMissingResource(bool partial)
+    {
+        const string search = """
+            {"success":true,"result":{"productList":[{"code":"C123","model":"R1","hasDevice":"d",
+            "device_info":{"uuid":"d","attributes":{"Supplier Part":"C123","Symbol":"s","Footprint":"f"}}}]}}
+            """;
+        var symbol = new { uuid = "s", dataStr = """
+            ["DOCTYPE","SYMBOL","1.1"]
+            ["PART","R1.1",{"BBOX":[-10,-10,10,10]}]
+            ["PIN","p1",1,null,-20,0,10,0,null,0,0,1]
+            ["ATTR","a2","p1","NUMBER","1",false,true,0,0,0,"st",0]
+            """ };
+        var footprint = new { uuid = "f", dataStr = """
+            ["DOCTYPE","FOOTPRINT","1.8"]
+            ["PAD","p1",0,"",1,"1",-10,-5,0,null,["OVAL",10,20],[],0,0,90,1,0,0,0,0,0,0]
+            """ };
+        static string Reply(params object[] result) =>
+            System.Text.Json.JsonSerializer.Serialize(new { success = true, result });
+        var handler = new StaticResponseHandler(search, partial ? Reply(footprint) : Reply(footprint, symbol), Reply(symbol));
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://pro.lceda.cn/api/") };
+        var root = Directory.CreateTempSubdirectory("crdito-batch-");
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(root.FullName, http);
+            var row = Assert.Single((await provider.SearchPageAsync(new SearchQuery("C123"), 1, default)).Items);
+            var bundle = await provider.GetSelectedBundleAsync(row, default);
+            Assert.Equal(symbol.dataStr, File.ReadAllText(bundle.SymbolSourcePath!));
+            Assert.Equal(footprint.dataStr, File.ReadAllText(bundle.FootprintSourcePath!));
+            Assert.Same(bundle, await provider.GetBundleAsync("C123"));
+            Assert.Equal(partial ? 3 : 2, handler.RequestCount);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void Attributes_ExposeTechnicalFieldsButNotIdentifiers()
+    {
+        using var json=System.Text.Json.JsonDocument.Parse("""
+            {"packageUnit":"托盘","packageNumber":250,"canPaster":true,
+             "device_info":{"description":"CPU内核:ARM;导通电阻(RDS(on)):900mΩ@10V；1.1Ω@4.5V;",
+             "attributes":{"CPU Core":"ARM","RAM Size":"20KB","Program Storage Size":"64KB","Oscillator Type":"内置",
+             "Footprint":"123","3D Model":"123","Datasheet":"url","Name":"={Value}","EEPROM":"-"}}}
+            """);
+        var fields=JlcSearchAttributes.Read(json.RootElement);
+        Assert.Equal("20KB",fields["RAM 容量"]);
+        Assert.Equal("64KB",fields["程序存储容量"]);
+        Assert.Equal("900mΩ@10V；1.1Ω@4.5V",fields["导通电阻(RDS(on))"]);
+        Assert.Equal("托盘",fields["包装方式"]);
+        Assert.DoesNotContain("123",fields.Values);
+        Assert.DoesNotContain("EEPROM",fields.Keys);
+    }
+
+    [Fact]
+    public void RangeFilter_ConvertsPrefixesAndKeepsAlternativesInSameGroup()
+    {
+        var part=MockComponentFactory.Create0603Resistor() with
+        {
+            SearchAttributes=new Dictionary<string,string>{{"阻值","1000Ω"},{"工作温度","-55℃~+125℃"}},
+            DatasheetUrl="https://example.com/a.pdf"
+        };
+        var filter=ComponentFilter.Empty with
+        {
+            RequireDatasheet=true,
+            Ranges=new() { ["阻值"]=new("kΩ",1000,10000),["工作温度"]=new("℃",-40,100) }
+        };
+        Assert.True(filter.Matches(part));
+        Assert.False(filter.Matches(part with {DatasheetUrl=null}));
+        Assert.False(filter.Matches(part with {SearchAttributes=new Dictionary<string,string>()}));
+        Assert.True(filter.Ranges["阻值"].Contains("10kΩ"));
+        Assert.False(filter.Ranges["阻值"].Contains("10mΩ"));
+        Assert.False(filter.Ranges["阻值"].Contains("10kV"));
+        Assert.False(filter.Ranges["工作温度"].Contains("-20℃~+125℃"));
+        Assert.True(new SpecificationRange("µF",0.0000001m,0.0000001m).Contains("100nF"));
+        Assert.True(new SpecificationRange("W",0.1m,0.2m).Contains("100mW"));
+        Assert.True(new SpecificationRange("%",null,1m).Contains("±1%"));
+    }
+
+    [Fact]
     public async Task SearchFacets_CombineAlternativesWithSpecsStockAndPrice()
     {
         var handler = new StaticResponseHandler("""
@@ -34,6 +143,14 @@ public sealed class JlcEdaOnlineProviderTests
             Assert.False(filter.Matches(part with { PackageName = "0805" }));
             Assert.False(filter.Matches(part with { SearchAttributes = new Dictionary<string,string>() }));
             Assert.False(part.Parameters.ContainsKey("阻值"));
+            var other = part with { SearchAttributes = new Dictionary<string,string> { ["阻值"] = "22kΩ" } };
+            var (matches, counts) = filter.CountOptions(
+                [part, other, part with { PackageName = "0805" }, part with { Stock = 2 },
+                    other with { PackageName = "0805" }], ["封装", "阻值", "品牌"]);
+            Assert.Equal(1, matches);
+            Assert.Equal(1, counts[("封装", "0805")]);
+            Assert.Equal(1, counts[("阻值", "22kΩ")]);
+            Assert.Equal(1, counts[("品牌", "品牌A")]);
         }
         finally { root.Delete(true); }
     }
@@ -227,19 +344,84 @@ public sealed class JlcEdaOnlineProviderTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GeometryIsAvailableBeforeStepAndNeverCachedAlone(bool cancel)
+    {
+        const string search = """
+            {"success":true,"result":{"productList":[{"code":"C123","model":"R1","hasDevice":"d",
+            "device_info":{"uuid":"d","attributes":{"Supplier Part":"C123","Symbol":"s","Footprint":"f","3D Model":"m"}}}]}}
+            """;
+        var reply = System.Text.Json.JsonSerializer.Serialize(new { success = true, result = new[] {
+            new { uuid = "s", dataStr = """
+                ["DOCTYPE","SYMBOL","1.1"]
+                ["PART","R1.1",{"BBOX":[-10,-10,10,10]}]
+                ["PIN","p1",1,null,-20,0,10,0,null,0,0,1]
+                ["ATTR","a2","p1","NUMBER","1",false,true,0,0,0,"st",0]
+                """ },
+            new { uuid = "f", dataStr = """
+                ["DOCTYPE","FOOTPRINT","1.8"]
+                ["PAD","p1",0,"",1,"1",-10,-5,0,null,["OVAL",10,20],[],0,0,90,1,0,0,0,0,0,0]
+                """ },
+            new { uuid = "m", dataStr = """{"model":"test.step"}""" }
+        }});
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new StaticResponseHandler(search, reply) { StepGate = gate.Task };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://pro.lceda.cn/api/") };
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var root = Directory.CreateTempSubdirectory("crdito-geometry-");
+        try
+        {
+            using var provider = new JlcEdaOnlineProvider(root.FullName, http);
+            var row = Assert.Single((await provider.SearchPageAsync(new("C123"), 1, cts.Token)).Items);
+            var ready = new TaskCompletionSource<JlcEdaResourceBundle>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var full = provider.GetSelectedBundleAsync(row, cts.Token,
+                new Progress<JlcEdaResourceBundle>(value => ready.TrySetResult(value)));
+            var first = await ready.Task.WaitAsync(cts.Token);
+            Assert.False(full.IsCompleted);
+            Assert.Single(first.Component.Symbol!.Pins);
+            Assert.Single(first.Component.Footprint!.Pads);
+            Assert.Null(first.StepPath);
+            Assert.False(provider.TryRestoreCachedBundle(first.Component));
+            Assert.Equal(JlcEdaOnlineProvider.GeometryVersion, first.Component.ModelVersion);
+            if (cancel)
+            {
+                cts.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => full);
+                Assert.Empty(root.GetFiles("*.step", SearchOption.AllDirectories));
+            }
+            gate.SetResult();
+            var complete = cancel ? await provider.GetSelectedBundleAsync(row, default) : await full;
+            Assert.Equal(JlcEdaOnlineProvider.FullModelVersion, complete.Component.ModelVersion);
+            Assert.True(File.Exists(complete.StepPath));
+            Assert.NotEqual(first.Component.ContentHash, complete.Component.ContentHash);
+            Assert.Equal(first.Component.ContentHash, complete.Component.GeometryHash);
+            Assert.Same(complete, await provider.GetBundleAsync("C123"));
+            Assert.Equal(cancel ? 5 : 3, handler.RequestCount);
+        }
+        finally { cts.Cancel(); gate.TrySetResult(); root.Delete(true); }
+    }
+
     private sealed class StaticResponseHandler(params string[] responses) : HttpMessageHandler
     {
         private int _requestCount;
 
         public int RequestCount => _requestCount;
+        public Task? StepGate { get; init; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var index = Math.Min(Interlocked.Increment(ref _requestCount) - 1, responses.Length - 1);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            if (StepGate != null && request.RequestUri!.AbsolutePath.EndsWith("test.step"))
+            {
+                await StepGate.WaitAsync(cancellationToken);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ISO-10303-21;" + new string(' ', 150)) };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(responses[index], Encoding.UTF8, "application/json")
-            });
+            };
         }
     }
 }

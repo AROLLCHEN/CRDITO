@@ -13,6 +13,7 @@ public sealed record ImportJobOptions
     /// schematic component into the current SchDoc.
     /// </summary>
     public bool PlaceSchematicAfterImport { get; init; }
+    public int CompactPlacementProcessId { get; init; }
     /// <summary>
     /// Controls whether Esc removes the current temporary symbol or only ends
     /// the interactive placement command after AD returns from its native move.
@@ -41,6 +42,8 @@ public sealed record ImportJobOptions
     /// </summary>
     public string? PublishedSchematicLibraryPath { get; init; }
     public string? PublishedPcbLibraryPath { get; init; }
+    public string? PublishedFootprint { get; init; }
+    public string? SelectedFootprint { get; init; }
 }
 
 public sealed class ImportJobPolicyException(string code, string message) : InvalidOperationException(message)

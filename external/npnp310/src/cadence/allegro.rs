@@ -189,9 +189,24 @@ pub fn build_allegro_footprint_with(
     refdes_prefix: &str,
     step: Option<StepModel>,
 ) -> AllegroFootprint {
-    let mut builder = Builder::default();
+    build_with_outline(footprint, name, refdes_prefix, step, None)
+}
+
+pub(super) fn build_with_outline(
+    footprint: &KiFootprint,
+    name: &str,
+    refdes_prefix: &str,
+    step: Option<StepModel>,
+    native: Option<&super::ad_geometry::Geometry>,
+) -> AllegroFootprint {
+    let mut builder = Builder {source_width: native.is_some(), ..Builder::default()};
     builder.pins_and_padstacks(footprint);
     builder.graphics(footprint);
+    if let Some(geometry) = native {
+        for (layer, points) in &geometry.fills {
+            builder.body.push(format!("seex_shape(\"{layer}\" {})", points_list(points)));
+        }
+    }
     let place_bound = place_bound(footprint);
     // The component frame is the silkscreen: the assembly layer keeps only the
     // reference designator, centred on the body the assembly outline gave.
@@ -347,6 +362,7 @@ fn refdes_label(prefix: &str) -> String {
 
 #[derive(Default)]
 struct Builder {
+    source_width: bool,
     padstack_calls: Vec<String>,
     padstack_names: Vec<String>,
     body: Vec<String>,
@@ -520,7 +536,7 @@ impl Builder {
         self.drawing.lines.push((layer.to_string(), vec![a, b]));
         self.body.push(format!(
             "seex_line(\"{layer}\" {} {})",
-            f(line_width(layer, line.width)),
+            f(if self.source_width {px(line.width)} else {line_width(layer, line.width)}),
             points_list(&[a, b])
         ));
     }
@@ -537,7 +553,7 @@ impl Builder {
             .push((layer.to_string(), center, radius));
         self.body.push(format!(
             "seex_circle(\"{layer}\" {} {} {} {} {})",
-            f(line_width_mm(layer, circle.width)),
+            f(if self.source_width {circle.width} else {line_width_mm(layer, circle.width)}),
             f(center.0),
             f(center.1),
             f(radius),
@@ -549,7 +565,7 @@ impl Builder {
         let start = to_mm(arc.start_x, arc.start_y);
         let mid = to_mm(arc.mid_x, arc.mid_y);
         let end = to_mm(arc.end_x, arc.end_y);
-        let width = line_width(layer, arc.width);
+        let width = if self.source_width {px(arc.width)} else {line_width(layer, arc.width)};
         let Some((center, _)) = circumcircle(start, mid, end) else {
             self.drawing
                 .lines
@@ -637,6 +653,7 @@ impl Padstack {
         let mut figure = match pad.shape {
             PadShape::Circle => "CIRCLE",
             PadShape::Oval => "OBLONG",
+            PadShape::RoundRect => "ROUNDED_RECTANGLE",
             _ => "RECTANGLE",
         };
         if figure == "CIRCLE" {
@@ -744,7 +761,9 @@ impl Padstack {
     /// `seex_padstack(name drill pads fallbackDrill fallbackPads)` call.
     fn skill(&self) -> String {
         let fig = format!("'{}", self.figure);
-        let fallback_fig = if self.figure == "OBLONG" {
+        let fallback_fig = if self.figure == "ROUNDED_RECTANGLE" && (self.width - self.height).abs() < 1e-6 {
+            "'SQUARE".to_string()
+        } else if matches!(self.figure, "OBLONG" | "ROUNDED_RECTANGLE") {
             "'RECTANGLE".to_string()
         } else {
             fig.clone()
@@ -827,6 +846,13 @@ impl Padstack {
 }
 
 fn pad_call(layer: &str, figure: &str, width: f64, height: f64) -> String {
+    if figure == "'ROUNDED_RECTANGLE" {
+        let radius = width.min(height) * f64::from(crate::footprint::DEFAULT_CORNER_RADIUS_PERCENTAGE) / 200.0;
+        return format!(
+            "make_axlPadStackPad(?layer \"{layer}\" ?type 'REGULAR ?figure {figure} ?figureSize list(seex_u({}) seex_u({})) ?corners \"UL-UR-LL-LR\" ?radius seex_u({}))",
+            f(width), f(height), f(radius)
+        );
+    }
     format!("seex_pad(\"{layer}\" {figure} {} {})", f(width), f(height))
 }
 
@@ -849,6 +875,7 @@ fn padstack_name(
     let fig = match figure {
         "CIRCLE" => "c",
         "OBLONG" => "o",
+        "ROUNDED_RECTANGLE" => "rr",
         "SQUARE" => "q",
         _ => "r",
     };

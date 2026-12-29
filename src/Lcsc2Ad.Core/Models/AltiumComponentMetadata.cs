@@ -5,16 +5,18 @@ namespace Lcsc2Ad.Core.Models;
 public static class AltiumComponentMetadata
 {
     public const string LibraryGeneratorName = "LCSC2AD";
-    public const string LibraryGeneratorVersion = "1.1.51";
+    public const string LibraryGeneratorVersion = "1.1.52";
 
     public static IReadOnlyDictionary<string, string> BuildParameters(
         ComponentRecord component,
-        DateTimeOffset? importedAt = null)
+        DateTimeOffset? importedAt = null,
+        AltiumSchematicDisplayOptions? display = null)
     {
         ArgumentNullException.ThrowIfNull(component);
         var parameters = new Dictionary<string, string>(component.Parameters, StringComparer.Ordinal)
         {
-            ["Comment"] = component.ManufacturerPartNumber,
+            ["Comment"] = (display ?? AltiumSchematicDisplayOptions.FromComponent(component))?.NominalValue
+                ?? SchematicValue.For(component) ?? component.ManufacturerPartNumber,
             ["Description"] = component.Description ?? string.Empty,
             ["Name"] = component.Name,
             ["Category"] = component.Category ?? string.Empty,
