@@ -16,11 +16,12 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="符号" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
-                <TextBlock Grid.Column="1" Text="{Binding PlacementSymbol}" ToolTip="{Binding PlacementSymbol}"
+                <TextBlock Grid.Column="1" Text="{Binding PlacementSymbol}" ToolTip="{Binding PlacementSymbol}" FontWeight="SemiBold"
                            TextTrimming="CharacterEllipsis" Margin="7,0,12,0" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="2" Text="封装" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" Margin="0,0,7,0"/>
+                <Border Grid.Column="2" Width="1" Height="18" Background="{DynamicResource BorderBrush}" Margin="0,0,8,0" HorizontalAlignment="Left"/>
+                <TextBlock Grid.Column="2" Text="封装" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" Margin="12,0,8,0"/>
                 <ToggleButton x:Name="PatternPicker" Grid.Column="3" HorizontalContentAlignment="Stretch" Padding="8,0"
-                              ToolTip="{Binding PlacementPattern.Hint}" AutomationProperties.Name="查找库中封装">
+                              AutomationProperties.Name="查找库中封装">
                     <DockPanel>
                         <Path DockPanel.Dock="Right" Data="M0,0 L4,4 L8,0" StrokeThickness="1.3" StrokeLineJoin="Round"
                               Stroke="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="6,0,2,0"/>
@@ -83,9 +84,9 @@
                     </Border>
                 </Popup>
                 <StackPanel Grid.Column="4" Orientation="Horizontal">
-                <Button Content="&#xE70F;" ContentTemplate="{StaticResource StudioIconTemplate}" Width="28" Padding="0" Margin="4,0,0,0"
-                        Click="EditPlacementName" ToolTip="指定封装名称，优先复用工程库同名封装" AutomationProperties.Name="指定封装名称"/>
-                <Button Content="&#xE8B7;" ContentTemplate="{StaticResource StudioIconTemplate}" Width="28" Padding="0" Margin="4,0,0,0"
+                <Button Content="&#xE70F;" ContentTemplate="{StaticResource StudioIconTemplate}" Width="28" Padding="0" Margin="4,0,0,0" Style="{StaticResource QuietButton}"
+                        Click="EditPlacementName" AutomationProperties.Name="指定封装名称"/>
+                <Button Content="&#xE8B7;" ContentTemplate="{StaticResource StudioIconTemplate}" Width="28" Padding="0" Margin="4,0,0,0" Style="{StaticResource QuietButton}"
                         Click="BrowsePlacementLibrary" ToolTip="{Binding PatternSource, TargetNullValue=选择封装库}" AutomationProperties.Name="选择封装库"/>
                 </StackPanel>
             </Grid>
@@ -259,7 +260,8 @@
         <Style x:Key="CompactSchematicOptionStyle" TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Padding" Value="5,3" />
+            <Setter Property="Padding" Value="3,3" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}" />
             <Setter Property="MinHeight" Value="26" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Template">
@@ -267,11 +269,11 @@
                     <ControlTemplate TargetType="CheckBox">
                         <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="2" Padding="{TemplateBinding Padding}">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Grid Width="14" Height="14" VerticalAlignment="Center">
-                                    <Ellipse x:Name="Indicator" Fill="{DynamicResource SurfaceBrush}"
-                                             Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.4" />
-                                    <Ellipse x:Name="SelectionDot" Width="6" Height="6" Fill="{DynamicResource AccentBrush}"
-                                             Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Grid Width="24" Height="14" VerticalAlignment="Center">
+                                    <Rectangle x:Name="Indicator" Fill="{DynamicResource SurfaceBrush}" RadiusX="7" RadiusY="7"
+                                               Stroke="{DynamicResource MutedBrush}" StrokeThickness="1" />
+                                    <Ellipse x:Name="SelectionDot" Width="8" Height="8" Margin="3,0" Fill="{DynamicResource MutedBrush}"
+                                             HorizontalAlignment="Left" VerticalAlignment="Center" />
                                 </Grid>
                                 <ContentPresenter Margin="5,0,0,0" VerticalAlignment="Center"
                                                   Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
@@ -281,7 +283,9 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Indicator" Property="Stroke" Value="{DynamicResource AccentBrush}" />
-                                <Setter TargetName="SelectionDot" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Indicator" Property="Fill" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="SelectionDot" Property="Fill" Value="{DynamicResource SurfaceBrush}" />
+                                <Setter TargetName="SelectionDot" Property="HorizontalAlignment" Value="Right" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
@@ -315,12 +319,10 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBoxItem">
-                        <Grid Height="56" Margin="0,2" Background="Transparent">
-                            <Border x:Name="Body" CornerRadius="6" Margin="4,0"/>
-                            <Border x:Name="Mark" Width="3" Height="24" Background="{DynamicResource AccentBrush}"
-                                    CornerRadius="1.5" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                        <Grid Height="60" Margin="0,2" Background="Transparent">
+                            <Border x:Name="Body" CornerRadius="5" Margin="4,0"/>
                             <StackPanel VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}">
-                                <local:StudioIcon x:Name="Icon" Text="&#xE774;" FontSize="18" HorizontalAlignment="Center"/>
+                                <local:StudioIcon x:Name="Icon" Text="&#xE774;" FontSize="20" HorizontalAlignment="Center"/>
                                 <TextBlock x:Name="Title" Text="在线" FontSize="12" HorizontalAlignment="Center" Margin="0,4,0,0"/>
                             </StackPanel>
                         </Grid>
@@ -338,7 +340,6 @@
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Body" Property="Background" Value="{DynamicResource SelectionBrush}"/>
-                                <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
                                 <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
                                 <Setter TargetName="Title" Property="FontWeight" Value="SemiBold"/>
                             </Trigger>
@@ -389,7 +390,7 @@
                                                  Foreground="{DynamicResource MutedBrush}" Padding="0" Margin="0,0,8,0" TextWrapping="Wrap"
                                                  ToolTip="{Binding Key}" MinHeight="24"/>
                                         <TextBox Grid.Column="1" Text="{Binding Value, Mode=OneWay}" IsReadOnly="True" BorderThickness="0"
-                                                 Background="Transparent" Padding="0" MinHeight="24" TextWrapping="Wrap" ToolTip="选择文字后按 Ctrl+C 复制">
+                                                 Background="Transparent" Padding="0" MinHeight="24" TextWrapping="Wrap">
                                                 <TextBox.ContextMenu>
                                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                                         <MenuItem Header="复制参数名" Tag="Key" Click="ParameterCopy_OnClick" />
@@ -428,7 +429,7 @@
                               Checked="AlwaysOnTopToggle_OnChanged" Unchecked="AlwaysOnTopToggle_OnChanged"
                               PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                 <Button DockPanel.Dock="Right" Content="&#xE8A7;" Click="EnterCompactWorkspace_OnClick"
-                        Style="{StaticResource ToolIcon}" Margin="4,0" ToolTip="进入轻量模式，与 CAD 并排" AutomationProperties.Name="轻量模式"/>
+                        Style="{StaticResource ToolIcon}" Margin="4,0" AutomationProperties.Name="轻量模式"/>
                 <Border DockPanel.Dock="Right" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6"
                         Padding="2" VerticalAlignment="Center" Margin="12,0,4,0">
                     <StackPanel Orientation="Horizontal" AutomationProperties.Name="工作模式">
@@ -463,7 +464,7 @@
                     </StackPanel>
                 </Border>
                 <Button DockPanel.Dock="Right" Style="{StaticResource QuietButton}" Click="Connection_Click"
-                        ToolTip="{Binding PlacementHint}" VerticalAlignment="Center" AutomationProperties.Name="连接与放置">
+                        VerticalAlignment="Center" AutomationProperties.Name="连接与放置">
                     <StackPanel Orientation="Horizontal">
                         <Ellipse Style="{StaticResource ConnectionDot}"/>
                         <TextBlock Text="{Binding ConnectionLabel}" Foreground="{DynamicResource MutedBrush}" Margin="8,0,0,0"/>
@@ -474,7 +475,7 @@
                     <MenuItem Header="器件" Style="{StaticResource TopMenuItem}" SubmenuOpened="PartMenu_Opened">
                         <MenuItem x:Name="TopPlaceInAltiumMenuItem" Header="放置到 AD" Icon="&#xE77A;" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
                                   Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" IsEnabled="{Binding ShowSeparateExport}"
-                                  ToolTipService.ShowOnDisabled="True" ToolTip="{Binding PlacementHint}"
+                                  ToolTipService.ShowOnDisabled="True"
                                   PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                         <MenuItem Header="加入待导出清单" Icon="&#xE710;" Tag="queue" Click="QueueSelection_Click"/>
                         <MenuItem x:Name="TopExportAdLibraryMenuItem" Header="{Binding ExportTitle}" Icon="&#xE74E;" Uid="ExportAdLibrary" Click="DownloadResources_OnClick"
@@ -492,17 +493,13 @@
                                   PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                     </MenuItem>
                     <MenuItem Header="库管理" Style="{StaticResource TopMenuItem}">
-                        <MenuItem Header="器件库管理…" Icon="&#xE8F1;" Click="ManageLibrary_Click"/>
+                        <MenuItem Header="我的器件…" Icon="&#xE8F1;" Click="ManageLibrary_Click"/>
+                        <MenuItem Header="我的私有库…" Icon="&#xE753;" Click="ManageLibrary_Click" Tag="private"/>
                         <MenuItem Header="添加本地库文件…" Icon="&#xE710;" Click="ManageLibrary_Click" Tag="link"/>
                         <MenuItem x:Name="TopPlaceInCaptureMenuItem" Header="放置到 Capture" Uid="Place" Icon="&#xE77A;" Command="{Binding PlaceInAltiumCommand}"
-                                  IsEnabled="{Binding ShowCaptureExport}" ToolTipService.ShowOnDisabled="True" ToolTip="{Binding PlacementHint}"
+                                  IsEnabled="{Binding ShowCaptureExport}" ToolTipService.ShowOnDisabled="True"
                                   PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
-                        <MenuItem Header="注册 Capture 放置脚本" Click="RegisterCapture_Click" Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
-                        <MenuItem Header="Capture 符号库…" Icon="&#xE8B7;" Click="EditOlb_Click" Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}" ToolTip="编辑 OLB 或直接放置到 Capture"/>
-                        <MenuItem Header="下载缓存" ToolTip="{Binding LibraryDatabase}">
-                            <MenuItem Header="选择缓存目录…" Icon="&#xE838;" Click="LibraryPath_OnClick"/>
-                            <MenuItem Header="恢复默认缓存目录" Tag="default" Click="LibraryPath_OnClick"/>
-                        </MenuItem>
+                        <MenuItem Header="Capture 符号库…" Icon="&#xE8B7;" Click="EditOlb_Click" Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                         <Separator/>
                         <MenuItem Header="查看收藏分类" Icon="&#xE8B7;" Tag="view" SubmenuOpened="Folders_OnOpen"><MenuItem Header="全部收藏"/></MenuItem>
                         <MenuItem Header="{Binding FavoriteAction}" IsEnabled="{Binding CanFavorite}" Icon="&#xE734;" Click="Favorite_OnClick"/>
@@ -536,15 +533,22 @@
                                   Click="TopFootprintMeasureMenuItem_OnClick" PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown" />
                         <MenuItem Header="当前图页符号宽度…" Click="SymbolWidth_Click" IsEnabled="{Binding CanAdjustSymbol}"
                                   Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                        <MenuItem Header="Cadence 网络配色…" Icon="&#xE790;" Click="NetColors_Click"/>
                         <MenuItem Header="开关电源计算器…" Icon="&#xE8EF;" Click="PowerStage_Click"/>
                         <Separator Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                        <MenuItem Header="注册 Capture 放置脚本" Click="RegisterCapture_Click" Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                         <MenuItem Header="修复 AD 脚本注册…" Icon="&#xE90F;" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                  ToolTip="刷新本地桥接脚本并重新注册 AD 常驻扩展，完成后需重启 AD"
-                                  Click="RepairAltiumScriptRegistration_OnClick"/>
-                        <MenuItem Header="清除 AD 放置任务…" Icon="&#xE74D;" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" Click="ClearAllJobs_OnClick"
-                                  ToolTip="清除全部 AD 任务，不影响待导出清单、统一库或缓存"/>
+                                                                    Click="RepairAltiumScriptRegistration_OnClick"/>
+                        <MenuItem Header="清除 AD 放置任务…" Icon="&#xE74D;" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" Click="ClearAllJobs_OnClick"/>
                     </MenuItem>
                     <MenuItem x:Name="TopSettingsMenuItem" Header="设置" Style="{StaticResource TopMenuItem}" SubmenuOpened="SettingsMenu_OnSubmenuOpened">
+                        <MenuItem Header="个人总库位置…" Icon="&#xE8B7;" Click="PersonalLibraryLocation_Click" ToolTip="{Binding LocalLibraryPath}"/>
+                        <MenuItem Header="私有库连接…" Icon="&#xE753;" Click="PrivateConnection_Click"/>
+                        <MenuItem Header="Cadence 本地库…" Icon="&#xE8F1;" Click="CaptureLibraries_Click"/>
+                        <MenuItem Header="下载缓存" ToolTip="{Binding DownloadCache}">
+                            <MenuItem Header="选择缓存目录…" Icon="&#xE838;" Click="LibraryPath_OnClick"/>
+                            <MenuItem Header="恢复默认缓存目录" Tag="default" Click="LibraryPath_OnClick"/>
+                        </MenuItem>
                         <MenuItem x:Name="TopThemeMenuItem" Header="外观主题" Icon="&#xE790;">
                             <MenuItem x:Name="TopSystemThemeMenuItem" Header="跟随系统" Tag="System" IsCheckable="True" StaysOpenOnClick="True"
                                       Click="ThemeMenuItem_OnClick" />
@@ -562,12 +566,10 @@
                         <MenuItem x:Name="TopAutoCompactMenuItem" Header="置顶时进入轻量模式" IsCheckable="True"
                                   Click="TopAutoCompactMenuItem_OnClick" />
                         <Separator Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
-                        <MenuItem Header="优先导出 AD 库" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" IsCheckable="True" IsChecked="{Binding PreferExport, Mode=TwoWay}"
-                                  ToolTip="未检测到可用的 AD 放置扩展时，自动优先导出。"/>
+                        <MenuItem Header="优先导出 AD 库" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" IsCheckable="True" IsChecked="{Binding PreferExport, Mode=TwoWay}"/>
                         <MenuItem x:Name="TopSchematicDisplayMenuItem" Header="原理图显示" MenuItem.Click="SchematicOptions_Click">
                             <MenuItem x:Name="TopAutoDisplayMenuItem" Header="按器件自动判断" IsCheckable="True" StaysOpenOnClick="True"
-                                      IsChecked="{Binding AutoSchematicDisplay, Mode=TwoWay}"
-                                      ToolTip="预览、导出和放置同步。手动修改下方任一项将切换为手动模式。"/>
+                                      IsChecked="{Binding AutoSchematicDisplay, Mode=TwoWay}"/>
                             <Separator/>
                             <MenuItem x:Name="TopSchematicDesignatorMenuItem" Header="位号" IsCheckable="True" StaysOpenOnClick="True"
                                       IsChecked="{Binding ShowSchematicDesignator, Mode=TwoWay}"/>
@@ -590,8 +592,7 @@
                         <MenuItem x:Name="TopDebugInformationMenuItem" Header="显示调试信息" IsCheckable="True"
                                   Click="TopDebugInformationMenuItem_OnClick" />
                         <MenuItem x:Name="TopCheckForUpdatesMenuItem" Header="检查更新…" Icon="&#xE72C;"
-                                  ToolTip="从 GitHub Release 检查并安装 CRDITO 新版本"
-                                  Click="CheckForUpdatesMenuItem_OnClick" />
+                                                                    Click="CheckForUpdatesMenuItem_OnClick" />
                         <MenuItem Header="许可与版权…" Icon="&#xE946;" Click="LicenseAndCopyright_OnClick"/>
                     </MenuItem>
                 </Menu>
@@ -602,7 +603,7 @@
             <Border Width="64" Background="{DynamicResource MenuBarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                 <DockPanel LastChildFill="False" Margin="0,6">
                     <Button DockPanel.Dock="Bottom" Content="库管理" Tag="&#xE8F1;" Style="{StaticResource RailAction}"
-                            Click="ManageLibrary_Click" ToolTip="管理器件、符号与封装库"/>
+                            Click="ManageLibrary_Click"/>
                     <Grid DockPanel.Dock="Bottom">
                         <Button Content="批量导出" Tag="&#xE74E;" Uid="ExportAdLibrary"
                                 ToolTip="{Binding ExportTitle}" Click="DownloadResources_OnClick" Style="{StaticResource RailAction}"
@@ -626,7 +627,7 @@
                             Style="{StaticResource RailAction}"/>
                 </DockPanel>
             </Border>
-            <Grid Margin="8" SizeChanged="Workspace_OnSizeChanged">
+            <Grid Margin="10" SizeChanged="Workspace_OnSizeChanged">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="ResultsPaneColumn" Width="448" MinWidth="352"/>
                     <ColumnDefinition Width="8"/>
@@ -636,25 +637,25 @@
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="52"/>
-                        <RowDefinition Height="36"/>
+                        <RowDefinition Height="40"/>
                         <RowDefinition/>
                     </Grid.RowDefinitions>
                     <DockPanel Margin="12,12,12,4">
-                        <Button DockPanel.Dock="Right" Click="Filter_Click" Margin="8,0,0,0" Padding="10,0" ToolTip="按分类、品牌、封装、参数或价格筛选">
+                        <Button DockPanel.Dock="Right" Click="Filter_Click" Margin="8,0,0,0" Padding="10,0">
                             <StackPanel Orientation="Horizontal">
                                 <local:StudioIcon Text="&#xE71C;" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                 <TextBlock Text="{Binding FilterLabel}"/>
                             </StackPanel>
                         </Button>
                         <Grid>
-                            <TextBox x:Name="SearchBox" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}" Padding="12,0,60,0"
+                            <TextBox x:Name="SearchBox" Text="{Binding Query, UpdateSourceTrigger=PropertyChanged}" Padding="36,0,32,0"
                                      PreviewKeyDown="SearchBox_OnKeyDown" VerticalContentAlignment="Center" FontSize="14"
-                                     AutomationProperties.Name="搜索器件" ToolTip="Ctrl+F 搜索，↓ 进入列表，Enter 执行主操作"/>
+                                     AutomationProperties.Name="搜索器件"/>
                             <TextBlock Tag="{Binding ElementName=SearchBox}" Text="编号、型号、厂商或封装" Style="{StaticResource SearchHint}"
-                                       FontSize="13" Margin="12,0,72,0" TextTrimming="CharacterEllipsis"/>
-                            <Button Style="{StaticResource ClearButton}" Margin="0,0,36,0" Click="ClearSearch_OnClick"/>
+                                       FontSize="13" Margin="37,0,34,0" TextTrimming="CharacterEllipsis"/>
+                            <Button Style="{StaticResource ClearButton}" Margin="0,0,4,0" Click="ClearSearch_OnClick"/>
                             <Button Style="{StaticResource ToolIcon}" Command="{Binding SearchCommand}" Content="&#xE721;"
-                                    HorizontalAlignment="Right" Margin="0,0,2,0" Foreground="{DynamicResource AccentBrush}" ToolTip="搜索 (Enter)" AutomationProperties.Name="搜索"/>
+                                    HorizontalAlignment="Left" Margin="2,0,0,0" Foreground="{DynamicResource MutedBrush}" ToolTip="搜索 (Enter)" AutomationProperties.Name="搜索"/>
                         </Grid>
                     </DockPanel>
                     <Border Grid.Row="1" BorderBrush="{DynamicResource SubtleBorderBrush}" BorderThickness="0,0,0,1" Padding="12,0,6,0">
@@ -663,7 +664,7 @@
                                     ToolTip="选择显示列" AutomationProperties.Name="选择显示列"/>
                             <Button DockPanel.Dock="Right" Content="&#xE72C;" Style="{StaticResource ToolIcon}" Command="{Binding ForceRefreshCommand}"
                                     ToolTip="刷新当前结果" AutomationProperties.Name="刷新"/>
-                            <CheckBox DockPanel.Dock="Right" Content="有模型" ToolTip="仅显示有 EDA 模型的器件" IsChecked="{Binding HasEdaModelOnly}" Margin="0,0,8,0">
+                            <CheckBox DockPanel.Dock="Right" Content="有模型" IsChecked="{Binding HasEdaModelOnly}" Margin="0,0,8,0">
                                 <CheckBox.Style>
                                     <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
                                         <Style.Triggers>
@@ -693,6 +694,19 @@
                         </DockPanel>
                     </Border>
                     <DockPanel Grid.Row="2" Margin="0,0,0,4">
+                    <Border x:Name="ResultRangeBar" DockPanel.Dock="Bottom" Padding="12,2,6,0"
+                            BorderThickness="0,1,0,0" BorderBrush="{DynamicResource SubtleBorderBrush}" Visibility="Collapsed">
+                        <DockPanel>
+                            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                                <Button x:Name="PreviousResults" Click="PageResults_Click" Content="&#xE76B;" Style="{StaticResource ToolIcon}"
+                                        AutomationProperties.Name="向上翻页" ToolTip="向上翻页"/>
+                                <Button x:Name="NextResults" Click="PageResults_Click" Content="&#xE76C;" Style="{StaticResource ToolIcon}"
+                                        AutomationProperties.Name="向下翻页" ToolTip="向下翻页"/>
+                            </StackPanel>
+                            <TextBlock x:Name="ResultRange" FontSize="12" Foreground="{DynamicResource MutedBrush}"
+                                       Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </Border>
                     <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
                             Padding="12,8,12,4" MaxHeight="232">
                         <Border.Style>
@@ -728,6 +742,7 @@
                     </Border>
                     <Grid>
                         <DataGrid x:Name="ResultsGrid" ItemsSource="{Binding Results}" SelectedItem="{Binding SelectedResult, Mode=TwoWay}"
+                                  SizeChanged="ResultsGrid_SizeChanged"
                                   PreviewMouseRightButtonDown="LocalRow_RightClick"
                                   PreviewMouseDoubleClick="Results_OnDoubleClick" PreviewKeyDown="Results_OnKeyDown"
                                   SelectionChanged="Results_OnSelectionChanged" AutoGenerateColumns="False" IsReadOnly="True"
@@ -767,24 +782,23 @@
                                     <Setter Property="Background" Value="{DynamicResource GridHeaderBrush}" />
                                     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
                                     <Setter Property="Padding" Value="8,4"/>
-                                    <Setter Property="FontSize" Value="12"/>
+                                    <Setter Property="FontSize" Value="13"/>
                                     <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
                                     <Setter Property="BorderThickness" Value="0,0,0,1" />
                                     <Setter Property="FontWeight" Value="SemiBold" />
-                                    <Setter Property="ToolTip" Value="右键选择显示列" />
                                     <Setter Property="ContextMenu" Value="{StaticResource ResultColumnMenu}" />
                                     <Style.Triggers>
                                         <Trigger Property="Content" Value="库存"><Setter Property="HorizontalContentAlignment" Value="Right"/></Trigger>
-                                        <Trigger Property="Content" Value="价格"><Setter Property="HorizontalContentAlignment" Value="Right"/></Trigger>
+                                        <Trigger Property="Content" Value="单价"><Setter Property="HorizontalContentAlignment" Value="Right"/></Trigger>
                                     </Style.Triggers>
                                 </Style>
                             </DataGrid.Resources>
                             <DataGrid.Columns>
-                                <DataGridTextColumn x:Name="SourcePartIdColumn" Header="编号" Binding="{Binding SourcePartId}" ElementStyle="{StaticResource ResultText}" Width="82" />
-                                <DataGridTextColumn x:Name="ManufacturerPartNumberColumn" Header="制造商型号" Binding="{Binding ManufacturerPartNumber}" ElementStyle="{StaticResource ResultText}" Width="1.15*" MinWidth="92" />
-                                <DataGridTextColumn x:Name="PackageNameColumn" Header="封装" Binding="{Binding PackageName}" ElementStyle="{StaticResource ResultText}" Width="1*" MinWidth="88" MaxWidth="180" />
-                                <DataGridTextColumn x:Name="StockColumn" Header="库存" Binding="{Binding Stock, StringFormat=N0}" ElementStyle="{StaticResource NumericResult}" Width="62" />
-                                <DataGridTextColumn x:Name="PriceColumn" Header="价格" Binding="{Binding PriceSummary}" Width="84">
+                                <DataGridTextColumn x:Name="SourcePartIdColumn" Header="编号" Binding="{Binding SourcePartId}" ElementStyle="{StaticResource ResultText}" Width="82" MinWidth="82"/>
+                                <DataGridTextColumn x:Name="ManufacturerPartNumberColumn" Header="制造商型号" Binding="{Binding ManufacturerPartNumber}" ElementStyle="{StaticResource ResultText}" Width="1.35*" MinWidth="140"/>
+                                <DataGridTextColumn x:Name="PackageNameColumn" Header="封装" Binding="{Binding PackageName}" ElementStyle="{StaticResource ResultText}" Width="1*" MinWidth="104" MaxWidth="180"/>
+                                <DataGridTextColumn x:Name="StockColumn" Header="库存" Binding="{Binding Stock, StringFormat=N0}" ElementStyle="{StaticResource NumericResult}" Width="62" MinWidth="62"/>
+                                <DataGridTextColumn x:Name="PriceColumn" Header="单价" Binding="{Binding PriceSummary}" Width="84" MinWidth="84">
                                     <DataGridTextColumn.ElementStyle>
                                         <Style TargetType="TextBlock" BasedOn="{StaticResource NumericResult}">
                                             <Setter Property="ToolTip" Value="{Binding PriceBreakdown}"/>
@@ -842,39 +856,6 @@
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
                                     </StackPanel>
-                                    <TextBlock Text="搜索示例" Style="{StaticResource SectionTitle}" Margin="4,0,0,8"/>
-                                    <Button Tag="C2040" Click="ExampleSearch_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Stretch" Padding="4,10">
-                                        <DockPanel>
-                                            <local:StudioIcon DockPanel.Dock="Right" Text="&#xE72A;" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
-                                            <TextBlock Text="立创编号" Foreground="{DynamicResource MutedBrush}" Width="80"/>
-                                            <TextBlock Text="C2040" FontWeight="SemiBold"/>
-                                        </DockPanel>
-                                    </Button>
-                                    <Border Height="1" Background="{DynamicResource SubtleBorderBrush}" Margin="4,0"/>
-                                    <Button Tag="STM32F103C8T6" Click="ExampleSearch_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Stretch" Padding="4,10">
-                                        <DockPanel>
-                                            <local:StudioIcon DockPanel.Dock="Right" Text="&#xE72A;" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
-                                            <TextBlock Text="型号" Foreground="{DynamicResource MutedBrush}" Width="80"/>
-                                            <TextBlock Text="STM32F103C8T6" FontWeight="SemiBold"/>
-                                        </DockPanel>
-                                    </Button>
-                                    <Border Height="1" Background="{DynamicResource SubtleBorderBrush}" Margin="4,0"/>
-                                    <Button Tag="SOT-23" Click="ExampleSearch_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Stretch" Padding="4,10">
-                                        <DockPanel>
-                                            <local:StudioIcon DockPanel.Dock="Right" Text="&#xE72A;" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
-                                            <TextBlock Text="封装" Foreground="{DynamicResource MutedBrush}" Width="80"/>
-                                            <TextBlock Text="SOT-23" FontWeight="SemiBold"/>
-                                        </DockPanel>
-                                    </Button>
-                                    <Border Height="1" Background="{DynamicResource SubtleBorderBrush}" Margin="4,0"/>
-                                    <Button Tag="运算放大器" Click="ExampleSearch_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Stretch" Padding="4,10">
-                                        <DockPanel>
-                                            <local:StudioIcon DockPanel.Dock="Right" Text="&#xE72A;" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
-                                            <TextBlock Text="关键词" Foreground="{DynamicResource MutedBrush}" Width="80"/>
-                                            <TextBlock Text="运算放大器" FontWeight="SemiBold"/>
-                                        </DockPanel>
-                                    </Button>
-                                    <Border Height="1" Background="{DynamicResource SubtleBorderBrush}" Margin="4,0"/>
                                 </StackPanel>
                                 </ScrollViewer>
                                 <StackPanel VerticalAlignment="Center" Margin="18,0" Visibility="{Binding HasSearched, Converter={StaticResource BooleanToVisibilityConverter}}">
@@ -888,25 +869,17 @@
                                             </Style>
                                         </TextBlock.Style>
                                     </TextBlock>
-                                    <TextBlock TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,14" Foreground="{DynamicResource MutedBrush}">
+                                    <TextBlock TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource MutedBrush}">
                                         <TextBlock.Style>
                                             <Style TargetType="TextBlock">
-                                                <Setter Property="Text" Value="换个关键词，或调整上方筛选条件"/>
+                                                <Setter Property="Visibility" Value="Collapsed"/>
                                                 <Style.Triggers>
-                                                    <MultiDataTrigger>
-                                                        <MultiDataTrigger.Conditions>
-                                                            <Condition Binding="{Binding SelectedDataSource}" Value="我的收藏"/>
-                                                            <Condition Binding="{Binding Query}" Value=""/>
-                                                            <Condition Binding="{Binding InStockOnly}" Value="False"/>
-                                                        </MultiDataTrigger.Conditions>
-                                                        <Setter Property="Text" Value="在器件预览中点击「收藏」，或切换收藏分类"/>
-                                                    </MultiDataTrigger>
-                                                    <DataTrigger Binding="{Binding SearchFailed}" Value="True"><Setter Property="Text" Value="{Binding DisplayStatusMessage}"/></DataTrigger>
+                                                    <DataTrigger Binding="{Binding SearchFailed}" Value="True"><Setter Property="Visibility" Value="Visible"/><Setter Property="Text" Value="{Binding DisplayStatusMessage}"/></DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </TextBlock.Style>
                                     </TextBlock>
-                                    <Button Content="清空搜索" HorizontalAlignment="Center" Click="ClearSearch_OnClick">
+                                    <Button Content="清空搜索" HorizontalAlignment="Center" Margin="0,12,0,0" Click="ClearSearch_OnClick">
                                         <Button.Style>
                                             <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
                                                 <Style.Triggers>
@@ -956,7 +929,7 @@
                 </Grid>
             </Border>
 
-            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="Transparent" ToolTip="拖动调整列表宽度"
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="Transparent"
                           DragCompleted="ResultsSplit_OnCompleted">
                 <GridSplitter.Template>
                     <ControlTemplate TargetType="GridSplitter">
@@ -971,7 +944,7 @@
             </GridSplitter>
 
             <Border Grid.Column="2" Style="{StaticResource WorkspacePane}" Padding="0">
-            <Grid Margin="0,0,0,4">
+            <Grid Margin="0,0,0,2">
                 <Grid.Style>
                     <Style TargetType="Grid">
                         <Style.Triggers>
@@ -979,14 +952,14 @@
                         </Style.Triggers>
                     </Style>
                 </Grid.Style>
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                <Grid Margin="16,10,12,10">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid Margin="16,10,12,4">
                     <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
                             <Button Content="{Binding FavoriteLabel}" Tag="&#xE734;" ContentTemplate="{StaticResource StudioTextIconTemplate}" Click="Favorite_OnClick" IsEnabled="{Binding CanFavorite}"
                                     Style="{StaticResource QuietButton}" Padding="8,0"/>
-                            <Button Click="QueueCurrent_Click" ToolTip="{Binding QueueLabel}"
+                            <Button Margin="4,0,0,0" Click="QueueCurrent_Click" ToolTip="{Binding QueueLabel}"
                                     IsEnabled="{Binding CanDownloadSelected}" AutomationProperties.Name="{Binding QueueLabel}">
                                 <Button.Style>
                                     <Style TargetType="Button" BasedOn="{StaticResource ToolIcon}">
@@ -1000,21 +973,22 @@
                                     </Style>
                                 </Button.Style>
                             </Button>
-                            <Border Width="1" Height="16" Background="{DynamicResource BorderBrush}" Margin="8,0"/>
-                            <ToggleButton x:Name="QuadViewToggle" Content="四视图" Padding="10,0" Margin="0,1,4,1"
-                                          Checked="QuadViewToggle_OnChanged" Unchecked="QuadViewToggle_OnChanged" ToolTip="切换四视图与单视图"/>
-                            <ToggleButton x:Name="InspectToggle" Content="参数" Padding="10,0" Margin="0,1"
-                                          Visibility="{Binding IsChecked, ElementName=QuadViewToggle, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                          Checked="Inspect_Changed" Unchecked="Inspect_Changed" ToolTip="显示参数；宽窗中与图纸并排"/>
                         </StackPanel>
-                        <TextBlock Text="{Binding SelectedComponent.ManufacturerPartNumber}" ToolTip="{Binding SelectedComponent.ManufacturerPartNumber}"
+                        <DockPanel HorizontalAlignment="Left">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource ToolIcon}" Content="&#xE8C8;" Click="CopyModelNumber_Click"
+                                    ToolTip="复制制造商型号" AutomationProperties.Name="复制制造商型号"/>
+                            <TextBlock Text="{Binding SelectedComponent.ManufacturerPartNumber}" ToolTip="{Binding SelectedComponent.ManufacturerPartNumber}"
                                    TextTrimming="CharacterEllipsis" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </DockPanel>
                     </DockPanel>
                     <DockPanel Grid.Row="1" Margin="0,4,0,4">
                         <local:NoticeLine DockPanel.Dock="Right" Margin="12,0,0,0" Style="{StaticResource ValidationLine}"/>
-                        <TextBlock Text="{Binding SelectedComponent.SourcePartId}" Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding SelectedComponent.SourcePartId}" VerticalAlignment="Center" FontWeight="SemiBold"
+                                   ToolTip="{Binding SelectedComponent.SourcePartId}" TextTrimming="CharacterEllipsis" MaxWidth="118"/>
+                        <Border Width="1" Height="14" Background="{DynamicResource BorderBrush}" Margin="10,0"/>
                         <TextBlock Text="{Binding SelectedComponent.PackageName}" ToolTip="{Binding SelectedComponent.PackageName}" MaxWidth="152"
-                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        <Border Width="1" Height="14" Background="{DynamicResource BorderBrush}" Margin="10,0"/>
                         <TextBlock Text="{Binding SelectedComponent.Manufacturer}" ToolTip="{Binding SelectedComponent.Manufacturer}"
                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                     </DockPanel>
@@ -1026,7 +1000,23 @@
                                    Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                     </DockPanel>
                 </Grid>
-                <Grid Grid.Row="1" x:Name="PreviewDeck" SizeChanged="PreviewDeck_Resized">
+                <DockPanel Grid.Row="1" Margin="8,0,12,0" Height="38">
+                    <ToggleButton x:Name="InspectToggle" DockPanel.Dock="Right" Content="并排参数" Padding="10,0" Margin="4,5,0,5"
+                                  MinHeight="26" Visibility="Collapsed" Checked="Inspect_Changed" Unchecked="Inspect_Changed"/>
+                    <ListBox x:Name="ViewSelector" SelectionChanged="PreviewMode_Changed" SelectedIndex="0"
+                             AutomationProperties.Name="器件预览" BorderThickness="0" Background="Transparent" Padding="0"
+                             IsSynchronizedWithCurrentItem="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Disabled" ItemContainerStyle="{StaticResource ViewSelectorItem}">
+                        <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                        <ListBoxItem Content="四视图"/>
+                        <ListBoxItem Content="实物"/>
+                        <ListBoxItem Content="原理图"/>
+                        <ListBoxItem Content="PCB 封装"/>
+                        <ListBoxItem Content="3D 模型"/>
+                        <ListBoxItem Content="参数"/>
+                    </ListBox>
+                </DockPanel>
+                <Grid Grid.Row="2" x:Name="PreviewDeck" SizeChanged="PreviewDeck_Resized">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition/>
                         <ColumnDefinition x:Name="InspectorColumn" Width="0"/>
@@ -1040,78 +1030,7 @@
                             <ContentControl x:Name="InspectorBody" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
                         </DockPanel>
                     </Border>
-                <TabControl x:Name="PreviewTabs" Background="{DynamicResource SurfaceBrush}" BorderThickness="0" Foreground="{DynamicResource TextBrush}"
-                            SelectionChanged="PreviewTabs_OnSelectionChanged">
-                    <TabItem Header="原理图">
-                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
-                            <Grid>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="*" />
-                                </Grid.RowDefinitions>
-                                <StackPanel x:Name="SymbolUnitNavigation" Orientation="Horizontal" Margin="12,5,12,3" Visibility="Collapsed">
-                                    <Button x:Name="PreviousSymbolUnitButton" Content="上一页" Padding="10,2" Click="PreviousSymbolUnit_OnClick" />
-                                    <TextBlock x:Name="SymbolUnitText" MinWidth="96" Margin="10,0" VerticalAlignment="Center" TextAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                                    <Button x:Name="NextSymbolUnitButton" Content="下一页" Padding="10,2" Click="NextSymbolUnit_OnClick" />
-                                </StackPanel>
-                                <local:GpuPreviewSurface x:Name="SymbolCanvas" Grid.Row="1" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
-                                        Style="{StaticResource ModelLoadingBlurStyle}"
-                                        Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
-                                        MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
-                                        LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
-                                <Border Grid.RowSpan="2" Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
-                                        Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
-                                    <ContentControl Content="原理图加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
-                                </Border>
-                            </Grid>
-                        </Border>
-                    </TabItem>
-                    <TabItem Header="PCB 封装">
-                        <Border Background="#171717" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
-                            <Grid>
-                                <local:GpuPreviewSurface x:Name="FootprintCanvas" SizeChanged="PreviewCanvas_OnSizeChanged" ClipToBounds="True"
-                                        Style="{StaticResource ModelLoadingBlurStyle}"
-                                        Cursor="SizeAll" MouseWheel="PreviewCanvas_OnMouseWheel" MouseLeftButtonDown="PreviewCanvas_OnMouseLeftButtonDown"
-                                        MouseLeftButtonUp="PreviewCanvas_OnMouseLeftButtonUp" MouseMove="PreviewCanvas_OnMouseMove"
-                                        LostMouseCapture="PreviewCanvas_OnLostMouseCapture" />
-                                <ToggleButton x:Name="FootprintDimensionsToggle" Content="尺寸 (mm)" Panel.ZIndex="1"
-                                              HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8" Padding="8,3" MinHeight="26"
-                                              Checked="FootprintDimensionsToggle_OnChanged" Unchecked="FootprintDimensionsToggle_OnChanged"
-                                              ToolTip="显示封装总宽和总高" />
-                                <Border Panel.ZIndex="4" Background="{DynamicResource LoadingOverlayBrush}"
-                                        Style="{StaticResource ModelLoadingOverlayStyle}" IsHitTestVisible="True">
-                                    <ContentControl Content="PCB 封装加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
-                                </Border>
-                            </Grid>
-                        </Border>
-                    </TabItem>
-                    <TabItem Header="3D 模型">
-                        <Grid Background="{DynamicResource WindowBrush}" ClipToBounds="True">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="36" />
-                                <RowDefinition Height="*" />
-                                <RowDefinition Height="32" />
-                            </Grid.RowDefinitions>
-                            <local:OpenGlModelPreviewHost x:Name="ThreeDPreview" Grid.Row="1" />
-                            <Border x:Name="ThreeDLoadingOverlay" Grid.Row="1" Visibility="Collapsed" Background="{DynamicResource LoadingOverlayBrush}" IsHitTestVisible="False">
-                                <ContentControl Content="3D 模型加载中" Template="{StaticResource LoadingIndicatorTemplate}" />
-                            </Border>
-                            <Border Grid.Row="0" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0"
-                                    Background="{DynamicResource OverlaySurfaceBrush}" BorderBrush="{DynamicResource ControlBorderBrush}" BorderThickness="1" Padding="6,4">
-                                <StackPanel x:Name="ThreeDControls" Orientation="Horizontal"/>
-                            </Border>
-                            <Border Grid.Row="2" Background="{DynamicResource OverlaySurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="8,5" IsHitTestVisible="False">
-                                <DockPanel>
-                                    <TextBlock x:Name="ThreeDStatusText" Text="选择在线器件后加载 STEP 预览" Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis" />
-                                </DockPanel>
-                            </Border>
-                        </Grid>
-                    </TabItem>
-                    <TabItem Header="参数">
-                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ParameterRows}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-                    </TabItem>
-                </TabControl>
-                <Grid x:Name="QuadViewPanel" Visibility="Collapsed" Background="{DynamicResource SurfaceBrush}">
+                <Grid x:Name="QuadViewPanel" Background="{DynamicResource SurfaceBrush}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
                         <RowDefinition Height="*" />
@@ -1123,7 +1042,7 @@
 
                     <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,1,0">
                         <Grid>
-                            <Grid.RowDefinitions><RowDefinition Height="32" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="34" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                             <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,0,32,0">
                                 <TextBlock Text="实物图" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </Border>
@@ -1131,7 +1050,7 @@
                             <Grid Grid.Row="1" Background="{DynamicResource SurfaceBrush}">
                                 <Grid x:Name="ProductPhotoContent">
                                     <Image x:Name="ProductPhoto" Stretch="Uniform" Margin="12" RenderOptions.BitmapScalingMode="HighQuality" />
-                                    <TextBlock x:Name="ProductPhotoPlaceholder" Text="选择嘉立创器件后加载实物图" Foreground="{DynamicResource MutedBrush}"
+                                    <TextBlock x:Name="ProductPhotoPlaceholder" Text="" Foreground="{DynamicResource MutedBrush}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" />
                                 </Grid>
                                 <Border x:Name="ProductPhotoLoadingOverlay" Panel.ZIndex="4" Visibility="Collapsed"
@@ -1144,21 +1063,20 @@
 
                     <Border Grid.Row="0" Grid.Column="1" Background="#FFFDF7" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
                         <Grid>
-                            <Grid.RowDefinitions><RowDefinition Height="32" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="34" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                             <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,0,32,0">
                                 <DockPanel>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
-                                                Visibility="{Binding Visibility, ElementName=SymbolUnitNavigation}">
+                                                x:Name="SymbolUnitNavigation" Visibility="Collapsed">
                                         <Button Content="&#xE76B;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="上一页" Style="{StaticResource QuietButton}" Padding="5,0" MinHeight="23"
-                                                IsEnabled="{Binding IsEnabled, ElementName=PreviousSymbolUnitButton}" Click="PreviousSymbolUnit_OnClick"/>
-                                        <TextBlock Text="{Binding Text, ElementName=SymbolUnitText}" MinWidth="44" TextAlignment="Center" VerticalAlignment="Center"/>
+                                                x:Name="PreviousSymbolUnitButton" Click="PreviousSymbolUnit_OnClick"/>
+                                        <TextBlock x:Name="SymbolUnitText" MinWidth="44" TextAlignment="Center" VerticalAlignment="Center"/>
                                         <Button Content="&#xE76C;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="下一页" Style="{StaticResource QuietButton}" Padding="5,0" MinHeight="23"
-                                                IsEnabled="{Binding IsEnabled, ElementName=NextSymbolUnitButton}" Click="NextSymbolUnit_OnClick"/>
+                                                x:Name="NextSymbolUnitButton" Click="NextSymbolUnit_OnClick"/>
                                     </StackPanel>
                                     <Button DockPanel.Dock="Right" MinHeight="23" Padding="7,0" Margin="2,0,4,0"
                                             Content="调宽" Click="SymbolWidth_Click" IsEnabled="{Binding CanAdjustSymbol}" ToolTipService.ShowOnDisabled="True"
-                                            Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                            ToolTip="调整当前图页的矩形符号，应用到本次会话的 AD 导出与放置"/>
+                                            Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                     <TextBlock Text="原理图" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 </DockPanel>
                             </Border>
@@ -1177,7 +1095,7 @@
 
                     <Border Grid.Row="1" Grid.Column="0" Background="#171717" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,1,0">
                         <Grid>
-                            <Grid.RowDefinitions><RowDefinition Height="32" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="34" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                             <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,0,32,0">
                                 <Grid>
                                     <TextBlock Text="PCB 封装" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -1202,7 +1120,7 @@
 
                     <Border Grid.Row="1" Grid.Column="1" Background="{DynamicResource WindowBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
                         <Grid>
-                            <Grid.RowDefinitions><RowDefinition Height="32" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="34" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                             <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,0,32,0">
                                 <TextBlock Text="3D 模型" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </Border>
@@ -1222,7 +1140,7 @@
                                 </StackPanel>
                             </Grid>
                             <local:OpenGlModelPreviewHost x:Name="QuadThreeDPreview" Grid.Row="1" />
-                            <TextBlock Grid.Row="1" x:Name="QuadThreeDEmpty" Text="{Binding Text, ElementName=ThreeDStatusText}"
+                            <TextBlock Grid.Row="1" x:Name="QuadThreeDEmpty" Text=""
                                        HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"
                                        Margin="8" TextWrapping="Wrap" TextAlignment="Center" Visibility="Collapsed"/>
                             <Border x:Name="QuadThreeDLoadingOverlay" Grid.Row="1" Visibility="Collapsed" Background="{DynamicResource LoadingOverlayBrush}" IsHitTestVisible="False">
@@ -1255,8 +1173,7 @@
                     <ComboBox ItemsSource="{Binding ConflictPolicies}" SelectedItem="{Binding SelectedConflictPolicy}" Width="155" Margin="0,0,6,0">
                         <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding DisplayName}" /></DataTemplate></ComboBox.ItemTemplate>
                     </ComboBox>
-                    <CheckBox Content="批准破坏性覆盖" IsChecked="{Binding BreakingChangeApproved}" Margin="0,0,8,0"
-                              ToolTip="仅当覆盖策略无法取得旧模型，或差异包含引脚映射变化时使用" />
+                    <CheckBox Content="批准破坏性覆盖" IsChecked="{Binding BreakingChangeApproved}" Margin="0,0,8,0"/>
                     </StackPanel>
                     <TextBlock Text="{Binding DifferenceSummary}" Foreground="{DynamicResource WarningBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                 </DockPanel>
@@ -1265,23 +1182,21 @@
                     <ContentControl Content="{Binding}" ContentTemplate="{StaticResource PlacementNames}"
                                     IsEnabled="{Binding HasSelection}" HorizontalContentAlignment="Stretch"
                                     Margin="0,0,16,0" VerticalAlignment="Center"/>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Height="36">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Height="36" Margin="0,2">
                         <TextBlock Text="导出方式" Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" Margin="0,0,8,0"/>
                         <ComboBox Visibility="{Binding AdMode, Converter={StaticResource BooleanToVisibilityConverter}}" ItemsSource="{Binding ExportModes}" SelectedItem="{Binding SelectedExportMode, Mode=TwoWay}"
-                                  Width="180" Margin="0,0,12,0" ToolTip="选择导出时的默认文件组织方式">
+                                  Width="180" Margin="0,0,12,0">
                             <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding DisplayName}"/></DataTemplate></ComboBox.ItemTemplate>
                         </ComboBox>
                         <Button Content="导出 AD 库…" Click="ExportCurrent_Click" IsEnabled="{Binding CanExportCurrent}" Margin="0,0,8,0"
-                                Visibility="{Binding ShowSeparateExport, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                ToolTip="导出当前器件，保留批量清单"/>
-                        <Button Content="导出 Cadence 库…" Click="ExportCurrent_Click" IsEnabled="{Binding CanExportCurrent}" Margin="0,0,8,0" ToolTip="导出当前器件，保留批量清单"
+                                Visibility="{Binding ShowSeparateExport, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                        <Button Content="导出 Cadence 库…" Click="ExportCurrent_Click" IsEnabled="{Binding CanExportCurrent}" Margin="0,0,8,0"
                                 Visibility="{Binding ShowCaptureExport, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                         <Button Content="从 OLB 放置…" Click="EditOlb_Click" Margin="0,0,8,0"
-                                ToolTip="选择已有 OLB 中的符号，直接放置到 Capture" Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                         <Button Content="{Binding PlacementButtonText}" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
-                                Style="{StaticResource PrimaryButton}" MinWidth="126" FontWeight="SemiBold"
-                                PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"
-                                ToolTip="{Binding CurrentActionHint}"/>
+                                Style="{StaticResource PrimaryButton}" MinWidth="138" FontWeight="SemiBold"
+                                PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"/>
                     </StackPanel>
                 </Grid>
                     <local:NoticeLine Visibility="{Binding ShowDebugInformation, Converter={StaticResource BooleanToVisibilityConverter}}">
@@ -1312,8 +1227,6 @@
                 <StackPanel>
                     <TextBlock Text="配置快捷键" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
                     <TextBlock x:Name="ShortcutCaptureActionText" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,12" />
-                    <TextBlock Text="按下新的组合键即可保存。Esc 取消，Delete 或 Backspace 清除。"
-                               Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" />
                     <local:NoticeLine Margin="0,12,0,0" Style="{StaticResource InlineError}">
                         <TextBlock x:Name="ShortcutCaptureConflictText" TextWrapping="Wrap"/>
                     </local:NoticeLine>
@@ -1337,19 +1250,18 @@
                               Checked="AlwaysOnTopToggle_OnChanged" Unchecked="AlwaysOnTopToggle_OnChanged" />
                 <Button DockPanel.Dock="Right" Content="&#xE740;" ContentTemplate="{StaticResource StudioIconTemplate}" FontSize="15"
                         Style="{StaticResource QuietButton}" MinHeight="28" Width="32" Margin="0,5,3,5" Padding="0"
-                        Click="RestoreStandardWorkspace_OnClick" ToolTip="返回标准界面，恢复 CAD 窗口" AutomationProperties.Name="返回标准界面" />
+                        Click="RestoreStandardWorkspace_OnClick" AutomationProperties.Name="返回标准界面" />
                 <Menu DockPanel.Dock="Right" Background="Transparent" VerticalAlignment="Center" Margin="0,0,3,0">
                     <MenuItem x:Name="CompactFunctionMenu" Style="{StaticResource TopMenuItem}" Padding="9,0"
                               SubmenuOpened="PartMenu_Opened" AutomationProperties.Name="更多操作" ToolTip="更多操作">
                         <MenuItem.Header><local:StudioIcon Text="&#xE712;" FontSize="16"/></MenuItem.Header>
                         <MenuItem x:Name="CompactDockToggle" Header="跟随 CAD 窗口停靠" IsCheckable="True" IsChecked="True"
-                                  Click="CompactDockToggle_Click" ToolTip="拖动标题栏可临时解除停靠。重新勾选即可恢复。"/>
+                                  Click="CompactDockToggle_Click"/>
                         <Separator/>
                         <MenuItem Header="加入待导出清单" Icon="&#xE710;" Tag="queue" Click="QueueSelection_Click"/>
                         <MenuItem Header="导出当前器件…" Click="ExportCurrent_Click" IsEnabled="{Binding CanExportCurrent}"/>
                         <MenuItem Header="{Binding ExportTitle}" Icon="&#xE74E;" Click="DownloadResources_OnClick"/>
-                        <MenuItem Header="原理图自动显示" IsCheckable="True" IsChecked="{Binding AutoSchematicDisplay, Mode=TwoWay}"
-                                  ToolTip="按器件自动判断位号、注释、引脚名称和编号"/>
+                        <MenuItem Header="原理图自动显示" IsCheckable="True" IsChecked="{Binding AutoSchematicDisplay, Mode=TwoWay}"/>
                         <MenuItem Header="Capture 符号库…" Icon="&#xE8B7;" Click="EditOlb_Click" Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                         <MenuItem Header="注册 Capture 放置脚本" Click="RegisterCapture_Click" Visibility="{Binding CadenceMode, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                         <MenuItem Header="连续放置同一器件" IsCheckable="True" IsChecked="{Binding ContinuousPlacement, Mode=TwoWay}"
@@ -1362,17 +1274,19 @@
                         <MenuItem Header="测量封装长度" Icon="&#xECC6;" IsCheckable="True"
                                   IsChecked="{Binding ElementName=TopFootprintMeasureMenuItem, Path=IsChecked, Mode=OneWay}"
                                   Click="TopFootprintMeasureMenuItem_OnClick"/>
+                        <MenuItem Header="Cadence 本地库…" Icon="&#xE8F1;" Click="CaptureLibraries_Click"/>
+                        <MenuItem Header="Cadence 网络配色…" Icon="&#xE790;" Click="NetColors_Click"/>
                         <MenuItem Header="开关电源计算器…" Icon="&#xE8EF;" Click="PowerStage_Click"/>
                     </MenuItem>
                 </Menu>
                 <Button DockPanel.Dock="Right" Content="&#xE81C;" Click="Recent_Click" Style="{StaticResource ToolIcon}" ToolTip="最近查看" AutomationProperties.Name="最近查看"/>
                 <Button DockPanel.Dock="Right" Content="&#xE8F1;" Click="ManageLibrary_Click" Style="{StaticResource ToolIcon}" ToolTip="库管理" AutomationProperties.Name="库管理"/>
-                <local:BrandLogo Width="86" Height="21" Margin="8,0,6,0" HorizontalAlignment="Left" VerticalAlignment="Center"/>
-                <Button Click="SwitchCompactMode_Click" HorizontalAlignment="Left" Padding="8,0" MinHeight="28" Margin="0,6"
-                        ToolTip="{Binding ConnectionLabel}" AutomationProperties.Name="切换 AD / Cadence">
+                <local:BrandLogo Width="76" Height="19" Margin="8,0,4,0" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                <Button Click="SwitchCompactMode_Click" HorizontalAlignment="Left" VerticalAlignment="Center" Padding="5,0" Height="28" MinHeight="28"
+                        ToolTip="切换 AD / Cadence" AutomationProperties.Name="切换 AD / Cadence">
                     <StackPanel Orientation="Horizontal">
                         <Ellipse Style="{StaticResource ConnectionDot}"/>
-                        <TextBlock Text="{Binding ModeTitle}" Margin="6,0,0,0"/>
+                        <TextBlock Text="{Binding CompactConnectionLabel}" FontSize="12" Margin="5,0,0,0" TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </Button>
             </DockPanel>
@@ -1418,10 +1332,8 @@
                             <TextBlock Text="器件" FontWeight="SemiBold"/>
                             <TextBlock Text="{Binding Results.Count}" Margin="8,0" Foreground="{DynamicResource MutedBrush}"/>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <TextBlock Text="{Binding RowActionLabel}" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
-                                <Border Visibility="{Binding ShowSeparateExport, Converter={StaticResource BooleanToVisibilityConverter}}" Width="1" Height="13" Background="{DynamicResource ControlBorderBrush}" Margin="10,0"/>
                                 <CheckBox Visibility="{Binding ShowSeparateExport, Converter={StaticResource BooleanToVisibilityConverter}}" Content="连续" VerticalAlignment="Center" FontSize="12" IsChecked="{Binding ContinuousPlacement, Mode=TwoWay}"
-                                          ToolTip="连续放置同一器件，Esc 结束" Style="{StaticResource CompactSchematicOptionStyle}"/>
+                                          Style="{StaticResource CompactSchematicOptionStyle}"/>
                             </StackPanel>
                         </DockPanel>
                     </Border>
@@ -1463,11 +1375,7 @@
                                                 <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="0,0,0,1" Padding="{TemplateBinding Padding}">
                                                     <ContentPresenter HorizontalAlignment="Stretch"/>
                                                 </Border>
-                                                <Border x:Name="ActiveEdge" Width="3" HorizontalAlignment="Left" Margin="0,5" CornerRadius="1" />
                                             </Grid>
-                                            <ControlTemplate.Triggers>
-                                                <Trigger Property="IsSelected" Value="True"><Setter TargetName="ActiveEdge" Property="Background" Value="{DynamicResource AccentBrush}"/></Trigger>
-                                            </ControlTemplate.Triggers>
                                         </ControlTemplate>
                                     </Setter.Value>
                                 </Setter>
@@ -1514,22 +1422,6 @@
                         </Border.Style>
                         <TextBlock Text="正在加载更多结果" Foreground="{DynamicResource MutedBrush}" />
                     </Border>
-                    <TextBlock Text="输入关键词开始搜索" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                                <Style.Triggers>
-                                    <MultiDataTrigger>
-                                        <MultiDataTrigger.Conditions>
-                                            <Condition Binding="{Binding HasSearched}" Value="False"/>
-                                            <Condition Binding="{Binding Results.Count}" Value="0"/>
-                                        </MultiDataTrigger.Conditions>
-                                        <Setter Property="Visibility" Value="Visible"/>
-                                    </MultiDataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
                     <TextBlock Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
@@ -1537,7 +1429,7 @@
                                 <Setter Property="Visibility" Value="Collapsed" />
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding SearchFailed}" Value="True">
-                                            <Setter Property="Text" Value="搜索失败，请重试"/>
+                                            <Setter Property="Text" Value="搜索失败"/>
                                         </DataTrigger>
                                         <MultiDataTrigger>
                                         <MultiDataTrigger.Conditions>
@@ -1561,8 +1453,7 @@
 
             <GridSplitter x:Name="CompactPaneSplitter" Grid.Row="1" Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                           ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Background="Transparent"
-                          DragCompleted="CompactResultsSplitter_OnDragCompleted"
-                          ToolTip="拖动以调整结果和预览区域的高度">
+                          DragCompleted="CompactResultsSplitter_OnDragCompleted">
                 <GridSplitter.Template>
                     <ControlTemplate TargetType="GridSplitter">
                         <Grid Background="Transparent">
@@ -1582,14 +1473,14 @@
                         <RowDefinition Height="30" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <Grid Margin="8,4">
+                    <Grid Margin="8,4" Visibility="{Binding HasSelection,Converter={StaticResource BooleanToVisibilityConverter}}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Text="{Binding SelectedComponent.ManufacturerPartNumber, TargetNullValue=请选择器件}"
+                            <TextBlock Text="{Binding SelectedComponent.ManufacturerPartNumber, TargetNullValue=''}"
                                        ToolTip="{Binding SelectedComponent.ManufacturerPartNumber}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                             <DockPanel x:Name="CompactMetadata" Margin="0,3,0,0">
                                 <TextBlock Text="{Binding SelectedComponent.SourcePartId}" Foreground="{DynamicResource MutedBrush}" Margin="0,0,12,0" />
@@ -1614,7 +1505,7 @@
                             <Grid Background="{DynamicResource SurfaceAltBrush}" ClipToBounds="True">
                                 <Grid x:Name="CompactProductPhotoContent">
                                     <Image x:Name="CompactProductPhoto" Stretch="Uniform" Margin="8" RenderOptions.BitmapScalingMode="HighQuality" />
-                                    <TextBlock x:Name="CompactProductPhotoPlaceholder" Text="选择器件后加载实物图" Foreground="{DynamicResource MutedBrush}"
+                                    <TextBlock x:Name="CompactProductPhotoPlaceholder" Text="" Foreground="{DynamicResource MutedBrush}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" />
                                 </Grid>
                                 <Border x:Name="CompactProductPhotoLoadingOverlay" Panel.ZIndex="4" Visibility="Collapsed"
@@ -1661,7 +1552,7 @@
                                                 HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,0" />
                                 </Border>
                                 <local:OpenGlModelPreviewHost x:Name="CompactThreeDPreview" Grid.Row="1" />
-                                <TextBlock Grid.Row="1" x:Name="CompactThreeDEmpty" Text="{Binding Text, ElementName=ThreeDStatusText}"
+                                <TextBlock Grid.Row="1" x:Name="CompactThreeDEmpty" Text="{Binding Text, ElementName=QuadThreeDEmpty}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"
                                            Margin="8" TextWrapping="Wrap" TextAlignment="Center" Visibility="Collapsed"/>
                                 <Border x:Name="CompactThreeDLoadingOverlay" Grid.Row="1"
@@ -1752,12 +1643,11 @@
                                     IsEnabled="{Binding CanExportCurrent}" ToolTip="导出当前器件"
                                     Visibility="{Binding ShowCaptureExport, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                             <Button Content="从 OLB 放置…" Click="EditOlb_Click" Padding="10,2"
-                                    ToolTip="选择已有 OLB 中的符号，直接放置到 Capture"/>
+                                    AutomationProperties.HelpText="放置到 Capture"/>
                         </StackPanel>
                 <Button Grid.Column="2" Content="{Binding PlacementButtonText}" Uid="Place" Command="{Binding PlaceInAltiumCommand}"
                         Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Padding="12,5" MinWidth="108" FontWeight="SemiBold"
-                        PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"
-                                ToolTip="{Binding CurrentActionHint}" />
+                        PreviewMouseLeftButtonDown="ConfigurableAction_OnPreviewMouseLeftButtonDown"/>
             </Grid>
             </StackPanel>
         </Border>

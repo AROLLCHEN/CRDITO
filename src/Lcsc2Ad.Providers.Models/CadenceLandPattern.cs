@@ -34,8 +34,10 @@ public static class CadenceLandPattern
 
     // The file and script names are fixed. No name from the library is evaluated as SKILL.
     private const string Place = """
-        skill axlOpenDesign(?design "preview.brd" ?mode "wf")
+        skill axlOpenDesign(?design "preview.brd" ?mode "w" ?noMru t)
+        skill axlDBChangeDesignUnits("mils" 3)
         skill axlSetVariable("psmpath" ".")
+        skill let((f path) f=infile("padpath.txt") gets(path f) close(f) axlSetVariable("padpath" strcat(path " " axlGetVariable("padpath"))))
         skill when(axlDBCreateSymbol(list("sample" "package") 5000:5000) axlSaveDesign(?design "preview.brd" ?noMru t ?noConfirm t))
         exit
         """;
@@ -57,12 +59,22 @@ public static class CadenceLandPattern
             File.Copy(file,Path.Combine(dir,compiled ? "sample.psm" : "sample.dra"));
             if (compiled)
             {
+                // A standalone PSM needs its PAD and SSM dependencies. Prefer
+                // adjacent files for this process only. Pass the directory as
+                // data rather than interpolating it into executable SKILL.
+                var folder = Path.GetDirectoryName(Path.GetFullPath(file))!.Replace('\\','/');
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                var ansi = Encoding.GetEncoding(0);
+                var bytes = ansi.GetBytes('"' + folder + '"');
+                if (ansi.GetString(bytes) != '"' + folder + '"')
+                    throw new IOException($"Allegro 无法使用当前系统代码页读取该封装目录：{folder}");
+                await File.WriteAllBytesAsync(Path.Combine(dir,"padpath.txt"), bytes, token);
                 await File.WriteAllTextAsync(Path.Combine(dir,"load.scr"),Place.ReplaceLineEndings("\r\n")+"\r\n",Encoding.ASCII,token);
-                await NpnpDirectLibraryExporter.RunBackendAsync(allegro,dir,["-nograph","-s","load.scr"],timeout.Token);
-                if (!File.Exists(Path.Combine(dir,"preview.brd"))) throw new InvalidDataException("PSM 未能加载，请检查 Allegro 许可或选择对应的 DRA。");
+                await DirectLibraryExporter.RunBackendAsync(allegro,dir,["-nograph","-s","load.scr"],timeout.Token);
+                if (!File.Exists(Path.Combine(dir,"preview.brd"))) throw new InvalidDataException("PSM 未能加载，请检查同目录 PAD、SSM 或 Allegro 搜索路径与许可。");
             }
             await File.WriteAllTextAsync(Path.Combine(dir,"shape.txt"),Views.ReplaceLineEndings("\r\n")+"\r\n",Encoding.ASCII,token);
-            await NpnpDirectLibraryExporter.RunBackendAsync(extractor,dir,
+            await DirectLibraryExporter.RunBackendAsync(extractor,dir,
                 [compiled ? "preview.brd" : "sample.dra","shape.txt","pads.txt","pins.txt","geometry.txt"],timeout.Token);
             token.ThrowIfCancellationRequested();
             return Parse(File.ReadLines(Path.Combine(dir,"pads.txt")), File.ReadLines(Path.Combine(dir,"pins.txt")),

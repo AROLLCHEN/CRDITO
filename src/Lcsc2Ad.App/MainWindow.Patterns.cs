@@ -9,20 +9,30 @@ namespace Lcsc2Ad.App;
 public partial class MainWindow
 {
 
+    internal static ContextMenu LibraryMenu(FrameworkElement owner, PlacementMode placement = PlacementMode.Bottom)
+    {
+        // Popup windows do not inherit the library window's implicit item style.
+        var menu = new ContextMenu { PlacementTarget = owner, Placement = placement, MinWidth = 220 };
+        menu.Resources[typeof(MenuItem)] = owner.FindResource(typeof(MenuItem));
+        return menu;
+    }
+
     internal static void ShowCaptureFolders(Button sender, ViewModels.MainViewModel vm)
     {
-        var menu = new ContextMenu { PlacementTarget = (Button)sender, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var menu = LibraryMenu(sender);
         void Add(string title, string? folder)
         {
-            var item = new MenuItem { Header = title, ToolTip = folder ?? vm.CaptureFolder,
+            var item = new MenuItem { Header = title, ToolTip = folder ?? vm.CaptureDestination,
                 IsChecked = folder == null ? vm.FollowCaptureProject : !vm.FollowCaptureProject && vm.CaptureFolder.Equals(folder,StringComparison.OrdinalIgnoreCase) };
             item.Click += async (_,_) => await vm.SetCaptureFolderAsync(folder);
             menu.Items.Add(item);
         }
-        Add("跟随当前 Capture 工程", null);
-        Add("使用默认封装库", Providers.Models.CaptureFootprints.DefaultFolder);
-        foreach (var folder in vm.CadenceFolders)
-            Add(folder.Path.Replace("_","__"),folder.Path);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { vm.CaptureDestination };
+        var separate = seen.Add(vm.MasterFootprints);
+        Add(separate ? "当前库目录" : "当前库目录（软件总库）", null);
+        if (separate) Add("软件总库", vm.MasterFootprints);
+        foreach (var folder in vm.VisibleFolders.Select(f => f.Path).Append(vm.CaptureFolder))
+            if (seen.Add(folder)) Add(folder.Replace("_","__"),folder);
         var browse = new MenuItem { Header = "指定封装目录…" };
         browse.Click += async (_,_) =>
         {
@@ -171,15 +181,21 @@ public partial class MainWindow
     internal static void ShowLibraryMenu(Button button, ViewModels.MainViewModel vm, Func<string?, Task> select)
     {
         vm.RefreshBridge();
-        var menu = new ContextMenu { PlacementTarget = button, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        var follow = new MenuItem { Header = "跟随当前 AD 工程", IsChecked = vm.FollowProjectLibrary, ToolTip = vm.ActiveAdProject };
+        var menu = LibraryMenu(button);
+        var current = vm.AdTarget.PcbLibraryPath;
+        var master = System.IO.Path.Combine(vm.LocalLibraryPath, "Altium", "LCSC2AD.PcbLib");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { current };
+        var follow = new MenuItem { Header = current.Equals(master, StringComparison.OrdinalIgnoreCase)
+            ? "当前库（软件总库）" : "当前库", ToolTip = current,
+            IsChecked = vm.FollowProjectLibrary || current.Equals(vm.PlacementLibraryFile, StringComparison.OrdinalIgnoreCase) };
         follow.Click += async (_, _) => await select("");
         menu.Items.Add(follow);
-        foreach (var file in vm.LinkedPcbLibraries)
+        foreach (var file in vm.LinkedPcbLibraries.Prepend(master))
         {
+            if (!seen.Add(file)) continue;
             var item = new MenuItem
             {
-                Header = System.IO.Path.GetFileName(file).Replace("_", "__"), ToolTip = file,
+                Header = file == master ? "软件总库" : System.IO.Path.GetFileName(file).Replace("_", "__"), ToolTip = file,
                 IsChecked = !vm.FollowProjectLibrary && string.Equals(file, vm.PlacementLibraryFile, StringComparison.OrdinalIgnoreCase),
                 IsEnabled = System.IO.File.Exists(file)
             };
@@ -240,8 +256,7 @@ public partial class MainWindow
             dialog.DialogResult = true;
         };
         dialog.Content = new StackPanel { Margin = new Thickness(16), Children = { input,
-            new TextBlock { Text = "当前库已有同名封装时直接复用，否则以原封装新建。", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,8,0,14) },
-            new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0,14,0,0),
                 Children = { reset, new Button { Content = "取消", IsCancel = true, Margin = new Thickness(0,0,8,0) }, ok } } } };
         dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
         dialog.ShowDialog();

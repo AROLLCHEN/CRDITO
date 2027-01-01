@@ -2,32 +2,105 @@
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="clr-namespace:Lcsc2Ad.App"
- Title="Cadence · 关联封装目录" Width="660" Height="434" MinWidth="500" MinHeight="320"
+ Title="CRDITO · 添加封装目录" Width="850" Height="480" MinWidth="620" MinHeight="324"
  WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True"
- FontSize="13" FontFamily="Segoe UI, Microsoft YaHei UI"
+ FontSize="13" FontFamily="Segoe UI, Microsoft YaHei UI" PreviewKeyDown="Window_KeyDown"
  Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}">
- <DockPanel Margin="16">
-  <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-   <Button DockPanel.Dock="Right" Content="添加目录…" Click="Add_Click" Margin="12,0,0,0"/>
-   <StackPanel>
-    <TextBlock x:Name="Library" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-    <TextBlock Text="勾选此符号库使用的封装目录，包含子目录中的 DRA 和 PSM。" Foreground="{DynamicResource MutedBrush}"
-               TextWrapping="Wrap" Margin="0,5,0,0"/>
-   </StackPanel>
-  </DockPanel>
-  <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
-   <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" IsDefault="True" Content="保存关联" Click="Save_Click"/>
-   <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" Margin="8,0,8,0" MinWidth="70"/>
-   <local:NoticeLine><TextBlock x:Name="Summary" TextWrapping="Wrap"/></local:NoticeLine>
-  </DockPanel>
-  <Border Style="{StaticResource WorkspacePane}">
-   <Grid>
-    <TextBlock x:Name="Empty" Text="点击「添加目录…」可一次选择多个文件夹" HorizontalAlignment="Center"
-               Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-     <StackPanel x:Name="Rows" Margin="8"/>
-    </ScrollViewer>
-   </Grid>
+ <DockPanel>
+  <Border DockPanel.Dock="Top" Style="{StaticResource WindowHeader}">
+   <DockPanel x:Name="Tools">
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
+     <Button Click="New_Click" Content="新增行" Margin="0,0,8,0"/>
+     <Button Click="Paste_Click" Content="粘贴路径" Margin="0,0,8,0"/>
+     <Button Click="Add_Click" Content="多选目录…"/>
+    </StackPanel>
+    <TextBlock x:Name="Library" Style="{StaticResource WindowHeading}" VerticalAlignment="Center"
+               TextTrimming="CharacterEllipsis" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+   </DockPanel>
+  </Border>
+  <Border DockPanel.Dock="Bottom" Style="{StaticResource CommandBar}">
+   <DockPanel>
+    <Button DockPanel.Dock="Right" x:Name="Save" Style="{StaticResource PrimaryButton}" MinWidth="90" IsDefault="True" Click="Save_Click"/>
+    <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" Margin="8,0" MinWidth="72"/>
+    <TextBlock x:Name="Summary" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+   </DockPanel>
+  </Border>
+  <Border Style="{StaticResource WorkspacePane}" Margin="{StaticResource WorkspaceInset}">
+   <DataGrid x:Name="Rows" HeadersVisibility="Column" BorderThickness="0"
+             GridLinesVisibility="Horizontal" MinRowHeight="44" SelectionMode="Single"
+             AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+             CanUserReorderColumns="False" CanUserSortColumns="False" CanUserResizeRows="False"
+             IsReadOnly="True" EnableRowVirtualization="True" AllowDrop="True"
+             PreviewDragOver="Rows_DragOver" PreviewDrop="Rows_Drop">
+    <DataGrid.Columns>
+     <DataGridTemplateColumn x:Name="LinkColumn" Header="关联" Width="56">
+      <DataGridTemplateColumn.CellTemplate>
+       <DataTemplate>
+        <CheckBox IsChecked="{Binding Included,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" Padding="0"
+                  AutomationProperties.Name="{Binding Text}"/>
+       </DataTemplate>
+      </DataGridTemplateColumn.CellTemplate>
+     </DataGridTemplateColumn>
+     <DataGridTextColumn x:Name="RowNumber" Header="序号" Width="54" Binding="{Binding Number}">
+      <DataGridTextColumn.ElementStyle>
+       <Style TargetType="TextBlock">
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+       </Style>
+      </DataGridTextColumn.ElementStyle>
+     </DataGridTextColumn>
+     <DataGridTemplateColumn x:Name="PathColumn" Header="目录路径" Width="*" MinWidth="218">
+      <DataGridTemplateColumn.CellTemplate>
+       <DataTemplate>
+        <Grid Margin="4,5,10,5">
+         <TextBox x:Name="Input" AutomationProperties.Name="目录路径" VerticalContentAlignment="Center"
+                  TextWrapping="Wrap" MinHeight="32" Padding="8,5" MaxHeight="112" VerticalScrollBarVisibility="Auto"
+                  Text="{Binding Text,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
+                  ToolTip="{Binding Text}" DataObject.Pasting="Path_Pasting" GotKeyboardFocus="Path_Focused"/>
+         <TextBlock x:Name="SavedPath" Text="{Binding Text}" ToolTip="{Binding Text}" Margin="6,0,0,0"
+                    TextWrapping="Wrap" Visibility="Collapsed" VerticalAlignment="Center"/>
+        </Grid>
+        <DataTemplate.Triggers>
+         <DataTrigger Binding="{Binding Existing}" Value="True">
+          <Setter TargetName="Input" Property="Visibility" Value="Collapsed"/>
+          <Setter TargetName="SavedPath" Property="Visibility" Value="Visible"/>
+         </DataTrigger>
+        </DataTemplate.Triggers>
+       </DataTemplate>
+      </DataGridTemplateColumn.CellTemplate>
+     </DataGridTemplateColumn>
+     <DataGridTemplateColumn Header="状态" Width="108">
+      <DataGridTemplateColumn.CellTemplate>
+       <DataTemplate>
+        <TextBlock x:Name="State" Text="{Binding Status}" Margin="8,0" VerticalAlignment="Center"
+                   Foreground="{DynamicResource MutedBrush}"/>
+        <DataTemplate.Triggers>
+         <DataTrigger Binding="{Binding HasError}" Value="True">
+          <Setter TargetName="State" Property="Foreground" Value="{DynamicResource ErrorBrush}"/>
+         </DataTrigger>
+        </DataTemplate.Triggers>
+       </DataTemplate>
+      </DataGridTemplateColumn.CellTemplate>
+     </DataGridTemplateColumn>
+     <DataGridTemplateColumn Header="操作" Width="142">
+      <DataGridTemplateColumn.CellTemplate>
+       <DataTemplate>
+        <StackPanel x:Name="Actions" Orientation="Horizontal" VerticalAlignment="Center">
+         <Button Style="{StaticResource QuietButton}" Content="浏览…" Click="Browse_Click"/>
+         <Button Style="{StaticResource QuietButton}" Content="移除" Click="Remove_Click"/>
+        </StackPanel>
+        <DataTemplate.Triggers>
+         <DataTrigger Binding="{Binding Existing}" Value="True">
+          <Setter TargetName="Actions" Property="Visibility" Value="Collapsed"/>
+         </DataTrigger>
+        </DataTemplate.Triggers>
+       </DataTemplate>
+      </DataGridTemplateColumn.CellTemplate>
+     </DataGridTemplateColumn>
+    </DataGrid.Columns>
+   </DataGrid>
   </Border>
  </DockPanel>
 </Window>

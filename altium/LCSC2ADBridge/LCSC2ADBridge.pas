@@ -6,6 +6,10 @@ Var
     OutputPath;
     TargetRoot;
     PublishedLibraryRoot;
+    TargetSchematicName;
+    TargetPcbName;
+    TargetProjectPath;
+    ExplicitLibraryPair;
     DesignItemId;
     FootprintName;
     ComponentDescription;
@@ -244,6 +248,10 @@ Begin
 
     TargetRoot := '';
     PublishedLibraryRoot := '';
+    TargetSchematicName := 'LCSC2AD.SchLib';
+    TargetPcbName := 'LCSC2AD.PcbLib';
+    TargetProjectPath := '';
+    ExplicitLibraryPair := False;
     DesignItemId := '';
     FootprintName := '';
     ComponentDescription := '';
@@ -271,6 +279,19 @@ Begin
             DesignItemId := Field(Line, 2);
             FootprintName := Field(Line, 3);
             If Field(Line, 4) <> '' Then ConflictPolicy := Field(Line, 4);
+        End
+        Else If RecordKind(Line) = 'OUTPUT_PAIR' Then
+        Begin
+            If ExplicitLibraryPair Then Raise('Duplicate OUTPUT_PAIR record.');
+            ExplicitLibraryPair := True;
+            TargetSchematicName := Field(Line, 1);
+            TargetPcbName := Field(Line, 2);
+            TargetProjectPath := Field(Line, 3);
+            If (ExtractFileName(TargetSchematicName) <> TargetSchematicName) Or
+               (ExtractFileName(TargetPcbName) <> TargetPcbName) Or
+               (LowerCase(ExtractFileExt(TargetSchematicName)) <> '.schlib') Or
+               (LowerCase(ExtractFileExt(TargetPcbName)) <> '.pcblib') Then
+                Raise('Invalid OUTPUT_PAIR file names.');
         End
         Else If RecordKind(Line) = 'COMPONENT' Then
         Begin
@@ -359,6 +380,7 @@ Begin
     StateDirectory := SpecialFolder_LocalApplicationData + '\LCSC2AD\placement-state';
     If Not ForceDirectories(StateDirectory) Then Exit;
     StatePath := StateDirectory + '\' + ExtractFileName(JobPath) + '.tsv';
+    If StateText = 'INSERTED' Then StatePath := StatePath + '.inserted';
     StateLines := TStringList.Create;
     Try
         StateLines.Add(StateText + #9 + DateTimeToStr(Now));
@@ -406,6 +428,21 @@ Begin
       invoked from the active SchDoc. Library-only exports keep their configured
       application-data destination. }
     If Not PlaceSchematicAfterImport Then Exit;
+    If ExplicitLibraryPair Then
+    Begin
+        If TargetProjectPath <> '' Then
+        Begin
+            Workspace := GetWorkspace;
+            If Workspace = Nil Then Raise('No active workspace for configured library pair.');
+            ProjectDocument := Workspace.DM_FocusedDocument;
+            If ProjectDocument = Nil Then Raise('No active project document.');
+            Project := ProjectDocument.DM_Project;
+            If Project = Nil Then Raise('No active project for configured library pair.');
+            If Not TextEquals(Project.DM_ProjectFullPath, TargetProjectPath) Then
+                Raise('Active project changed before placement. Select the component again.');
+        End;
+        Exit;
+    End;
     Workspace := GetWorkspace;
     If Workspace = Nil Then Exit;
     ProjectDocument := Workspace.DM_FocusedDocument;
@@ -1189,6 +1226,8 @@ Begin
         Exit;
     End;
     CommitPlacedComponent(SchematicDocument, PlacedComponent);
+    { A later Esc can stop repeat placement without removing the first unit. }
+    WritePlacementState('INSERTED');
     WriteLog('interactive-placement-returned; unit=1/' + IntToStr(PlacedUnitCount) +
         '; designator=' + SharedDesignator);
     If AnchoredPlacement Then
@@ -2557,8 +2596,8 @@ Begin
     Begin
         CurrentPhase := 'reuse-published-libraries';
         CompleteResult := RunHost('complete-existing --job ' + QuoteArg(JobPath) +
-            ' --schlib ' + QuoteArg(PublishedLibraryRoot + '\LCSC2AD.SchLib') +
-            ' --pcblib ' + QuoteArg(PublishedLibraryRoot + '\LCSC2AD.PcbLib') +
+            ' --schlib ' + QuoteArg(PublishedLibraryRoot + '\' + TargetSchematicName) +
+            ' --pcblib ' + QuoteArg(PublishedLibraryRoot + '\' + TargetPcbName) +
             ' --library-root ' + QuoteArg(TargetRoot));
         If Copy(CompleteResult, 1, 10) <> 'COMPLETED' + #9 Then
             Raise('Unexpected published-library reuse response: ' + CompleteResult);
@@ -2626,15 +2665,16 @@ Begin
       pair. Unregister first, then close the document and allow the server to
       release its asynchronous handle before publishing. }
     CurrentPhase := 'release-unified-library-handles';
-    DetachUnifiedLibrariesBeforePublish(
-        TargetRoot + '\LCSC2AD.SchLib', TargetRoot + '\LCSC2AD.PcbLib');
-    UninstallPcbLibraryCache(TargetRoot + '\LCSC2AD.PcbLib');
-    CloseDocumentAtPath(TargetRoot + '\LCSC2AD.SchLib');
-    CloseDocumentAtPath(TargetRoot + '\LCSC2AD.PcbLib');
+    FinalSchematicPath := TargetRoot + '\' + TargetSchematicName;
+    FinalPcbPath := TargetRoot + '\' + TargetPcbName;
+    DetachUnifiedLibrariesBeforePublish(FinalSchematicPath, FinalPcbPath);
+    UninstallPcbLibraryCache(FinalPcbPath);
+    CloseDocumentAtPath(FinalSchematicPath);
+    CloseDocumentAtPath(FinalPcbPath);
     { BridgeHost retries locked files. Start the merge immediately, while AD
       releases its handles, instead of blocking the SchDoc on every placement. }
     WriteLog('Unified library release requested before publish; schlib=' +
-        TargetRoot + '\LCSC2AD.SchLib; pcblib=' + TargetRoot + '\LCSC2AD.PcbLib');
+        FinalSchematicPath + '; pcblib=' + FinalPcbPath);
     CurrentPhase := 'publish-libraries';
     If PrebuiltLibrariesDirectlyValidated Then
         CompleteResult := RunHost('complete-prebuilt --job ' + QuoteArg(JobPath) +
@@ -2655,7 +2695,7 @@ Begin
         Raise('Completion response is missing published library paths: ' + CompleteResult);
     If PrebuiltLibrariesDirectlyValidated Then
     Begin
-        WriteLog('NPNP direct read-back validation accepted; skipping duplicate AD library traversal.');
+        WriteLog('CRDITO direct read-back validation accepted; skipping duplicate AD library traversal.');
         PlaceSchematicComponent(FinalSchematicPath, FinalPcbPath);
         Exit;
     End;

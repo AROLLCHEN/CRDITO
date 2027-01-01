@@ -8,7 +8,10 @@ namespace Lcsc2Ad.App;
 
 public partial class LibraryWindow : Window
 {
-    private sealed record Group(string Title, int Count, bool Custom = false);
+    private sealed record Group(string Title, int Count, bool Custom = false, string? Category = null)
+    {
+        public string Label => Category ?? (Custom ? Title : Title == "全部器件" ? "全部分类" : Title);
+    }
     private const string BasicGroup = "基础元器件";
     private readonly MainViewModel _vm;
     private Row[] _all = [];
@@ -31,12 +34,14 @@ public partial class LibraryWindow : Window
         {
             await ReloadAsync("全部器件");
             _vm.RefreshBridge();
-            FillSources(_vm.PatternSource);
             _vm.PropertyChanged += OnLibrarySourceChanged;
+            TargetChoice.SelectedIndex = _vm.CadenceMode ? 1 : 0;
+            (AddOnOpen ? FilesTab : PrivateOnOpen ? CloudTab : AllTab).IsChecked=true;
             if (AddOnOpen) _ = Dispatcher.InvokeAsync(() => AddLibraries_Click(this,new RoutedEventArgs()));
+            if (PickFolderOnOpen) _ = Dispatcher.InvokeAsync(ChoosePrivateFolder);
         });
-        Closed += (_,_) => { _vm.PropertyChanged -= OnLibrarySourceChanged; _loadFile?.Cancel(); _loadDetail?.Cancel(); };
-        Closing += (_,e) => e.Cancel = _busy;
+        Closed += (_,_) => { _lifetime.Cancel(); _lifetime.Dispose(); _vm.PropertyChanged -= OnLibrarySourceChanged; _loadFile?.Cancel(); _loadDetail?.Cancel(); };
+        Closing += (_,e) => { if (_transfer!=null) _transfer.Cancel(); e.Cancel = _busy || _transfer!=null; };
     }
 
     private void OnLibrarySourceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -47,10 +52,8 @@ public partial class LibraryWindow : Window
             UpdateActions();
             return;
         }
-        if (e.PropertyName != nameof(MainViewModel.PatternSource)) return;
-        var selected = ActiveFile;
-        FillSources(_vm.CadenceMode || selected == null || selected.EndsWith(".PcbLib",StringComparison.OrdinalIgnoreCase)
-            ? _vm.PatternSource : selected);
+        if (e.PropertyName == nameof(MainViewModel.PatternSource) && FilesTab.IsChecked == true)
+            FillSources(ActiveFile);
     }
 
     private async void Run(Func<Task> action)
@@ -67,9 +70,8 @@ public partial class LibraryWindow : Window
     {
         _all = await _vm.BrowseCatalogAsync();
         _db = _vm.LibraryDatabase;
-        PathLabel.Text = _vm.LocalLibraryPath;
-        PathLabel.ToolTip = _vm.LocalLibraryPath;
-        RebuildGroups(category);
+        ProjectExport.ToolTip = LibraryTitle;
+        if (AllTab.IsChecked == true || FavoriteTab.IsChecked == true) RebuildGroups(category);
     }
 
     private void UpdateCategories(string? title = null)
@@ -87,14 +89,21 @@ public partial class LibraryWindow : Window
         title ??= Current?.Title;
         var counts = _all.Where(r => r.Folder != null).GroupBy(r => r.Folder!)
             .ToDictionary(g => g.Key,g => g.Count());
-        var list = new List<Group>
+        var list = new List<Group>();
+        if (FavoriteTab.IsChecked == true)
         {
-            new("全部器件", _all.Length),
-            new(BasicGroup, _all.Count(r => MainViewModel.BasicIds.Contains(r.Part.SourcePartId))),
-            new(MainViewModel.AllFolders, counts.Values.Sum()),
-            new(MainViewModel.Unfiled, counts.GetValueOrDefault(MainViewModel.Unfiled))
-        };
-        list.AddRange(_vm.Folders.Select(f => new Group(f,counts.GetValueOrDefault(f),true)));
+            list.Add(new(MainViewModel.AllFolders, counts.Values.Sum()));
+            list.Add(new(MainViewModel.Unfiled, counts.GetValueOrDefault(MainViewModel.Unfiled)));
+            list.AddRange(_vm.Folders.Select(f => new Group(f, counts.GetValueOrDefault(f), true)));
+        }
+        else
+        {
+            list.Add(new("全部器件", _all.Length));
+            list.Add(new(BasicGroup, _all.Count(r => MainViewModel.BasicIds.Contains(r.Part.SourcePartId))));
+            list.AddRange(_all.GroupBy(r => string.IsNullOrWhiteSpace(r.Profile.Category) ? r.Part.Category : r.Profile.Category)
+                .Where(g => !string.IsNullOrWhiteSpace(g.Key)).OrderBy(g => g.Key)
+                .Select(g => new Group("分类 · " + g.Key, g.Count(), Category:g.Key)));
+        }
         _updating = true;
         try
         {
@@ -108,11 +117,16 @@ public partial class LibraryWindow : Window
     private void Table_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (!e.WidthChanged || Table.Columns.Count<8) return;
-        var width=e.NewSize.Width;
-        Table.Columns[2].Visibility=width>=480 ? Visibility.Visible : Visibility.Collapsed;
-        Table.Columns[4].Visibility=width>=565 ? Visibility.Visible : Visibility.Collapsed;
-        Table.Columns[6].Visibility=width>=645 ? Visibility.Visible : Visibility.Collapsed;
-        Table.Columns[7].Visibility=width>=745 ? Visibility.Visible : Visibility.Collapsed;
+        ResizeColumns(e.NewSize.Width);
+    }
+    private void ResizeColumns(double width)
+    {
+        Table.Columns[2].Visibility = width >= 550 ? Visibility.Visible : Visibility.Collapsed;
+        Table.Columns[4].Visibility = width >= 810 ? Visibility.Visible : Visibility.Collapsed;
+        Table.Columns[6].Visibility = width >= 880 ? Visibility.Visible : Visibility.Collapsed;
+        Table.Columns[7].Visibility = width >= 990 ? Visibility.Visible : Visibility.Collapsed;
+        ModelFilter.Width = 116;
+        Folders.Width = width < 610 ? 130 : 156;
     }
 
     private IEnumerable<Row> VisibleScope()
@@ -123,12 +137,17 @@ public partial class LibraryWindow : Window
         var model = ModelFilter.SelectedIndex;
         return _all.Where(row =>
         {
-            if (basics ? !MainViewModel.BasicIds.Contains(row.Part.SourcePartId) :
+            if (Current?.Category is {} category)
+            {
+                if ((string.IsNullOrWhiteSpace(row.Profile.Category) ? row.Part.Category : row.Profile.Category) != category) return false;
+            }
+            else if (basics ? !MainViewModel.BasicIds.Contains(row.Part.SourcePartId) :
                 group == MainViewModel.AllFolders ? row.Folder == null :
                 group != "全部器件" && row.Folder != group) return false;
             if (model == 1 && (!row.Available || row.Part.ThreeDModel == null) ||
                 model == 2 && (!row.Available || row.Part.ThreeDModel != null) ||
-                model == 3 && row.Available) return false;
+                model == 3 && row.Available ||
+                model >= 4 && row.Review != (ModelFilter.SelectedItem as ComboBoxItem)?.Content as string) return false;
             return MainViewModel.MatchesWords(words, row.SearchText, row.Folder);
         });
     }
@@ -147,9 +166,11 @@ public partial class LibraryWindow : Window
             if (keys is { Count: > 0 })
                 foreach (var row in rows)
                     if (keys.Contains(row.Part.SourcePartId)) Table.SelectedItems.Add(row);
+            if (rows.Length > 0 && Table.SelectedItems.Count == 0) Table.SelectedIndex = 0;
         }
         finally { _updating = false; }
-        Empty.Text = Table.Items.Count > 0 ? "" : _all.Length == 0 ? "此库暂无器件" : "当前条件下没有器件";
+        Empty.Text = Table.Items.Count > 0 ? "" : _all.Length == 0 ? "暂无器件" :
+            FavoriteTab.IsChecked==true && !_all.Any(r=>r.Folder!=null) ? "暂无收藏" : "当前条件下没有器件";
         UpdateActions();
         UpdateDetails();
     }
@@ -158,19 +179,35 @@ public partial class LibraryWindow : Window
     {
         var selected = Selected;
         var count = selected.Length;
-        PlaceCached.Visibility = ActiveFile == null && !_vm.ExportFirst ? Visibility.Visible : Visibility.Collapsed;
+        var single = ActiveFile != null || count == 1;
+        DetailPane.Visibility = DetailSplitter.Visibility = single ? Visibility.Visible : Visibility.Collapsed;
+        Grid.SetColumnSpan(ListPane, single ? 1 : 3);
+        TargetChoice.Visibility = single ? Visibility.Visible : Visibility.Collapsed;
+        ExportSelection.Visibility = ActiveFile == null && count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        PlaceCached.Visibility = ActiveFile == null && single && !_vm.ExportFirst ? Visibility.Visible : Visibility.Collapsed;
         if (ActiveFile != null) return;
+        Preview.Visibility = single ? Visibility.Visible : Visibility.Collapsed;
+        FolderEdits.Visibility = FavoriteTab.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         Rename.IsEnabled = DropFolder.IsEnabled = Current?.Custom == true;
-        Move.IsEnabled = Delete.IsEnabled = count > 0;
+        Move.Content = count > 0 && selected.All(r => r.Folder != null) ? "已收藏" : "收藏";
+        Move.IsEnabled = EditProfile.IsEnabled = Delete.IsEnabled = count > 0;
+        History.IsEnabled = count == 1;
+        UpdateOnline.IsEnabled = count == 1 && selected[0].Part.LibraryRevision != null;
         Remove.IsEnabled = selected.Any(r => r.Folder != null);
-        Queue.IsEnabled = count > 0 && selected.All(r => r.Available);
+        StorePrivate.IsEnabled = count>0 && selected.All(r=>r.Available && r.Review!="已停用");
+        Queue.IsEnabled = count > 0 && selected.All(r => r.Available && r.Review != "已停用");
+        ExportSelection.IsEnabled = BothFormats.IsEnabled = Queue.IsEnabled && !_vm.Exporting && !_vm.IsPlacementInProgress;
         Preview.IsEnabled = count == 1 && selected[0].Available;
-        PlaceCached.IsEnabled = Preview.IsEnabled && !_vm.IsPlacementInProgress && !_vm.Exporting;
+        PlaceCached.IsEnabled = Preview.IsEnabled && Queue.IsEnabled && !_vm.IsPlacementInProgress && !_vm.Exporting;
         PlaceCached.Content = _vm.CadenceMode ? "放置到 Capture" : "放置到 AD";
         Export.IsEnabled = _vm.PendingParts.Count > 0;
-        Export.Content = $"待导出清单  ({_vm.PendingParts.Count})";
+        Preview.Content = "打开器件";
+        Preview.Style = (Style)FindResource(_vm.ExportFirst ? "PrimaryButton" : typeof(Button));
+        Export.Header = $"待导出清单（{_vm.PendingParts.Count}）";
+        ExportMenu.Header = _vm.PendingParts.Count == 0 ? "导出" : $"导出（{_vm.PendingParts.Count}）";
         SummaryLine.Kind = NoticeKind.Info;
-        Summary.Text = $"共 {_all.Length} 个器件    /    当前 {Table.Items.Count}    /    已选 {count}";
+        Summary.ToolTip = _vm.ManagedRoot;
+        Summary.Text = count > 1 ? $"已选 {count} 个器件" : $"{Table.Items.Count} 个器件";
     }
 
     private void Folder_Changed(object sender, SelectionChangedEventArgs e) => ApplyFilter();
@@ -188,18 +225,22 @@ public partial class LibraryWindow : Window
         if (e.OriginalSource is not DependencyObject source ||
             ItemsControl.ContainerFromElement(Table,source) is not DataGridRow row) return;
         if (!row.IsSelected) { Table.UnselectAll(); row.IsSelected = true; }
-        var menu = new ContextMenu { PlacementTarget = row };
-        void Add(string title, Button button, RoutedEventHandler handler)
+        var menu = MainWindow.LibraryMenu(row, System.Windows.Controls.Primitives.PlacementMode.MousePoint);
+        void Add(string title, Control button, RoutedEventHandler handler)
         {
             var item = new MenuItem { Header = title, IsEnabled = button.IsEnabled };
             item.Click += handler;
             menu.Items.Add(item);
         }
         Add("查看器件",Preview,Preview_Click);
+        if (_vm.PrivateSettings != null) Add("存入私有库",StorePrivate,StorePrivate_Click);
         Add("加入待导出",Queue,Queue_Click);
+        Add("导出 AD + Cadence…",BothFormats,DualExport_Click);
         var move = new MenuItem { Header = "收藏或移动到" };
         AddFolders(move);
         menu.Items.Add(move);
+        Add("编辑资料…",EditProfile,EditProfile_Click);
+        Add("版本与使用记录…",History,History_Click);
         Add("移出收藏",Remove,Remove_Click);
         menu.Items.Add(new Separator());
         Add("删除本地器件…",Delete,Delete_Click);
@@ -220,42 +261,36 @@ public partial class LibraryWindow : Window
         }
         Run(async () => { _all = await _vm.BrowseCatalogAsync(refresh: true); RebuildGroups(null); });
     }
-    private void Default_Click(object sender, RoutedEventArgs e) => Switch(null);
-    private void Backup_Click(object sender, RoutedEventArgs e)
+    private void Overview_Click(object sender,RoutedEventArgs e) => Run(async ()=>
     {
-        var picker = new Microsoft.Win32.SaveFileDialog
+        var stats=await _vm.LibraryOverviewAsync();
+        Notices.Details(this,$"器件 {stats.Devices}    历史版本 {stats.Versions-stats.Devices}    收藏 {stats.Favorites}\n"+
+            $"仅有资料 {stats.Incomplete} 条。\n\n数据库与模型文件\n{_vm.LocalLibraryPath}","个人总库");
+    });
+
+    private void Change_Click(object sender,RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title="选择要合并的 CRDITO 器件库目录" };
+        if (dialog.ShowDialog(this)!=true) return;
+        Run(async ()=>
         {
-            Title = "备份 SQLite 数据库（不含外部模型文件）", Filter = "SQLite 数据库|*.db",
-            OverwritePrompt = false, FileName = $"CRDITO-{DateTime.Now:yyyyMMdd-HHmmss}.db"
-        };
-        if (picker.ShowDialog(this) != true) return;
-        Run(async () =>
-        {
-            await _vm.BackupLibraryDatabaseAsync(picker.FileName);
-            Notices.Success(this,"数据库已备份并校验。STEP 和原始文件仍在本地库目录中。","器件库管理");
+            var result=await _vm.MergeFolderAsync(dialog.FolderName);
+            _filter=Lcsc2Ad.Core.Models.ComponentFilter.Empty;
+            FacetButton.Content="筛选";
+            Search.Clear();
+            ModelFilter.SelectedIndex=0;
+            AllTab.IsChecked = true;
+            await ReloadAsync("全部器件");
+            Notices.Details(this,$"新增 {result.Added} 个器件，写入 {result.Versions} 个版本。\n"+
+                $"原库中有 {result.Unavailable} 条模型不完整，原文件保留。","合并完成");
         });
     }
-    private void Change_Click(object sender, RoutedEventArgs e)
-    {
-        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "选择独立的下载缓存目录（非 AD 工程目录）", InitialDirectory = _vm.LocalLibraryPath };
-        if (dialog.ShowDialog(this) == true) Switch(dialog.FolderName);
-    }
-    private void Switch(string? folder) => Run(async () =>
-    {
-        await _vm.SwitchLibraryAsync(folder);
-        _all = [];
-        _filter = Lcsc2Ad.Core.Models.ComponentFilter.Empty;
-        FacetButton.Content = "筛选";
-        Search.Clear();
-        ModelFilter.SelectedIndex = 0;
-        await ReloadAsync("全部器件");
-    });
 
     private void New_Click(object sender, RoutedEventArgs e) => Edit(null);
     private void Rename_Click(object sender, RoutedEventArgs e) => Edit(Current?.Title);
     private void Edit(string? old)
     {
-        var prompt = new Window { Owner = this, Title = old == null ? "新建分类" : "重命名分类",
+        var prompt = new Window { Owner = this, Title = old == null ? "新建收藏分组" : "重命名收藏分组",
             Width = 360, SizeToContent = SizeToContent.Height, Background = Background, Foreground = Foreground,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         var input = new TextBox { Text = old ?? "", MaxLength = 60, Height = 34, VerticalContentAlignment = VerticalAlignment.Center };
@@ -270,7 +305,7 @@ public partial class LibraryWindow : Window
     }
     private void Drop_Click(object sender, RoutedEventArgs e)
     {
-        if (Current is not { Custom:true } folder || !Notices.Confirm(this, $"删除「{folder.Title}」？其中 {folder.Count} 个收藏将移至未分类。", "删除分类", "删除分类")) return;
+        if (Current is not { Custom:true } folder || !Notices.Confirm(this, $"删除「{folder.Title}」？其中 {folder.Count} 个收藏将移至未分类。", "删除收藏分组", "删除分组")) return;
         Run(async () => { await _vm.EditFolderAsync(folder.Title,null); UpdateCategories(MainViewModel.Unfiled); });
     }
     private void Assign(string? category)
@@ -280,8 +315,15 @@ public partial class LibraryWindow : Window
     }
     private void Move_Click(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu { PlacementTarget = Move, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var menu = MainWindow.LibraryMenu(Move);
         AddFolders(menu);
+        if (Remove.IsEnabled)
+        {
+            menu.Items.Add(new Separator());
+            var remove = new MenuItem { Header = "移出收藏" };
+            remove.Click += Remove_Click;
+            menu.Items.Add(remove);
+        }
         menu.IsOpen = true;
     }
     private void AddFolders(ItemsControl menu)

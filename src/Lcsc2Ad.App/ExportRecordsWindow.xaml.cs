@@ -50,7 +50,6 @@ public partial class ExportRecordsWindow : Window
         {
             Title = "输出命名 · Altium Designer";
             Apply.Content = "应用命名";
-            Help.Text = "双击单元格编辑，留空沿用默认名称。请勿填写扩展名。统一库中使用同名封装须匹配焊盘编号。";
             CountLabel.Text = $"已选 {ids.Length} 个器件";
             Pages.Visibility = Browse.Visibility = Search.Visibility = Visibility.Collapsed;
             Column("原理图符号", "Symbol", edit:true);
@@ -66,7 +65,6 @@ public partial class ExportRecordsWindow : Window
             return;
         }
         Title = "导出历史";
-        Help.Text = "按编号、文件名或目录查找。Ctrl / Shift 多选后可加入待导出清单。";
         CountLabel.Visibility = Visibility.Collapsed;
         Apply.Content = "加入待导出清单";
         Rows.IsReadOnly = true;

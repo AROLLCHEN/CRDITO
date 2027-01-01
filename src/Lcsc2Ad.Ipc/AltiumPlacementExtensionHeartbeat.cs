@@ -55,7 +55,7 @@ public static class AltiumPlacementExtensionHeartbeat
         if (string.IsNullOrWhiteSpace(project) || !Path.IsPathFullyQualified(project) ||
             !project.EndsWith(".PrjPcb", StringComparison.OrdinalIgnoreCase) || !File.Exists(project)) return null;
         var folder = Path.GetDirectoryName(project)!;
-        var unified = Path.Combine(folder, NpnpUnifiedAltiumLibraryMerger.UnifiedLibraryName + ".PcbLib");
+        var unified = Path.Combine(folder, UnifiedAltiumLibraryMerger.UnifiedLibraryName + ".PcbLib");
         if (File.Exists(unified)) return unified;
         try
         {

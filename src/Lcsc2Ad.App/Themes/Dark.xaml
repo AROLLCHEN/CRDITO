@@ -1,27 +1,27 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- Low-saturation dark palette with the same semantic keys as Light.xaml. -->
-    <Color x:Key="WindowColor">#14181E</Color>
-    <Color x:Key="SurfaceColor">#1D232B</Color>
-    <Color x:Key="SurfaceAltColor">#242C36</Color>
+    <Color x:Key="WindowColor">#121820</Color>
+    <Color x:Key="SurfaceColor">#1C2430</Color>
+    <Color x:Key="SurfaceAltColor">#232E3C</Color>
     <Color x:Key="SurfaceElevatedColor">#303A47</Color>
     <Color x:Key="InputColor">#191F27</Color>
-    <Color x:Key="MenuBarColor">#1D232B</Color>
+    <Color x:Key="MenuBarColor">#1C2430</Color>
 
     <Color x:Key="TextColor">#F0F4FA</Color>
     <Color x:Key="MutedColor">#B0BDCC</Color>
     <Color x:Key="DisabledTextColor">#91A0B4</Color>
 
-    <Color x:Key="BorderColor">#35404E</Color>
+    <Color x:Key="BorderColor">#374659</Color>
     <Color x:Key="SubtleBorderColor">#303945</Color>
-    <Color x:Key="ControlBorderColor">#4B596B</Color>
+    <Color x:Key="ControlBorderColor">#54677F</Color>
     <Color x:Key="GridLineColor">#303947</Color>
-    <Color x:Key="GridHeaderColor">#252E39</Color>
-    <Color x:Key="GridAlternateColor">#202731</Color>
+    <Color x:Key="GridHeaderColor">#253243</Color>
+    <Color x:Key="GridAlternateColor">#1E2734</Color>
     <Color x:Key="SplitterColor">#425268</Color>
 
-    <Color x:Key="HoverColor">#2A3747</Color>
-    <Color x:Key="SelectionColor">#223F60</Color>
+    <Color x:Key="HoverColor">#29384C</Color>
+    <Color x:Key="SelectionColor">#1C4168</Color>
     <Color x:Key="SelectionBorderColor">#629ADA</Color>
     <Color x:Key="DisabledSurfaceColor">#293442</Color>
 

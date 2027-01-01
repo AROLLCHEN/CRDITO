@@ -9,7 +9,7 @@
 [Setup]
 AppId={{A9DA8DF5-26E1-4BB0-91E8-2F3F452A78AC}
 AppName=CRDITO
-AppVersion=1.0.15
+AppVersion=1.0.16
 AppPublisher=AROLLCHEN
 DefaultDirName={autopf}\CRDITO
 ; Always show the directory page so the user can select any writable install path.
@@ -17,7 +17,7 @@ DisableDirPage=no
 DefaultGroupName=CRDITO
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=CRDITO-Setup-1.0.15-win-x64
+OutputBaseFilename=CRDITO-Setup-1.0.16-win-x64
 Compression=lzma2/max
 LZMADictionarySize=65536
 LZMANumFastBytes=64
@@ -88,7 +88,6 @@ Source: "{#SourceRoot}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceRoot}\vendor\packages\LICENSE-OriginalCircuit.Altium.txt"; DestDir: "{app}\docs\licenses"; DestName: "Apache-2.0-OriginalCircuit.Altium.txt"; Flags: ignoreversion
-Source: "{#SourceRoot}\external\npnp\LICENSE-APACHE"; DestDir: "{app}\docs\licenses"; DestName: "Apache-2.0-NPNP.txt"; Flags: ignoreversion
 Source: "{#SourceRoot}\samples\local-import\*"; DestDir: "{app}\samples\local-import"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceRoot}\artifacts\prerequisites\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall nocompression solidbreak; Check: VCRedistNeedsInstall
 

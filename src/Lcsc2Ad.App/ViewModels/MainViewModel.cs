@@ -21,8 +21,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly AppDataPaths _paths;
     private readonly AtomicJobWriter _jobWriter;
     private readonly ImportJobQueue _jobQueue;
-    private readonly NpnpUnifiedAltiumLibraryMerger _manualExportLibraryMerger;
-    private readonly SqliteComponentCache _cache;
+    private readonly UnifiedAltiumLibraryMerger _manualExportLibraryMerger;
     private readonly JsonSettingsStore _settingsStore;
     private readonly JsonLineLogger _logger;
     private readonly LocalEasyEdaExportProvider _localEasyEdaProvider = new();
@@ -53,9 +52,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _autoSchematicDisplay = true;
     private bool _isLoadingSelectedModel;
     private bool _isPlacementInProgress;
-    private string? _activePlacementJobId;
     private ComponentRecord? _selectedComponent;
-    private string _statusMessage = "输入立创编号、MPN 或关键词开始搜索。";
+    private string _statusMessage = "";
     private string _validationSummary = "尚未选择模型";
     private string _validationDetails = "尚未选择模型";
     private ComponentRecord? _existingComponentForConflict;
@@ -70,15 +68,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         _paths = paths;
         _paths.EnsureCreated();
-        _cache = new SqliteComponentCache(_paths);
-        _library = _cache;
-        LocalLibraryPath = _paths.CacheModels;
+        _library = new SqliteComponentCache(_paths.PersonalDatabase);
         _settingsStore = new JsonSettingsStore(_paths);
         _logger = new JsonLineLogger(_paths);
         _jobWriter = new AtomicJobWriter(_paths);
         _jobQueue = new ImportJobQueue(_paths);
-        _manualExportLibraryMerger = new NpnpUnifiedAltiumLibraryMerger();
-        _jlcEdaProvider = new JlcEdaOnlineProvider(_paths.CacheModels);
+        _manualExportLibraryMerger = new UnifiedAltiumLibraryMerger();
+        _jlcEdaProvider = new JlcEdaOnlineProvider(_paths.LibraryDownloads, managedRoot: Path.Combine(LocalLibraryPath,"Models"), responses: DownloadCache);
         _initialization = new Lazy<Task>(InitializeCoreAsync, true);
         ConflictPolicies =
         [
@@ -116,7 +112,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private int _indexRevision;
     public IReadOnlyList<string> DataSources { get; } = [JlcEdaDataSourceDisplayName, LocalSource, FavoritesSource];
     public bool IsLocal => SelectedDataSource is LocalSource or FavoritesSource;
-    public bool CanFavorite => CanDownloadSelected && !IsLoadingSelectedModel && HasReusableModels(SelectedComponent!);
+    private HashSet<string> _libraryIds = new(StringComparer.OrdinalIgnoreCase);
+    private bool HasCompleteSelection => CanDownloadSelected && !IsLoadingSelectedModel && HasReusableModels(SelectedComponent!);
+    public bool CanFavorite => HasCompleteSelection && _libraryIds.Contains(SelectedComponent!.SourcePartId);
     public bool HasSelection => SelectedComponent != null;
     public IEnumerable<PriceTier>? SinglePartPrices => Results.Count == 1
         ? SelectedComponent?.PriceTiers.Where(t => t.MinimumQuantity > 0 && t.UnitPrice >= 0).OrderBy(t => t.MinimumQuantity)
@@ -129,8 +127,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public async Task ToggleFavoriteAsync()
     {
-        if (SelectedComponent is not { } part || !CanDownloadSelected || !HasReusableModels(part)) return;
-        await _library.UpsertAsync(part, DateTimeOffset.MaxValue);
+        if (SelectedComponent is not { } part || !CanFavorite) return;
         await AssignFavoritesAsync([part.SourcePartId], _favorites.Contains(part.SourcePartId) ? null : Unfiled);
     }
     public IReadOnlyList<ConflictPolicyOption> ConflictPolicies { get; }
@@ -252,7 +249,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (_loadingPart != null && (value == null || value.Source != _loadingPart.Source ||
                 !string.Equals(_loadingPart.SourcePartId, value.SourcePartId, StringComparison.OrdinalIgnoreCase)))
             {
-                Interlocked.Exchange(ref _modelCancellation, null)?.Cancel();
+                CancelPreviewDownload();
                 IsLoadingSelectedModel = false;
             }
             if (value == null || !IsSameSelectedComponent(value.SourcePartId))
@@ -439,9 +436,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(CanExportCurrent));
         PlaceInAltiumCommand.NotifyCanExecuteChanged();
     }
-    private bool _compilingPattern;
     public string PlacementButtonText => CadenceMode && _mountedUnit is { Length: > 0 } unit ? $"放置 {unit}…" :
-        _waitingForSymbol ? "加载符号…" : _compilingPattern ? "生成封装…" :
+        _waitingForSymbol ? "加载符号…" :
         _buildingJob && !IsPlacementInProgress ? "正在准备…" : IsPlacementInProgress ? _compactStage ?? "正在放置…" :
         CadenceMode ? ExportFirst ? "导出 Cadence 库…" : "放置到 Capture" :
         ExportFirst ? "导出 AD 库…" : "放置到 AD";
@@ -533,12 +529,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         try
         {
             var component = await _localEasyEdaProvider.ImportAsync(request);
-            var previous = await _cache.GetAsync(component.Source, component.SourcePartId);
+            var previous = await _library.GetAsync(component.Source, component.SourcePartId);
             _existingComponentForConflict = previous?.Component;
             DifferenceSummary = _existingComponentForConflict is null
                 ? "未发现同一 Source + SourcePartId 的缓存版本"
                 : FormatDifference(ComponentDiffService.Compare(_existingComponentForConflict, component));
-            await _cache.UpsertAsync(component, DateTimeOffset.UtcNow.AddYears(10));
+            await _library.UpsertAsync(component, DateTimeOffset.UtcNow.AddYears(10));
             HasSearched = true;
             Results.Clear();
             Results.Add(component);
@@ -596,38 +592,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (_startupData != null) return;
         _startupData = Task.Run(async () =>
         {
-            await _cache.InitializeAsync();
-            var saved = await _settingsStore.LoadAsync();
-            // A legacy cache path may be the AD project itself. Resolve it
-            // before warming the index or opening SQLite (which creates WAL files).
-            if (!string.IsNullOrWhiteSpace(saved.LocalLibraryPath) &&
-                !string.Equals(saved.LocalLibraryPath, _paths.CacheModels, StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    if (IsDesignFolder(saved.LocalLibraryPath))
-                    {
-                        saved = saved with { LocalLibraryPath = _paths.CacheModels };
-                        await _settingsStore.SaveAsync(saved);
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    Debug.WriteLine(ex);
-                }
-            }
-            return saved;
+            var settings = await _settingsStore.LoadAsync();
+            await _library.InitializeAsync();
+            PersonalLibraryLocation.RememberDefault(_paths);
+            await ImportPreviousLibrariesAsync(settings, _previewLifetime.Token);
+            return settings;
         });
-        _indexBuild = WarmDefaultLibraryAsync(_startupData, _jlcEdaProvider, LocalLibraryPath);
+        _indexBuild = WarmPersonalLibraryAsync(_startupData, _jlcEdaProvider);
     }
 
-    private async Task<LocalCard[]> WarmDefaultLibraryAsync(Task<AppSettings> settings,
-        JlcEdaOnlineProvider provider, string defaultPath)
+    private async Task<LocalCard[]> WarmPersonalLibraryAsync(Task<AppSettings> settings, JlcEdaOnlineProvider provider)
     {
-        var saved = await settings.ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(saved.LocalLibraryPath) &&
-            !string.Equals(saved.LocalLibraryPath, defaultPath, StringComparison.OrdinalIgnoreCase)) return [];
-        return await BuildLocalIndexAsync(_cache, provider, _previewLifetime.Token).ConfigureAwait(false);
+        await settings.ConfigureAwait(false);
+        return await BuildLocalIndexAsync(_library, provider, _previewLifetime.Token).ConfigureAwait(false);
     }
 
     private async Task InitializeCoreAsync()
@@ -635,7 +612,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (_startupData == null) PrepareLocalPreview();
         await _jobQueue.ClearAllAsync();
         var settings = await _startupData!;
-        _settings = settings;
+        _settings = settings.ManualLibraryPaths == null
+            ? settings with { ManualLibraryPaths = new LibrarySources(settings, LocalLibraryPath, null).Manual.ToArray() }
+            : settings;
+        _jlcEdaProvider.ResponseCache = DownloadCache;
         AltiumPlacementExtensionHeartbeat.IsReadyForRunningAltium(_paths, out var project);
         UpdateProjectLibrary(project);
         _preferExport = settings.PreferExport;
@@ -643,25 +623,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(CadenceMode));
         NotifyMode();
         OnPropertyChanged(nameof(PreferExport));
-        if (!string.IsNullOrWhiteSpace(settings.LocalLibraryPath) &&
-            !string.Equals(settings.LocalLibraryPath, LocalLibraryPath, StringComparison.OrdinalIgnoreCase))
-        {
-            try { await SwitchLibraryAsync(settings.LocalLibraryPath, false); }
-            catch (Exception ex)
-            {
-                _indexBuild = null;
-                _unavailableLibraryPath = settings.LocalLibraryPath;
-                LibraryWarning = $"暂用默认本地库，下次启动将重试原路径。\n{ex.Message}";
-            }
-        }
-        if (_unavailableLibraryPath == null)
-        {
-            RestoreFolders(settings.FavoriteFoldersJson);
-            var legacy = (settings.FavoriteIds ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToDictionary(id => id, id => _categories.GetValueOrDefault(id));
-            await _library.ImportFavoritesOnceAsync(JlcEdaOnlineProvider.SourceName, new(Folders.ToArray(), legacy));
-        }
+        RestoreFolders(settings.FavoriteFoldersJson);
+        var legacy = (settings.FavoriteIds ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToDictionary(id => id, id => _categories.GetValueOrDefault(id));
+        await _library.ImportFavoritesOnceAsync(JlcEdaOnlineProvider.SourceName, new(Folders.ToArray(), legacy));
         await ReloadCatalogAsync();
+        await RefreshReviewAsync();
         _ = WarmIndexAsync();
         _selectedDataSource = DataSources.Contains(settings.SelectedSource, StringComparer.Ordinal)
             ? settings.SelectedSource
@@ -692,7 +659,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private AppSettings BuildCurrentSettings() => _settings with
     {
-        SchemaVersion = 5,
+        SchemaVersion = 6,
         SelectedSource = SelectedDataSource,
         InStockOnly = InStockOnly,
         EdaModelOnly = HasEdaModelOnly,
@@ -700,9 +667,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         DeletePlacedComponentOnEscape = DeletePlacedComponentOnEscape,
         ContinuousPlacement = ContinuousPlacement,
         ExportMode = SelectedExportMode.Value.ToString(),
-        FavoriteIds = _unavailableLibraryPath == null ? string.Join(",", _favorites.Order()) : _settings.FavoriteIds,
-        LocalLibraryPath = _unavailableLibraryPath ?? LocalLibraryPath,
-        FavoriteFoldersJson = _unavailableLibraryPath == null ? JsonSerializer.Serialize(new FolderState(Folders.ToArray(), _categories)) : _settings.FavoriteFoldersJson,
         PreferExport = PreferExport,
         CadenceMode = CadenceMode,
         SchematicDisplay = _schematicDisplay,
@@ -745,6 +709,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         var revision = component.Symbol?.IsPassivePair() == true ? "terminal-passive-1|"
             : AmplifierProjection.TryLayout(component.PreviewScene?.Schematic, display.ShowPinNames) != null
                 ? "amp-layout-1|" : null;
+        if (component.ThreeDModel!=null) revision+="clean-step-1|";
         return component with { Parameters = parameters, ContentHash = revision != null
             ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(revision + component.ContentHash)))
             : component.ContentHash };
@@ -759,16 +724,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return "准备就绪";
         }
 
-        if (status.StartsWith("输入立创编号", StringComparison.Ordinal))
-        {
-            return "等待搜索";
-        }
-
         if (status.StartsWith("E_", StringComparison.Ordinal) || status.Contains("失败", StringComparison.Ordinal))
         {
             return status.StartsWith("E_MODEL_ONLINE", StringComparison.Ordinal)
-                ? "模型加载失败，请刷新重试"
-                : "操作失败，悬停查看详情";
+                ? "模型加载失败"
+                : "操作失败";
         }
 
         if (status.StartsWith(LocalSource, StringComparison.Ordinal) || status.StartsWith(FavoritesSource, StringComparison.Ordinal) ||
@@ -784,7 +744,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             if (status.Contains("失败", StringComparison.Ordinal))
             {
-                return "加载失败，请检查网络后重试";
+                return "加载失败";
             }
 
             return status.Contains("完成", StringComparison.Ordinal) ? "器件模型已加载" : "正在加载器件模型…";

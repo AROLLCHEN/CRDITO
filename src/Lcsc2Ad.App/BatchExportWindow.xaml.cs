@@ -24,8 +24,11 @@ public partial class BatchExportWindow : Window
     private Dictionary<string, AdOutputNames> _names = new(StringComparer.OrdinalIgnoreCase);
     private string[] _basics = MainViewModel.BasicParts.Select(p => p.Id).ToArray();
 
-    public BatchExportWindow(MainViewModel vm, bool currentOnly = false)
+    private readonly UnifiedAltiumLibraryPaths? _appendTo;
+
+    public BatchExportWindow(MainViewModel vm, bool currentOnly = false, UnifiedAltiumLibraryPaths? appendTo = null)
     {
+        _appendTo = appendTo;
         InitializeComponent();
         _vm = vm;
         var queued = !currentOnly && vm.PendingParts.Count > 0;
@@ -92,6 +95,13 @@ public partial class BatchExportWindow : Window
             option.Click += Choice_Click;
         EdaTarget.SelectedIndex = vm.CadenceMode ? 1 : 0;
         CompileAllegro.IsChecked = vm.CadenceMode && AllegroLocator.Find(vm.AllegroExecutable) != null;
+        if (appendTo!=null)
+        {
+            EdaTarget.SelectedIndex=0;
+            Libraries.IsChecked=Pcb.IsChecked=true;
+            Mode.SelectedIndex=2;
+            Title="追加器件 · "+Path.GetFileName(appendTo.SchematicLibraryPath);
+        }
         UpdateSelection();
         Closing += (_, e) =>
         {
@@ -149,7 +159,7 @@ public partial class BatchExportWindow : Window
             ShowRemainingChoices();
             UpdateSelection();
         }
-        else Notices.Info(this,$"已加入 {history.Queued.Length} 项，可在“批量导出”中查看。","待导出清单");
+        else Notices.Info(this,$"已加入 {history.Queued.Length} 项。","待导出清单");
     }
 
     private void RemoveQueued_Click(object sender, RoutedEventArgs e)
@@ -223,9 +233,9 @@ public partial class BatchExportWindow : Window
             Log.Text = DescribeOutputs();
         }
         SummaryLine.Kind = invalid > 0 || !HasOutput ? NoticeKind.Warning : NoticeKind.Info;
-        Summary.Text = invalid > 0 ? $"有 {invalid} 个无效编号，请按 C2040 格式输入"
-            : ids.Length == 0 ? "请勾选器件或粘贴编号"
-            : !HasOutput ? "请至少选择一种导出内容"
+        Summary.Text = invalid > 0 ? $"有 {invalid} 个无效编号"
+            : ids.Length == 0 ? "待导出 0 个器件"
+            : !HasOutput ? "未选择导出内容"
             : $"待导出 {ids.Length} 个器件";
     }
 
@@ -255,12 +265,8 @@ public partial class BatchExportWindow : Window
         }
         if (Step.IsChecked == true) outputs.Add("STEP");
         if (outputs.Count == 0) return "尚未选择导出内容。";
-        var note = OnlyDraPad
-            ? (OneFolder.IsChecked == true ? "共用一个目录" : "按文件类型分别选目录") + "，同名且内容不同的封装不会覆盖。"
-            : EdaTarget.SelectedIndex == 1 ? "输出到新建的 Cadence 目录。"
-            : BothLibraries && Mode.SelectedIndex == 2 ? "请选择同一目录下的两个库；其他文件存放在该目录。"
-            : "重复编号只处理一次。导出独立文件时，同名文件会被覆盖。";
-        return string.Join("  ·  ", outputs) + Environment.NewLine + note;
+        var summary=string.Join("  ·  ",outputs);
+        return outputs.Any(x=>x.StartsWith("独立 ",StringComparison.Ordinal)) ? summary+"  ·  覆盖同名文件" : summary;
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e) => _running?.Cancel();
@@ -272,7 +278,7 @@ public partial class BatchExportWindow : Window
     private void CompileAllegro_Checked(object sender, RoutedEventArgs e)
     {
         _allegro = AllegroLocator.Find(_vm.AllegroExecutable);
-        CompileAllegro.ToolTip = _allegro ?? "未检测到 Allegro，导出时请手动指定程序。";
+        CompileAllegro.ToolTip = _allegro ?? "未检测到 Allegro";
     }
 
     private async void ChooseAllegro_Click(object sender, RoutedEventArgs e) => await ChooseAllegroAsync();
@@ -314,9 +320,15 @@ public partial class BatchExportWindow : Window
         string? psm = null;
         var shared = OnlyDraPad && OneFolder.IsChecked == true;
         var dialog = new Microsoft.Win32.OpenFolderDialog { Title = shared ? "选择封装与模型共用目录" :
-            OnlyDraPad ? $"选择 DRA 封装保存目录（1/{count}）" : allegro == null ? "选择导出目录" : "选择英文路径（Allegro 17.4）" };
+            OnlyDraPad ? $"选择 DRA 封装保存目录（1/{count}）" : "选择导出目录" };
         UnifiedAltiumLibraryPaths? target = null;
-        if (!cadence && BothLibraries && Mode.SelectedIndex == 2)
+        if (!cadence && BothLibraries && Mode.SelectedIndex == 2 && _appendTo!=null)
+        {
+            if (!Notices.Confirm(this,$"将更新下列库，请先关闭并备份目标文件。\n{_appendTo.SchematicLibraryPath}\n{_appendTo.PcbLibraryPath}",
+                "确认追加器件","追加")) return;
+            target=_appendTo;
+        }
+        else if (!cadence && BothLibraries && Mode.SelectedIndex == 2)
         {
             var sch = new Microsoft.Win32.OpenFileDialog { Title = "选择要追加的原理图库", Filter = "原理图库|*.SchLib" };
             if (sch.ShowDialog(this) != true) return;

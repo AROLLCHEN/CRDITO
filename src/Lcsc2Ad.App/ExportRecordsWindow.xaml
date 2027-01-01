@@ -20,24 +20,25 @@
     </Window.Resources>
     <Border Padding="12" Background="{DynamicResource WindowBrush}">
     <DockPanel>
-        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+        <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,10" Visibility="{Binding Visibility,ElementName=Search}">
             <StackPanel x:Name="Search" Orientation="Horizontal" DockPanel.Dock="Right">
-                <TextBox x:Name="Term" Width="240" ToolTip="按编号、文件或目录筛选" KeyDown="Term_KeyDown"/>
+                <TextBox x:Name="Term" Width="240" KeyDown="Term_KeyDown"/>
                 <Button Click="Search_Click" Margin="6,0,0,0" Content="查找"/>
             </StackPanel>
-            <TextBlock x:Name="Help" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
         </DockPanel>
-        <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource CommandBar}" Margin="-12,12,-12,-12">
+        <DockPanel>
             <Button x:Name="Apply" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Click="Apply_Click"/>
             <Button DockPanel.Dock="Right" Margin="0,0,8,0" IsCancel="True" Content="取消"/>
             <Button DockPanel.Dock="Right" x:Name="Browse" Content="打开目录" Margin="0,0,8,0" Click="Browse_Click"/>
             <StackPanel x:Name="Pages" Orientation="Horizontal">
-                <Button x:Name="Prev" Content="上一页" Click="Previous_Click"/>
+                <Button x:Name="Prev" Content="&#xE76B;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="上一页" AutomationProperties.Name="上一页" Click="Previous_Click"/>
                 <TextBlock x:Name="PageLabel" Margin="12,0" VerticalAlignment="Center"/>
-                <Button x:Name="Next" Content="下一页" Click="Next_Click"/>
+                <Button x:Name="Next" Content="&#xE76C;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="下一页" AutomationProperties.Name="下一页" Click="Next_Click"/>
             </StackPanel>
             <TextBlock x:Name="CountLabel" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
         </DockPanel>
+        </Border>
         <Border Style="{StaticResource WorkspacePane}">
             <Grid>
                 <DataGrid x:Name="Rows" HeadersVisibility="Column" AutoGenerateColumns="False" RowHeight="36"

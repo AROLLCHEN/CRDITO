@@ -9,10 +9,22 @@ namespace Lcsc2Ad.App;
 
 public partial class LibraryWindow
 {
-    private sealed record LibraryLink(string? Path,string Label, bool IsFolder = false);
+    private sealed record LibraryLink(string? Path,string Label, bool IsFolder = false)
+    {
+        public string Hint => Path is not null && System.IO.Path.IsPathFullyQualified(Path) ? Path : Label;
+    }
+
+    private static readonly LibraryLink[] Views =
+    [
+        new(AllSources, "全部内容"), new(Symbols, "原理图符号"), new(Patterns, "PCB 封装"),
+        new(Models, "3D 模型"), new(Checks, "库检查")
+    ];
+    private bool _fillingSources;
     private bool IsFolder => Sources.SelectedItem is LibraryLink { IsFolder: true };
     private readonly Dictionary<string, CadenceFolderIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
-    private string? ActiveFile => (Sources.SelectedItem as LibraryLink)?.Path;
+    private string? ActiveFile => Sources.SelectedItem is LibraryLink source
+        ? source.Path == AllSources ? (FileView.SelectedItem as LibraryLink)?.Path ?? AllSources : source.Path
+        : null;
     private CancellationTokenSource? _loadFile, _loadDetail;
     private LibraryItem[] _native = [];
     private ComponentFilter _filter = ComponentFilter.Empty;
@@ -20,27 +32,43 @@ public partial class LibraryWindow
     private readonly Dictionary<string,(long Stamp,LandPattern Pattern)> _patterns = new(StringComparer.OrdinalIgnoreCase);
     private string? Bin => Path.GetDirectoryName(AllegroLocator.Find(_vm.AllegroExecutable));
 
+    private string? _openingSource;
+
+    private List<LibraryLink> SourceChoices()
+    {
+        var list = new List<LibraryLink> { new(AllSources, "全部来源") };
+        if (_vm.CurrentProject != null) list.Add(new(ProjectScope, "当前工程"));
+        list.AddRange(FileSources());
+        return list;
+    }
+
     private void FillSources(string? selected)
     {
-        var list = new System.Collections.ObjectModel.ObservableCollection<LibraryLink>{new(null,"已下载器件")};
-        var local = _vm.AdMode ? _vm.PlacementLibraryFile : null;
-        var follow = _vm.AdMode ? _vm.FollowProjectLibrary : _vm.FollowCaptureProject;
-        PatternSourceTitle.Text = follow ? "封装库 · 跟随工程" : "封装库 · 手动指定";
-        LocalPatternSource.ToolTip = _vm.PatternSource ?? "未检测到工程封装库，点击指定 PcbLib";
-        if (_vm.CadenceMode && Directory.Exists(_vm.CaptureFolder))
-            list.Add(FolderLink(_vm.CaptureFolder));
-        if (local != null) list.Add(new(local,Path.GetFileName(local)));
-        foreach(var path in _vm.LinkedLibraries)
+        if (selected != null && FilesTab.IsChecked != true)
         {
-            if (_vm.AdMode && path.EndsWith(".PcbLib", StringComparison.OrdinalIgnoreCase)) continue;
-            list.Add(new(path,Path.GetFileName(path)));
+            _openingSource = selected;
+            try { FilesTab.IsChecked = true; }
+            finally { _openingSource = null; }
+            return;
         }
-        foreach (var folder in _vm.CadenceFolders)
-            if (!_vm.CadenceMode || !string.Equals(folder.Path,_vm.CaptureFolder,StringComparison.OrdinalIgnoreCase))
-                list.Add(FolderLink(folder.Path));
-        Sources.ItemsSource = list;
-        Sources.SelectedItem = list.FirstOrDefault(x=>string.Equals(x.Path,selected,StringComparison.OrdinalIgnoreCase)) ?? list[0];
-        Sources.ScrollIntoView(Sources.SelectedItem);
+
+        _fillingSources = true;
+        try
+        {
+            if (FilesTab.IsChecked == true)
+            {
+                var list = SourceChoices();
+                LocalPatternSource.ToolTip = _vm.PatternSource ?? "未检测到工程封装库";
+                Sources.ItemsSource = list;
+                Sources.SelectedItem = list.FirstOrDefault(x =>
+                    string.Equals(x.Path, selected, StringComparison.OrdinalIgnoreCase)) ?? list[0];
+                FileView.ItemsSource = Views;
+                FileView.SelectedItem = Views.FirstOrDefault(x => x.Path == selected) ?? Views[0];
+            }
+            else Sources.ItemsSource = null;
+        }
+        finally { _fillingSources = false; }
+        ShowSource();
     }
 
     private void LocalPatternSource_Click(object sender, RoutedEventArgs e)
@@ -64,37 +92,46 @@ public partial class LibraryWindow
         });
     }
 
-    private static LibraryLink FolderLink(string path) => new(path, "目录 · " + Path.GetFileName(path), true);
-
     private void UpdateFolderAction()
     {
-        FolderAction.Content = !IsFolder && ActiveFile is { } file && file.EndsWith(".olb", StringComparison.OrdinalIgnoreCase)
+        FolderAction.Header = !IsFolder && ActiveFile is { } file && file.EndsWith(".olb", StringComparison.OrdinalIgnoreCase)
             ? $"关联封装目录 ({_vm.FoldersForOlb(file).Length})…" : "添加封装目录…";
     }
 
     private void Folders_Click(object sender, RoutedEventArgs e)
     {
         if (!IsFolder && ActiveFile is { } olb && olb.EndsWith(".olb", StringComparison.OrdinalIgnoreCase))
+            EditFolders(olb);
+        else AddFolder_Click(sender,e);
+    }
+
+    private void EditFolders(string olb)
+    {
+        var dialog = new CadenceFoldersWindow(_vm, olb) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        var paths = dialog.Selected;
+        Run(async () =>
         {
-            var dialog = new CadenceFoldersWindow(_vm, olb) { Owner = this };
-            if (dialog.ShowDialog() != true) return;
-            var paths = dialog.Selected;
-            Run(async () =>
+            await _vm.SetCadenceFoldersAsync(olb, paths);
+            foreach (var path in paths) _indexes.Remove(path);
+            // Keep the selected scope when editing an OLB in aggregate results.
+            var selected = (Sources.SelectedItem as LibraryLink)?.Path;
+            _fillingSources = true;
+            try
             {
-                await _vm.SetCadenceFoldersAsync(olb, paths);
-                // Append new sources without resetting the current symbol or the search.
-                foreach (var path in paths)
-                {
-                    if (!Sources.Items.Cast<LibraryLink>().Any(x => StringComparer.OrdinalIgnoreCase.Equals(x.Path, path)))
-                        ((IList<LibraryLink>)Sources.ItemsSource).Add(FolderLink(path));
-                    _indexes.Remove(path);
-                }
-                UpdateFolderAction();
-                UpdateDetails();
-            });
-            return;
-        }
-        var folders = CadenceFoldersWindow.Choose(this);
+                var list = SourceChoices();
+                Sources.ItemsSource = list;
+                Sources.SelectedItem = list.FirstOrDefault(x => string.Equals(x.Path, selected, StringComparison.OrdinalIgnoreCase)) ?? list[0];
+            }
+            finally { _fillingSources = false; }
+            UpdateFolderAction();
+            UpdateDetails();
+        });
+    }
+
+    private void AddFolder_Click(object sender,RoutedEventArgs e)
+    {
+        var folders = CadenceFoldersWindow.Choose(this, _vm);
         if (folders.Length == 0) return;
         Run(async () =>
         {
@@ -125,15 +162,10 @@ public partial class LibraryWindow
         {
             if (window.ImportAttempted)
             {
-                _all = await _vm.BrowseCatalogAsync();
-                RebuildGroups(BasicGroup);
+                AllTab.IsChecked = true;
+                await ReloadAsync(BasicGroup);
             }
-            if (window.Linked && _vm.AdMode && files!.FirstOrDefault(f => f.EndsWith(".PcbLib",StringComparison.OrdinalIgnoreCase)) is {} pcb)
-            {
-                await _vm.LoadPlacementPatternsAsync(pcb);
-                FillSources(pcb);
-            }
-            else FillSources(window.Linked ? files![0] : null);
+            if (window.Linked) FillSources(files![0]);
         });
     }
 
@@ -151,44 +183,68 @@ public partial class LibraryWindow
         else
         {
             await _vm.SetLinkedLibrariesAsync(_vm.LinkedLibraries.Where(f=>!string.Equals(f,file,StringComparison.OrdinalIgnoreCase)));
-            if (!_vm.FollowProjectLibrary && string.Equals(file,_vm.PlacementLibraryFile,StringComparison.OrdinalIgnoreCase))
-                await _vm.FollowProjectLibraryAsync();
+
         }
         _files.Remove(file);
         _patterns.Remove(file);
         FillSources(null);
     }
 
-    private async void Sources_Changed(object sender,SelectionChangedEventArgs e)
+    private void Sources_Changed(object sender,SelectionChangedEventArgs e)
     {
-        if (Sources.SelectedItem==null) return;
+        if (!_fillingSources && Sources.SelectedItem != null) ShowSource();
+    }
+
+    private void View_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        if (!_fillingSources && Sources.SelectedItem is LibraryLink { Path: AllSources } && FileView.SelectedItem != null)
+            ShowSource();
+    }
+
+    private async void ShowSource()
+    {
         _loadFile?.Cancel();
         _loadDetail?.Cancel();
         var file = ActiveFile;
         UpdateFolderAction();
         FootprintColumn.Header = IsFolder ? "相对路径" : "封装关联";
         FootprintColumn.Binding = new System.Windows.Data.Binding(IsFolder ? "Properties[相对路径]" : "Footprint");
-        Sources.MaxHeight=file==null ? 154 : double.PositiveInfinity;
+        NativePins.Visibility = Aggregate ? Visibility.Collapsed : Visibility.Visible;
+        AppendToLibrary.Visibility = CanAppend(file) ? Visibility.Visible : Visibility.Collapsed;
+        AppendToLibrary.IsEnabled = _vm.PendingParts.Count>0;
+        OriginColumn.Visibility = Aggregate ? Visibility.Visible : Visibility.Collapsed;
+        FootprintColumn.Header = file == Checks ? "检查结果" : FootprintColumn.Header;
+        if (file == Models) { FootprintColumn.Header="关联器件"; FootprintColumn.Binding=new System.Windows.Data.Binding("Component.ManufacturerPartNumber"); }
+        if (file == Checks) FootprintColumn.Binding = new System.Windows.Data.Binding("Properties[检查结果]");
+        UseSource.Visibility = file != null && !Aggregate && (_vm.AdMode &&
+            file.EndsWith(".PcbLib",StringComparison.OrdinalIgnoreCase) || _vm.CadenceMode && IsFolder)
+            ? Visibility.Visible : Visibility.Collapsed;
+        Compare.Visibility = file == Patterns ? Visibility.Visible : Visibility.Collapsed;
+        FolderAction.Visibility = file == null || _vm.CadenceMode && IsFolder ||
+            file.EndsWith(".olb",StringComparison.OrdinalIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
         var cache = file==null ? Visibility.Visible : Visibility.Collapsed;
         var native = file!=null ? Visibility.Visible : Visibility.Collapsed;
-        CacheTools.Visibility=CacheGroups.Visibility=CacheActions.Visibility=Table.Visibility=ModelFilter.Visibility=cache;
-        Export.Visibility=Preview.Visibility=cache;
+        Folders.Visibility = ModelFilter.Visibility = CacheActions.Visibility = Table.Visibility = Preview.Visibility = cache;
+        NativeActions.Visibility = Sources.Visibility = AddSource.Visibility = native;
+        FileView.Visibility = Sources.SelectedItem is LibraryLink { Path: AllSources } ? Visibility.Visible : Visibility.Collapsed;
+        OpenLocal.Visibility = CommonSource.Visibility = Visibility.Collapsed;
+        if (file != null) UpdateActions();
         if (file != null) PlaceCached.Visibility=Visibility.Collapsed;
         CapturePlace.Visibility=_vm.CadenceMode && file?.EndsWith(".olb",StringComparison.OrdinalIgnoreCase)==true
             ? Visibility.Visible : Visibility.Collapsed;
         NativeTable.Visibility=native;
-        Unlink.Visibility=file != null && (IsFolder && _vm.CadenceFolders.Any(f=>f.Path==file) || _vm.LinkedLibraries.Contains(file,StringComparer.OrdinalIgnoreCase))
-            ? Visibility.Visible : Visibility.Collapsed;
+        Unlink.Visibility = file != null && _vm.SourceScope.Manual.Contains(file) ? Visibility.Visible : Visibility.Collapsed;
+        FileCommands.Visibility = new[] { FolderAction, UseSource, AppendToLibrary, Compare, Unlink }
+            .Any(item => item.Visibility == Visibility.Visible) ? Visibility.Visible : Visibility.Collapsed;
         _native=[];
+        NativeTable.ItemsSource=null;
         _filter=ComponentFilter.Empty;
         FacetButton.Content="筛选";
-        Search.Clear();
+        // Preserve the query when moving between sources.
         ClearDetails();
         if(file==null)
         {
-            PathLabel.Text=_vm.LocalLibraryPath;
-            PathLabel.ToolTip=_vm.LocalLibraryPath;
-            ApplyFilter();
+            ProjectExport.ToolTip = LibraryTitle;
             return;
         }
         await LoadNativeAsync(file);
@@ -200,7 +256,7 @@ public partial class LibraryWindow
         if(_files.TryGetValue(file,out var entry)&&entry.Stamp==stamp) return entry.Items;
         var rows=await Task.Run(()=>NativeLibrary.ReadAsync(file,file.EndsWith(".olb",StringComparison.OrdinalIgnoreCase) ? Bin : null,token),token);
         token.ThrowIfCancellationRequested();
-        if(_files.Count>=6)_files.Clear();
+        if(_files.Count>=24)_files.Clear();
         _files[file]=(stamp,rows);
         return rows;
     }
@@ -220,8 +276,7 @@ public partial class LibraryWindow
         _loadDetail?.Cancel();
         using var load = _loadFile = new CancellationTokenSource();
         ClearDetails();
-        PathLabel.Text=file;
-        PathLabel.ToolTip=file;
+        _scanErrors.Clear();
         _native=[];
         NativeTable.ItemsSource=null;
         Empty.Text=IsFolder ? "正在扫描封装目录…" : "正在读取库文件…";
@@ -229,7 +284,7 @@ public partial class LibraryWindow
         Summary.Text=IsFolder ? "Cadence 封装目录" : "只读文件库";
         try
         {
-            var records=IsFolder ? (await IndexAsync(file,load.Token)).Items : await ReadFileAsync(file,load.Token);
+            var records=Aggregate ? await GatherAsync(file,load.Token) : IsFolder ? (await IndexAsync(file,load.Token)).Items : await ReadFileAsync(file,load.Token);
             load.Token.ThrowIfCancellationRequested();
             _native=records;
             FilterNative();
@@ -248,7 +303,9 @@ public partial class LibraryWindow
     private IEnumerable<LibraryItem> NativeScope()
     {
         var words=Search.Text.Split(' ',StringSplitOptions.RemoveEmptyEntries);
-        return _native.Where(x=>words.All(w=>x.SearchText.Contains(w,StringComparison.OrdinalIgnoreCase)));
+        return _native.Where(x=>words.All(w=>x.SearchText.Contains(w,StringComparison.OrdinalIgnoreCase) ||
+            x.File.Contains(w,StringComparison.OrdinalIgnoreCase) ||
+            x.Properties.GetValueOrDefault("检查结果")?.Contains(w,StringComparison.OrdinalIgnoreCase)==true));
     }
 
     private void FilterNative()
@@ -259,7 +316,15 @@ public partial class LibraryWindow
         Empty.Text=rows.Length!=0 ? "" : _native.Length==0 ? "此库没有可读取的器件" : "当前条件下没有器件";
         SummaryLine.Kind=NoticeKind.Info;
         if (IsFolder && _native.Length == 0) Empty.Text="此目录没有可读取的 DRA 或 PSM 封装";
-        Summary.Text=$"{(IsFolder ? "Cadence 封装目录" : "只读文件库")}    /    共 {_native.Length} 项    /    当前 {rows.Length} 项";
+        if (ActiveFile == Checks && _native.Length == 0) Empty.Text = "未发现异常";
+        Summary.Text = $"{rows.Length} 项";
+        if (_scanErrors.Count != 0)
+        {
+            SummaryLine.Kind=NoticeKind.Warning;
+            Summary.Text += $"   ·   {_scanErrors.Count} 个来源未读取";
+            Summary.ToolTip=string.Join(Environment.NewLine,_scanErrors);
+        }
+        else Summary.ToolTip=Summary.Text;
     }
 
     private static ComponentRecord NativeFilterCard(LibraryItem item) => new()
@@ -294,7 +359,15 @@ public partial class LibraryWindow
 
     private void Native_Changed(object sender,SelectionChangedEventArgs e)
     {
-        CapturePlace.IsEnabled = NativeTable.SelectedItem is LibraryItem { Kind: "OLB" };
+        var selected = NativeTable.SelectedItem as LibraryItem;
+        var match=selected?.CommonPartId();
+        CommonSource.Visibility=selected?.Component==null && match!=null && _all.Any(r=>r.Available && r.Part.SourcePartId==match)
+            ? Visibility.Visible : Visibility.Collapsed;
+        CommonSource.ToolTip=match;
+        CapturePlace.IsEnabled = _vm.CadenceMode && selected is { Kind: "OLB" };
+        CapturePlace.Visibility = CapturePlace.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        OpenLocal.Visibility = selected?.Component != null ? Visibility.Visible : Visibility.Collapsed;
+        Compare.IsEnabled = selected != null;
         UpdateDetails();
     }
 
@@ -302,14 +375,17 @@ public partial class LibraryWindow
     {
         if (!_vm.CadenceMode || NativeTable.SelectedItem is not LibraryItem { Kind: "OLB" } symbol) return;
         var unit = Math.Max(1, UnitChoice.SelectedIndex + 1);
-        Run(() => CapturePlacement.Connect().SendAsync(symbol.File, symbol.Name, CancellationToken.None,
-            unit, symbol.Schematic?.PartCount ?? 1));
+        Run(async () =>
+        {
+            var capture = await CapturePlacement.ConnectForPlacementAsync(CancellationToken.None);
+            await capture.SendAsync(symbol.File, symbol.Name, CancellationToken.None, unit, symbol.Schematic?.PartCount ?? 1);
+        });
     }
 
     private void Link_Click(object sender,RoutedEventArgs e)
     {
         if(_item is not {} part)return;
-        var menu=new ContextMenu {PlacementTarget=LinkButton,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom};
+        var menu=MainWindow.LibraryMenu(LinkButton);
         async Task ChooseAsync(string file)
         {
             try
@@ -325,7 +401,7 @@ public partial class LibraryWindow
         }
         var cadence = part.Kind=="OLB";
         var browse=new MenuItem{Header=cadence ? "关联封装目录（整个 OLB）…" : "选择封装文件…",Icon="\uE8B7"};
-        if (cadence) browse.Click += Folders_Click;
+        if (cadence) browse.Click += (_,_) => EditFolders(part.File);
         else browse.Click+=async (_,_)=>{
             var picker=new Microsoft.Win32.OpenFileDialog {Filter="Altium 封装库|*.PcbLib",Title="选择预览关联的封装库（不修改原库）"};
             if(picker.ShowDialog(this)==true)await ChooseAsync(picker.FileName);
@@ -344,7 +420,7 @@ public partial class LibraryWindow
             reset.Click+=async (_,_)=>{await _vm.BindPreviewAsync(part,null);if(_item==part)UpdateDetails();};
             menu.Items.Add(reset);
         }
-        var files=_vm.LinkedLibraries.Where(f=>!cadence && f.EndsWith(".PcbLib",StringComparison.OrdinalIgnoreCase)).ToArray();
+        var files=_vm.VisibleLibraries.Where(f=>!cadence && f.EndsWith(".PcbLib",StringComparison.OrdinalIgnoreCase)).ToArray();
         if(files.Length>0)menu.Items.Add(new Separator());
         foreach(var file in files)
         {
@@ -416,10 +492,12 @@ public partial class LibraryWindow
         _pattern=null;
         _association=_patternStatus="";
         Dimensions.Visibility=UnitNavigation.Visibility=DetailBar.Visibility=Visibility.Collapsed;
+        DetailContent.Visibility = Visibility.Collapsed;
+        DetailPlaceholder.Text = "暂无预览";
         DetailTitle.Text="器件详情";
         DetailInfo.Text=GeometryInfo.Text="";
         PropertiesList.ItemsSource=PinList.ItemsSource=PadList.ItemsSource=null;
-        PatternState.Text="选择器件查看详情";
+        PatternState.Text="";
         Drawing.Show(null, null, 1, _vm.SchematicDisplay);
     }
 
@@ -490,18 +568,33 @@ public partial class LibraryWindow
         var native=ActiveFile==null ? null : NativeTable.SelectedItem as LibraryItem;
         var cached=ActiveFile==null && Table.SelectedItems.Count==1 ? Table.SelectedItem as Row : null;
         if (native==null && cached==null) return;
+        DetailPlaceholder.Text = "";
+        DetailContent.Visibility = Visibility.Visible;
         using var load=_loadDetail=new CancellationTokenSource();
         var token=load.Token;
         try
         {
             PatternState.Text="正在读取…";
-            var item=native ?? await _vm.ReadDetailsAsync(cached!.Part,token);
+            var item = native?.Component is {} card ? await _vm.ReadDetailsAsync(card,token) :
+                native ?? await _vm.ReadDetailsAsync(cached!.Part,token);
             token.ThrowIfCancellationRequested();
             DetailTitle.Text=item.Name;
             DetailInfo.Text=string.Join("  ·  ",new[]{item.Kind,item.Pins.Length>0?$"{item.Pins.Length} 引脚":"",item.Footprint}.Where(x=>x.Length>0).Distinct());
             var fields = item.Component is { } component ? JlcSearchAttributes.DisplayFields(component, _vm.ShowDebugInformation) : item.Properties;
             PropertiesList.ItemsSource=new Dictionary<string,string>{{"名称",item.Name},{"原库封装",item.Footprint},{"库文件",item.File}}
                 .Concat(fields).Where(p=>!string.IsNullOrWhiteSpace(p.Value)).ToArray();
+            if (cached != null)
+            {
+                var profile = cached.Profile;
+                var info = new Dictionary<string,string> { ["立创编号"]=cached.Part.SourcePartId,
+                    ["品牌"]=cached.Part.Manufacturer ?? "", ["封装"]=item.Footprint,
+                    ["分类"]=string.IsNullOrWhiteSpace(profile.Category) ? cached.Part.Category ?? "" : profile.Category,
+                    ["标签"]=profile.Tags, ["备注"]=profile.Notes, ["替代料"]=profile.Alternatives, ["审核"]=cached.Review,
+                    ["版本"]=cached.Part.LibraryRevision?[..12] ?? "下载副本",
+                    ["名称"]=item.Name, ["库文件"]=item.File };
+                PropertiesList.ItemsSource = info.Concat(fields)
+                    .Where(p => !string.IsNullOrWhiteSpace(p.Value)).DistinctBy(p => p.Key).ToArray();
+            }
             DetailsTabs.SelectedIndex=0;
             var count = Math.Max(1, item.Schematic?.PartCount ?? item.Component?.Symbol?.UnitCount ?? 1);
             var reference = item.Schematic?.Designator?.Text ?? item.Properties.GetValueOrDefault("位号前缀");
@@ -509,10 +602,10 @@ public partial class LibraryWindow
                 .Select(i => SchematicUnitDesignator.ForCurrentUnit(reference, i, count)).ToArray();
             UnitChoice.SelectedIndex=0;
             _item=item;
-            _showBoard=item.Schematic==null && item.Component?.Symbol==null;
+            _showBoard=ActiveFile==Patterns || item.Schematic==null && item.Component?.Symbol==null;
             GeometryLine.Kind=NoticeKind.Busy;
             _association=_patternStatus="正在查找关联封装…";
-            DetailBar.Visibility=!_showBoard ? Visibility.Visible : Visibility.Collapsed;
+            DetailBar.Visibility=item.Schematic!=null || item.Component?.Symbol!=null ? Visibility.Visible : Visibility.Collapsed;
             LinkButton.Visibility=item.Kind is "OLB" or "SchLib" ? Visibility.Visible : Visibility.Collapsed;
             DisplayDetail();
             await ResolveAsync(item,token);
@@ -544,15 +637,15 @@ public partial class LibraryWindow
                 var entries=await ReadFileAsync(manual.FootprintFile,token);
                 source=entries.SingleOrDefault(x=>x.Name==manual.FootprintName)
                     ?? throw new InvalidDataException("指定封装已不存在，请重新关联。");
-                prefix="手动关联 · ";
+                prefix="仅预览 · ";
             }
             else
             {
                 var matches=await FindTargetsAsync(item,token);
                 token.ThrowIfCancellationRequested();
                 if (matches.Count!=1)
-                    throw new InvalidDataException(matches.Count>1 ? "多个匹配项，请点「关联」选择封装" :
-                        item.Footprint.Length==0 ? "未指定封装，可点「关联」选择" : "未找到关联封装，请点「关联」选择");
+                    throw new InvalidDataException(matches.Count>1 ? "多个匹配项，请点「预览关联」选择封装" :
+                        item.Footprint.Length==0 ? "未指定封装，可点「预览关联」选择" : "未找到关联封装，请点「预览关联」选择");
                 source=matches.Single();
                 prefix="已关联 · ";
             }
@@ -619,7 +712,7 @@ public partial class LibraryWindow
                 }
                 model=CadenceFolderIndex.ModelName(model);
                 if(model.IndexOfAny(Path.GetInvalidFileNameChars())>=0)continue;
-                var paths=_vm.LinkedLibraries.Where(f=>Path.GetExtension(f).ToLowerInvariant() is ".psm" or ".dra")
+                var paths=_vm.VisibleLibraries.Where(f=>Path.GetExtension(f).ToLowerInvariant() is ".psm" or ".dra")
                     .Where(f=>Path.GetFileNameWithoutExtension(f).Equals(model,StringComparison.OrdinalIgnoreCase))
                     .Concat(new[]{folder,_vm.CaptureFolder}.Distinct(StringComparer.OrdinalIgnoreCase)
                         .SelectMany(dir=>new[]{".dra",".psm"}.Select(ext=>Path.Combine(dir,model+ext)))).Where(File.Exists);
@@ -630,7 +723,7 @@ public partial class LibraryWindow
                 }
                 continue;
             }
-            var pathsToCheck=_vm.LinkedLibraries.Where(f=>f.EndsWith(".PcbLib",StringComparison.OrdinalIgnoreCase))
+            var pathsToCheck=_vm.LinkedPcbLibraries.Concat(new[]{_vm.PlacementLibraryFile,_vm.AdTarget?.PcbLibraryPath}.OfType<string>())
                 .Append(Path.ChangeExtension(item.File,".PcbLib")).ToList();
             var declared=Path.GetFileName(target.File);
             if (!string.IsNullOrWhiteSpace(declared) && !declared.EndsWith(".PcbLib",StringComparison.OrdinalIgnoreCase))

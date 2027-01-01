@@ -112,16 +112,16 @@ public class CaptureLibraryTests
         Assert.Throws<ArgumentException>(() => CaptureFootprints.ValidateName(name));
 
     [Fact]
-    public void EarlyPlacementRequiresKnownRecipeAndMatchingPins()
+    public void PreflightChecksKnownRecipeAndMatchingPins()
     {
         string[] script = [
-            "seex_padstack(\"P\" nil)",
-            "  seex_pin(\"P\" \"A1\" -0.25 0 90)",
-            "seex_pin(\"P\" \"2\" 0.25 0 90)",
-            "seex_pin(\"H\" nil 1 0 0)"];
+            "crditoStack(\"P\" nil)",
+            "  crditoPin(\"P\" \"A1\" -0.25 0 90)",
+            "crditoPin(\"P\" \"2\" 0.25 0 90)",
+            "crditoPin(\"H\" nil 1 0 0)"];
         Assert.True(CaptureFootprints.VerifiedRecipePins(["2","A1"], script));
         Assert.Throws<InvalidDataException>(() => CaptureFootprints.VerifiedRecipePins(["B1","2"], script));
-        Assert.False(CaptureFootprints.VerifiedRecipePins(["2","A1"], [..script, "seex_pin(other)"]));
+        Assert.False(CaptureFootprints.VerifiedRecipePins(["2","A1"], [..script, "crditoPin(other)"]));
         Assert.False(CaptureFootprints.VerifiedRecipePins(["2","A1"], ["new_format()"]));
     }
 
@@ -221,7 +221,7 @@ public class CaptureLibraryTests
     public void QuotesTclArgumentsWithoutSubstitution()
     {
         var library = Path.GetFullPath("My Parts [A]/元件.olb");
-        Assert.Equal("::PlacePartEx {" + library.Replace('\\', '/') + "} {QFN $1; [x]} \"\" 0",
+        Assert.Equal("::PlaceNew {" + library.Replace('\\', '/') + "} {QFN $1; [x]} 0",
             CaptureLibrary.PlacementCommand(library, "QFN $1; [x]"));
     }
 

@@ -9,11 +9,13 @@ namespace Lcsc2Ad.App.ViewModels;
 
 public sealed partial class MainViewModel
 {
-    public string LocalLibraryPath { get; private set; }
-    private string? _unavailableLibraryPath;
+    public string LocalLibraryPath => _paths.PersonalLibrary;
     public string? LibraryWarning { get; private set; }
     private bool _preferExport, _bridgeReady, _captureReady;
     public bool Connected => CadenceMode ? _captureReady : _bridgeReady;
+    public string CompactConnectionLabel => CadenceMode
+        ? Connected ? "Cadence 已连接" : "Cadence 未连接"
+        : ConnectionLabel;
     public string ConnectionLabel => CadenceMode
         ? Connected ? "Capture 已连接" : "Capture 未连接"
         : PreferExport ? "AD 导出模式" : Connected ? "AD 已连接" : "AD 未连接";
@@ -57,13 +59,12 @@ public sealed partial class MainViewModel
     public bool ShowSeparateExport => AdMode && !ExportFirst;
     public bool ShowCaptureExport => CadenceMode && !ExportFirst;
     public string RowActionLabel => ExportFirst ? "双击导出" : "双击放置";
-    public string CurrentActionHint => ExportFirst ? "只导出当前器件，保留批量清单。" : PlacementHint;
     public string PlacementHint => CadenceMode
-        ? Connected ? "双击器件或按 Enter，在 Capture 原理图上单击落件，Esc 结束。"
-                    : "打开 Capture 原理图。若仍未连接，请在「器件」菜单注册 Capture 放置脚本并重启 Capture。"
-        : PreferExport ? "在设置中关闭“优先导出 AD 库”后可直接放置。"
-        : !_bridgeReady ? "请打开 AD 原理图。若仍不可用，可在工具菜单修复 AD 脚本注册。"
-        : "选择校验通过的器件，在 AD 原理图画布上双击放置。";
+        ? Connected ? "Capture 已连接"
+                    : "未连接 Capture 原理图。"
+        : PreferExport ? "当前为 AD 导出模式。"
+        : !_bridgeReady ? "未连接 AD 原理图。"
+        : "AD 已连接";
     public bool PreferExport
     {
         get => _preferExport;
@@ -91,6 +92,7 @@ public sealed partial class MainViewModel
     {
         OnPropertyChanged(nameof(Connected));
         OnPropertyChanged(nameof(ConnectionLabel));
+        OnPropertyChanged(nameof(CompactConnectionLabel));
         OnPropertyChanged(nameof(AdMode));
         OnPropertyChanged(nameof(ModeTitle));
         OnPropertyChanged(nameof(ExportFirst));
@@ -98,7 +100,6 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(ShowCaptureExport));
         OnPropertyChanged(nameof(RowActionLabel));
         OnPropertyChanged(nameof(PlacementHint));
-        OnPropertyChanged(nameof(CurrentActionHint));
         OnPropertyChanged(nameof(PlacementButtonText));
         PlaceInAltiumCommand.NotifyCanExecuteChanged();
     }
@@ -106,7 +107,7 @@ public sealed partial class MainViewModel
     private void CheckLibraryIdle()
     {
         if (IsSearching || IsLoadingSelectedModel || DownloadingStep || IsLoadingMore || _waitingForSymbol ||
-            _buildingJob || IsPlacementInProgress || Exporting)
+            _buildingJob || _placedDownloads.Count > 0 || _backgroundTasks.Count > 0 || IsPlacementInProgress || Exporting)
             throw new InvalidOperationException("请等待当前任务结束后再操作本地库。");
     }
 
@@ -120,46 +121,6 @@ public sealed partial class MainViewModel
         Directory.Exists(path) && Directory.EnumerateFiles(path).Any(file =>
             Path.GetExtension(file).ToLowerInvariant() is ".prjpcb" or ".schdoc" or ".pcbdoc" or ".pcblib" or ".schlib");
 
-    public async Task SwitchLibraryAsync(string? path, bool refresh = true)
-    {
-        CheckLibraryIdle();
-        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path ?? _paths.CacheModels));
-        var defaultRoot = root.Equals(Path.TrimEndingDirectorySeparator(_paths.CacheModels), StringComparison.OrdinalIgnoreCase);
-        if (!defaultRoot && IsDesignFolder(root))
-            throw new InvalidOperationException("工程或 AD 库目录不能用作下载缓存。请在库管理的“封装库”中选择 PcbLib，或选择独立的缓存目录。");
-        var next = defaultRoot ? _cache : new SqliteComponentCache(Path.Combine(root, ".crdito-library.db"));
-        await next.InitializeAsync();
-        if (refresh) await next.ImportFavoritesOnceAsync(JlcEdaOnlineProvider.SourceName, new([], new()));
-        var catalog = await next.ReadCatalogAsync(JlcEdaOnlineProvider.SourceName);
-        CheckLibraryIdle();
-        var provider = new JlcEdaOnlineProvider(root);
-        ResetSearch();
-        _jlcEdaProvider.Dispose();
-        _jlcEdaProvider = provider;
-        RecentParts.Clear();
-        _widthEdits.Clear();
-        _library = next;
-        _indexRevision++;
-        _localIndex = null;
-        LocalLibraryPath = root;
-        FolderFilter = AllFolders;
-        ApplyCatalog(catalog);
-        _unavailableLibraryPath = null;
-        LibraryWarning = null;
-        OnPropertyChanged(nameof(LocalLibraryPath));
-        OnPropertyChanged(nameof(LibraryDatabase));
-        if (!refresh) return;
-        Query = "";
-        if (SelectedDataSource != LocalSource)
-        {
-            _selectedDataSource = LocalSource;
-            ClearFilters();
-            OnPropertyChanged(nameof(SelectedDataSource));
-            OnPropertyChanged(nameof(IsLocal));
-        }
-        await SearchAsync();
-        await SaveSettingsSafelyAsync();
-    }
 
     public const string AllFolders = "全部收藏", Unfiled = "未分类";
     public List<string> Folders { get; } = [];
@@ -169,12 +130,77 @@ public sealed partial class MainViewModel
     private record FolderState(string[]? Folders, Dictionary<string,string>? Categories);
 
     public string LibraryDatabase => _library.DatabaseFile;
+    internal CaptureLibrarySettings CaptureLibraries => CaptureProfile.Capture!;
+    private string? _lastCaptureLibrary;
+    internal string? ActiveCaptureLibrary
+    {
+        get
+        {
+            var design = CapturePlacement.CurrentDesign();
+            if (design == null && CaptureLibraries.Folder == null) return null;
+            var dir = CaptureLibraries.DirectoryFor(design);
+            var selected = CaptureLibraries.Separate ? _lastCaptureLibrary : CaptureLibraries.Target(design, "");
+            return selected != null && string.Equals(Path.GetDirectoryName(selected), dir, StringComparison.OrdinalIgnoreCase)
+                && LinkedLibraries.Contains(selected,StringComparer.OrdinalIgnoreCase) && File.Exists(selected) ? selected : null;
+        }
+    }
+
+    internal async Task SetCaptureLibrariesAsync(CaptureLibrarySettings libraries)
+    {
+        CheckLibraryIdle();
+        if (CaptureDesign != null)
+        {
+            await SaveProjectAsync(CurrentProfile with { Capture = libraries });
+            return;
+        }
+        throw new InvalidOperationException("未连接工程时使用个人总库。请先打开需要单独配置的工程。");
+    }
+
+    private async Task LinkPlacedLibraryAsync(string file, string footprints)
+    {
+        _lastCaptureLibrary = file;
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        if (!LinkedLibraries.Contains(file, comparer))
+            _settings = _settings with { LinkedLibraries = [.. LinkedLibraries, file] };
+        var existing = CadenceFolders.Where(f => f.SymbolLibraries.Contains(file, comparer)).Select(f => f.Path).ToArray();
+        if (!existing.Contains(footprints, comparer))
+            await SetCadenceFoldersAsync(file, existing.Append(footprints), automatic: true);
+        else await SaveSettingsSafelyAsync();
+    }
+
     public IReadOnlyList<string> LinkedLibraries => _settings.LinkedLibraries ?? [];
+    internal LibrarySources SourceScope => new(_settings, LocalLibraryPath, CurrentProject);
+    internal IEnumerable<string> VisibleLibraries => LinkedLibraries.Where(SourceScope.Includes);
+    internal string MasterFootprints => Path.Combine(LocalLibraryPath, "Cadence", "FOOTPRINT");
+    internal IEnumerable<CadenceFolder> VisibleFolders
+    {
+        get
+        {
+            var scope = SourceScope;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var folder in CadenceFolders)
+                if (scope.Includes(folder.Path) && seen.Add(folder.Path)) yield return folder;
+            foreach (var path in scope.Master.Concat(scope.Project))
+                if (seen.Add(path) && Directory.Exists(path)) yield return new CadenceFolder(path, []);
+        }
+    }
+
+    private string[] ManualPaths(IEnumerable<string> add) =>
+        (_settings.ManualLibraryPaths ?? []).Concat(add).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    internal Task AddLinkedLibrariesAsync(IEnumerable<string> paths)
+    {
+        var files = paths.ToArray();
+        _settings = _settings with { ManualLibraryPaths = ManualPaths(files) };
+        return SetLinkedLibrariesAsync(LinkedLibraries.Concat(files));
+    }
+
     public async Task SetLinkedLibrariesAsync(IEnumerable<string> files)
     {
         var linked=files.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var removed=LinkedLibraries.Except(linked,StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
         _settings = _settings with { LinkedLibraries = linked,
+            ManualLibraryPaths = (_settings.ManualLibraryPaths ?? []).Except(removed, StringComparer.OrdinalIgnoreCase).ToArray(),
             CadenceFolders = _settings.CadenceFolders?.Select(f => f with
                 { SymbolLibraries = f.SymbolLibraries.Where(s => !removed.Contains(s)).ToArray() }).ToArray(),
             PreviewLinks=_settings.PreviewLinks?
@@ -184,17 +210,22 @@ public sealed partial class MainViewModel
 
     public IReadOnlyList<CadenceFolder> CadenceFolders => _settings.CadenceFolders ?? [];
 
-    public string[] FoldersForOlb(string olb) => CadenceFolders
+    public string[] FoldersForOlb(string olb) => VisibleFolders
         .Where(f => f.SymbolLibraries.Contains(olb, StringComparer.OrdinalIgnoreCase)).Select(f => f.Path).ToArray();
 
     // A folder can be shared by several OLBs. Only replace the links for the edited OLB.
-    public async Task SetCadenceFoldersAsync(string? olb, IEnumerable<string> selected)
+    public async Task SetCadenceFoldersAsync(string? olb, IEnumerable<string> selected, bool automatic = false)
     {
         var comparer = StringComparer.OrdinalIgnoreCase;
         var paths = selected.Select(p => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p))).ToHashSet(comparer);
+        var scope = SourceScope;
+        if (!automatic)
+            _settings = _settings with { ManualLibraryPaths = ManualPaths(paths.Where(path =>
+                olb == null || !scope.Master.Contains(path) && !scope.Project.Contains(path))) };
         var folders = CadenceFolders.Select(f =>
         {
             var included = paths.Remove(f.Path);
+            if (!automatic && !included && !scope.Includes(f.Path)) return f;
             if (olb == null || f.SymbolLibraries.Contains(olb, comparer) == included) return f;
             return f with { SymbolLibraries = included ? [.. f.SymbolLibraries, olb]
                 : f.SymbolLibraries.Where(x => !comparer.Equals(x, olb)).ToArray() };
@@ -203,8 +234,13 @@ public sealed partial class MainViewModel
         await SaveCadenceFoldersAsync(folders.ToArray());
     }
 
-    public Task RemoveCadenceFolderAsync(string folder) => SaveCadenceFoldersAsync(CadenceFolders
-        .Where(f => !StringComparer.OrdinalIgnoreCase.Equals(f.Path, folder)).ToArray());
+    public Task RemoveCadenceFolderAsync(string folder)
+    {
+        _settings = _settings with { ManualLibraryPaths = (_settings.ManualLibraryPaths ?? [])
+            .Except([folder], StringComparer.OrdinalIgnoreCase).ToArray() };
+        return SaveCadenceFoldersAsync(CadenceFolders
+            .Where(f => !StringComparer.OrdinalIgnoreCase.Equals(f.Path, folder)).ToArray());
+    }
 
     private async Task SaveCadenceFoldersAsync(CadenceFolder[] folders)
     {
@@ -240,12 +276,12 @@ public sealed partial class MainViewModel
     {
         var component = card.Symbol != null ? card :
             (await LocalPreviewAsync(card).WaitAsync(token))?.Component ?? card;
-        return LibraryItem.Cached(component);
-    }
-    public Task BackupLibraryDatabaseAsync(string destination)
-    {
-        var db = _library;
-        return Task.Run(() => db.BackupCatalogAsync(destination));
+        var item = LibraryItem.Cached(component);
+        if (!CadenceMode || component.Symbol is not { Rectangles.Count: > 0 } || component.Footprint == null)
+            return item;
+        var display = DisplayFor(item);
+        var capture = await Task.Run(() => CadenceExporter.PreviewSymbol(component,display),token);
+        return item with { Schematic = capture.Schematic };
     }
     public async Task OpenLibraryPartAsync(string id)
     {
@@ -268,6 +304,8 @@ public sealed partial class MainViewModel
     public string? FolderOf(string id) => !_favorites.Contains(id) ? null : _categories.GetValueOrDefault(id, Unfiled);
     private void ApplyCatalog(LibraryCatalog catalog)
     {
+        _libraryIds = catalog.PartIds;
+        OnPropertyChanged(nameof(CanFavorite));
         Folders.Clear();
         Folders.AddRange(catalog.Folders);
         _favorites.Clear();
@@ -289,14 +327,15 @@ public sealed partial class MainViewModel
         if (ids.Length == 0) return;
         var db = _library;
         await db.SetFavoritesAsync(JlcEdaOnlineProvider.SourceName, ids, folder != null, folder == Unfiled ? null : folder);
-        if (db != _library) return;
         await ReloadCatalogAsync();
         if (SelectedDataSource == FavoritesSource) await SearchAsync();
     }
 
     public sealed record CatalogRow(ComponentRecord Part, string? Folder, bool Available, string SearchText)
     {
-        public string ModelStatus => !Available ? "文件缺失" : Part.ThreeDModel == null ? "仅 2D" : "2D + 3D";
+        public PartProfile Profile { get; init; } = new();
+        public string Review => Profile.Status(Part);
+        public string ModelStatus => !Available ? "文件缺失" : Part.ThreeDModel==null ? "2D" : "3D";
     }
 
     internal static bool MatchesWords(string[] words, string text, string? folder)
@@ -377,13 +416,15 @@ public sealed partial class MainViewModel
         return Task.Run(async () =>
         {
             var parts = await db.ReadLibraryCardsAsync(JlcEdaOnlineProvider.SourceName, JlcEdaOnlineProvider.FullModelVersion, token);
+            var profiles = await db.ProfilesAsync(JlcEdaOnlineProvider.SourceName,token);
             var cards = new LocalCard[parts.Count];
             for (var i = 0; i < parts.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
                 var p = JlcSearchAttributes.EnrichCached(parts[i]);
+                var info = profiles.GetValueOrDefault(p.SourcePartId);
                 cards[i] = new(p, string.Join(" ", p.SourcePartId, p.ManufacturerPartNumber, p.Manufacturer,
-                    p.Name, p.Description, p.Category, p.PackageName), provider.HasLocalFiles(p));
+                    p.Name, p.Description, p.Category, p.PackageName,info?.Category,info?.Notes,info?.Tags,info?.Alternatives), provider.HasLocalFiles(p));
             }
             return cards;
         }, token);
@@ -394,9 +435,15 @@ public sealed partial class MainViewModel
         var db = _library;
         var index = await GetLocalIndexAsync(refresh, default);
         var catalog = await db.ReadCatalogAsync(JlcEdaOnlineProvider.SourceName);
-        if (_library != db) throw new InvalidOperationException("当前库已切换，请刷新。");
         ApplyCatalog(catalog);
-        return index.Select(c => new CatalogRow(c.Part, FolderOf(c.Part.SourcePartId), c.Available, c.Text)).ToArray();
+        var profiles = await db.ProfilesAsync(JlcEdaOnlineProvider.SourceName);
+        return index.Select(c =>
+        {
+            var profile = profiles.GetValueOrDefault(c.Part.SourcePartId) ?? new PartProfile();
+            return new CatalogRow(c.Part,FolderOf(c.Part.SourcePartId),c.Available,
+                string.Join(" ",c.Text,profile.Category,profile.Tags,profile.Notes,profile.Alternatives,profile.Status(c.Part)))
+                { Profile = profile };
+        }).ToArray();
     }
 
     private void RestoreFolders(string? json)
@@ -437,9 +484,7 @@ public sealed partial class MainViewModel
     {
         CheckLibraryIdle();
         if (name != Unfiled && !Folders.Contains(name)) return;
-        if (SelectedComponent is not { } part || !CanDownloadSelected || !HasReusableModels(part))
-            throw new InvalidOperationException("请先加载完整器件。");
-        await _library.UpsertAsync(part, DateTimeOffset.MaxValue);
+        if (SelectedComponent is not { } part || !CanFavorite) return;
         await AssignFavoritesAsync([part.SourcePartId],name);
     }
 
@@ -469,6 +514,8 @@ public sealed partial class MainViewModel
             _widthEdits.Remove(part.SourcePartId);
             if (Recent(part.SourcePartId) is { } cached) RecentParts.Remove(cached);
             PendingParts.Remove(part.SourcePartId);
+            _disabled.Remove(part.SourcePartId);
+            _libraryIds.Remove(part.SourcePartId);
             _favorites.Remove(part.SourcePartId);
             _categories.Remove(part.SourcePartId);
             if (!clearCache) continue;
@@ -486,6 +533,7 @@ public sealed partial class MainViewModel
         }
         OnPropertyChanged(nameof(FavoriteLabel));
         OnPropertyChanged(nameof(FavoriteAction));
+        OnPropertyChanged(nameof(CanFavorite));
         if (failures.Count > 0)
             throw new IOException("器件已从本地库移除，部分缓存未清理。\n" + string.Join("\n", failures.Take(5)));
     }

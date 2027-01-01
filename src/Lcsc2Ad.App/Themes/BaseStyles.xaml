@@ -141,9 +141,9 @@
 
     <!-- Fluent desktop metrics, in device-independent pixels. -->
     <CornerRadius x:Key="ControlRadius">4</CornerRadius>
-    <CornerRadius x:Key="PanelRadius">8</CornerRadius>
+    <CornerRadius x:Key="PanelRadius">7</CornerRadius>
     <Thickness x:Key="WorkspaceInset">12</Thickness>
-    <Thickness x:Key="CommandInset">12,8</Thickness>
+    <Thickness x:Key="CommandInset">14,10</Thickness>
     <system:Double x:Key="ControlHeight">32</system:Double>
     <system:Double x:Key="SectionSize">14</system:Double>
     <Style x:Key="SectionTitle" TargetType="TextBlock">
@@ -159,6 +159,19 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+    <Style x:Key="WindowHeading" TargetType="TextBlock" BasedOn="{StaticResource SectionTitle}">
+        <Setter Property="FontSize" Value="18"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+    <Style x:Key="CommandBar" TargetType="Border">
+        <Setter Property="Padding" Value="{StaticResource CommandInset}"/>
+        <Setter Property="Background" Value="{DynamicResource MenuBarBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+        <Setter Property="BorderThickness" Value="0,1,0,0"/>
+    </Style>
+    <Style x:Key="WindowHeader" TargetType="Border" BasedOn="{StaticResource CommandBar}">
+        <Setter Property="BorderThickness" Value="0,0,0,1"/>
     </Style>
     <Style x:Key="WorkspacePane" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
@@ -374,6 +387,12 @@
         <Setter Property="BorderBrush" Value="Transparent"/>
         <Setter Property="Padding" Value="9,4"/>
         <Setter Property="Cursor" Value="Hand"/>
+        <Style.Triggers>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderBrush" Value="Transparent"/>
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <Style TargetType="ToggleButton">
@@ -773,6 +792,32 @@
         </Setter>
     </Style>
 
+    <Style x:Key="ViewSelectorItem" TargetType="ListBoxItem">
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                    <Grid x:Name="Plate" Height="38" Background="Transparent">
+                        <ContentPresenter Margin="13,0" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        <Border x:Name="Rule" Height="3" Margin="8,0" Background="{DynamicResource AccentBrush}"
+                                VerticalAlignment="Bottom" Visibility="Hidden"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Plate" Property="Background" Value="{DynamicResource HoverBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Rule" Property="Visibility" Value="Visible"/>
+                            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style TargetType="TabControl">
         <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
@@ -781,8 +826,9 @@
 
     <Style TargetType="TabItem">
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-        <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardRing}"/>
+        <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+        <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
         <Setter Property="Padding" Value="14,9" />
         <Setter Property="Template">
@@ -900,7 +946,7 @@
     </Style>
 
     <Style TargetType="DataGridColumnHeader">
-        <Setter Property="MinHeight" Value="{StaticResource ControlHeight}"/>
+        <Setter Property="MinHeight" Value="34"/>
         <Setter Property="Padding" Value="8,4"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="BorderThickness" Value="0,0,0,1"/>

@@ -37,6 +37,17 @@ public sealed partial class SqliteComponentCache
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
+        if (new FileInfo(DatabaseFile) is { Exists:true, Length:>0 })
+        {
+            await using var existing=await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            using var inspect=existing.CreateCommand();
+            inspect.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('components','library_versions')";
+            if (Convert.ToInt32(await inspect.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))==1)
+            {
+                var backup=DatabaseFile+".before-versions.db";
+                if (!File.Exists(backup)) await BackupCatalogAsync(backup).ConfigureAwait(false);
+            }
+        }
         await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText = """
@@ -89,6 +100,26 @@ public sealed partial class SqliteComponentCache
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS ix_library_folder ON library_favorites(folder_id);
             CREATE TABLE IF NOT EXISTS library_migrations (name TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS library_packages (
+                source TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL, digest TEXT NOT NULL,
+                PRIMARY KEY(source,id,digest),
+                FOREIGN KEY(source,id,revision) REFERENCES library_versions(source,id,revision) ON DELETE CASCADE
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS library_profiles (
+                source TEXT NOT NULL, id TEXT NOT NULL, profile TEXT NOT NULL,
+                PRIMARY KEY(source,id),
+                FOREIGN KEY(source,id) REFERENCES components(source,source_part_id) ON DELETE CASCADE
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS library_usage (
+                source TEXT NOT NULL, id TEXT NOT NULL, project TEXT NOT NULL COLLATE NOCASE,
+                target TEXT NOT NULL, submitted INTEGER NOT NULL,
+                PRIMARY KEY(source,id,project)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS library_versions (
+                source TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL,
+                created INTEGER NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(source,id,revision)
+            ) WITHOUT ROWID;
             """;
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -97,6 +128,20 @@ public sealed partial class SqliteComponentCache
         ComponentRecord component,
         DateTimeOffset expiresAt,
         CancellationToken cancellationToken = default)
+        => await StoreAsync(component, expiresAt, false, cancellationToken).ConfigureAwait(false);
+
+    private async Task StoreAsync(ComponentRecord component, DateTimeOffset expiresAt,
+        bool commitRevision, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        using var transaction = connection.BeginTransaction();
+        await StoreRowAsync(transaction,component,expiresAt,commitRevision,cancellationToken).ConfigureAwait(false);
+        transaction.Commit();
+    }
+
+    private static async Task<int> StoreRowAsync(SqliteTransaction transaction, ComponentRecord component,
+        DateTimeOffset expiresAt, bool commitRevision, CancellationToken cancellationToken,
+        bool preserveCurrent=false, long? created=null)
     {
         ArgumentNullException.ThrowIfNull(component);
         component = ComponentRecordTextNormalizer.Normalize(component);
@@ -111,10 +156,8 @@ public sealed partial class SqliteComponentCache
             component.PackageName
         }.Where(value => !string.IsNullOrWhiteSpace(value)));
 
-        await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = connection.CreateCommand();
-        command.Transaction = (SqliteTransaction)transaction;
+        await using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO components (
                 source, source_part_id, mpn, manufacturer, name, package_name, stock, searchable,
@@ -133,8 +176,13 @@ public sealed partial class SqliteComponentCache
                 metadata_updated_at = excluded.metadata_updated_at,
                 supply_updated_at = excluded.supply_updated_at,
                 expires_at = excluded.expires_at,
-                content_hash = excluded.content_hash;
+                content_hash = excluded.content_hash
+            WHERE ($commit AND NOT $preserve)
+               OR (json_extract(components.payload_json,'$.libraryRevision') IS NULL
+                   AND (NOT $preserve OR $commit));
             """;
+        command.Parameters.AddWithValue("$commit", commitRevision);
+        command.Parameters.AddWithValue("$preserve",preserveCurrent);
         command.Parameters.AddWithValue("$source", component.Source);
         command.Parameters.AddWithValue("$sourcePartId", component.SourcePartId);
         command.Parameters.AddWithValue("$mpn", component.ManufacturerPartNumber);
@@ -148,8 +196,18 @@ public sealed partial class SqliteComponentCache
         command.Parameters.AddWithValue("$supplyUpdatedAt", component.SupplyDataUpdatedAt?.ToUnixTimeSeconds() is { } supply ? supply : DBNull.Value);
         command.Parameters.AddWithValue("$expiresAt", expiresAt.ToUnixTimeSeconds());
         command.Parameters.AddWithValue("$contentHash", component.ContentHash);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        var rows=await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        if (commitRevision)
+        {
+            command.CommandText = """
+                INSERT OR IGNORE INTO library_versions(source,id,revision,created,payload)
+                VALUES($source,$sourcePartId,$revision,$created,$payload);
+                """;
+            command.Parameters.AddWithValue("$revision", component.LibraryRevision!);
+            command.Parameters.AddWithValue("$created", created ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            rows=await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+        return rows;
     }
 
     public Task DeleteAsync(string source, string id) => DeleteManyAsync(source, [id]);

@@ -40,7 +40,7 @@ public partial class MainWindow
         var host = ActiveThreeDPreview;
         var visible = _interfaceMode == InterfaceMode.Compact
             ? CompactPreviewTabs.SelectedIndex == 3
-            : IsQuadView || PreviewTabs.SelectedIndex == 2;
+            : IsQuadView || CurrentView == DeckView.Model;
         if (!visible)
         {
             if (!_sceneTask.IsCompleted) _threeDPreviewCancellation?.Cancel();
@@ -76,7 +76,7 @@ public partial class MainWindow
                 _hasThreeDModel = false;
             var pending = selected?.ModelVersion == JlcEdaOnlineProvider.GeometryVersion;
             SetThreeDLoading(pending && _viewModel.DownloadingStep);
-            SetThreeDStatus(selected is null ? "请选择器件" : pending
+            SetThreeDStatus(selected is null ? "" : pending
                 ? _viewModel.DownloadingStep ? "3D 模型加载中…" : "3D 模型下载失败，请重试"
                 : "当前器件没有可预览的 STEP 模型");
                 return;
@@ -129,7 +129,7 @@ public partial class MainWindow
 
     private void UpdateThreeDStatus()
     {
-        ThreeDStatusText.Text = _viewModel.ShowDebugInformation && !string.IsNullOrWhiteSpace(_threeDDebugStatus)
+        QuadThreeDEmpty.Text = _viewModel.ShowDebugInformation && !string.IsNullOrWhiteSpace(_threeDDebugStatus)
             ? _threeDDebugStatus
             : _threeDReleaseStatus;
     }
@@ -138,7 +138,6 @@ public partial class MainWindow
     {
         _threeDLoading = isLoading;
         var visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
-        ThreeDLoadingOverlay.Visibility = visibility;
         QuadThreeDLoadingOverlay.Visibility = visibility;
         CompactThreeDLoadingOverlay.Visibility = visibility;
         UpdateThreeDPreviewHostVisibility();
@@ -150,11 +149,10 @@ public partial class MainWindow
         // WPF overlays. Keep it hidden while a WPF overlay is open.
         var empty = !_threeDLoading && !_hasThreeDModel;
         QuadThreeDEmpty.Visibility = CompactThreeDEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
-        QuadThreeDControls.IsEnabled = CompactThreeDControls.IsEnabled = ThreeDControls.IsEnabled = _hasThreeDModel && !_threeDLoading;
+        QuadThreeDControls.IsEnabled = CompactThreeDControls.IsEnabled = _hasThreeDModel && !_threeDLoading;
         var visibility = _shortcutSettingsOpen || _shortcutCaptureAction is not null || _threeDLoading || empty
             ? Visibility.Hidden
             : Visibility.Visible;
-        ThreeDPreview.Visibility = visibility;
         QuadThreeDPreview.Visibility = visibility;
         CompactThreeDPreview.Visibility = visibility;
     }
@@ -199,16 +197,16 @@ public partial class MainWindow
     private void ConfigureThreeDControls(StackPanel panel)
     {
         panel.Children.Clear();
-        var wide = panel == ThreeDControls;
         foreach (var (label, view) in new[] { ("等轴","Iso"), ("顶","Top"), ("底","Bottom"), ("前","Front"),
                                               ("后","Back"), ("左","Left"), ("右","Right") })
         {
             var button = new Button
             {
                 Content = label, Tag = view, ToolTip = label + "视图",
-                Padding = new Thickness(wide ? 8 : 4, 1, wide ? 8 : 4, 1),
+                Style = (Style)FindResource("QuietButton"),
+                Padding = new Thickness(4, 1, 4, 1),
                 Width = panel == QuadThreeDControls ? (view == "Iso" ? 40 : 26) : double.NaN,
-                MinHeight = wide ? 26 : 24, Margin = new Thickness(0,0,2,0)
+                MinHeight = 24, Margin = new Thickness(0,0,2,0)
             };
             button.Click += ThreeDView_OnClick;
             panel.Children.Add(button);

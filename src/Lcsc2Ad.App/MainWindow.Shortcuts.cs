@@ -194,6 +194,6 @@ public partial class MainWindow
 
     private void TopQuadViewMenuItem_OnClick(object sender, RoutedEventArgs e)
     {
-        QuadViewToggle.IsChecked = TopQuadViewMenuItem.IsChecked;
+        SetQuad(TopQuadViewMenuItem.IsChecked);
     }
 }

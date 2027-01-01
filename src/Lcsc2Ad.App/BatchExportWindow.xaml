@@ -24,7 +24,7 @@
       <Button Content="取消全选" Click="Clear_Click" Style="{StaticResource QuietButton}"/>
      </StackPanel>
      <Button x:Name="RemoveQueued" DockPanel.Dock="Right" Content="移出勾选" Click="RemoveQueued_Click" Style="{StaticResource QuietButton}"/>
-     <TextBlock x:Name="ListTitle" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" Text="选择器件"/>
+     <TextBlock x:Name="ListTitle" Style="{StaticResource SectionTitle}" Text="选择器件"/>
     </DockPanel>
     <StackPanel DockPanel.Dock="Bottom">
      <DockPanel Margin="0,8,0,0">
@@ -35,13 +35,12 @@
      <StackPanel x:Name="AdditionalPicker">
       <DockPanel Margin="0,6,0,4">
        <Button Content="粘贴 BOM" DockPanel.Dock="Right" Click="PasteBom_Click"
-               Style="{StaticResource QuietButton}" MinHeight="26" Foreground="{DynamicResource AccentBrush}"
-               ToolTip="复制 Excel 表格（含立创编号列及表头），去重并跳过明确标记不装的行"/>
+               Style="{StaticResource QuietButton}" MinHeight="26" Foreground="{DynamicResource AccentBrush}"/>
        <TextBlock Text="追加立创编号" FontWeight="SemiBold" VerticalAlignment="Center"/>
       </DockPanel>
       <Grid>
        <TextBox x:Name="Additional" Height="68" VerticalContentAlignment="Top" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
-       <TextBlock Text="输入或粘贴编号，用空格、逗号或换行分隔" Foreground="{DynamicResource MutedBrush}"
+       <TextBlock Text="立创编号" Foreground="{DynamicResource MutedBrush}"
                   Margin="10,8" TextWrapping="Wrap" IsHitTestVisible="False">
         <TextBlock.Style>
          <Style TargetType="TextBlock">
@@ -73,7 +72,7 @@
        <TextBlock Text="{Binding Description}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,12,0,0"/>
       </StackPanel>
      </ScrollViewer>
-     <TextBlock x:Name="NoResults" Text="可在下方选择基础元器件或粘贴编号" VerticalAlignment="Center"
+     <TextBlock x:Name="NoResults" Text="暂无器件" VerticalAlignment="Center"
                 HorizontalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
      <ListBox x:Name="Choices" ScrollViewer.HorizontalScrollBarVisibility="Disabled" BorderThickness="0">
      <ListBox.ItemContainerStyle>
@@ -104,7 +103,8 @@
    <Border Grid.Column="2" Style="{StaticResource Pane}">
    <ScrollViewer VerticalScrollBarVisibility="Auto">
    <StackPanel Margin="0,0,4,0">
-    <ComboBox x:Name="EdaTarget" SelectedIndex="0" Margin="0,0,0,8">
+    <TextBlock Text="目标平台" Style="{StaticResource SectionTitle}" Margin="0,6,0,10"/>
+    <ComboBox x:Name="EdaTarget" SelectedIndex="0" Margin="0,0,0,12" AutomationProperties.Name="目标平台">
      <ComboBoxItem Content="Altium Designer"/>
      <ComboBoxItem Content="Cadence · OrCAD Capture / Allegro"/>
     </ComboBox>
@@ -121,41 +121,40 @@
     </StackPanel>
     <StackPanel x:Name="CadenceControls" Visibility="Collapsed">
      <ComboBox x:Name="GeometryPolicy" SelectedIndex="1" Margin="0,0,0,10" AutomationProperties.Name="封装几何策略">
-      <ComboBoxItem Content="IPC-7352 · 标准化焊盘与丝印"/>
+      <ComboBoxItem Content="保留焊盘 · 规范丝印与占位区"/>
       <ComboBoxItem Content="与 AD 一致 · 嘉立创焊盘与丝印"/>
      </ComboBox>
      <DockPanel Margin="0,0,0,8">
       <Button DockPanel.Dock="Right" Style="{StaticResource QuietButton}" Content="更改…" Padding="6,2"
-              ToolTip="手动指定 Allegro 版本并记住路径" Click="ChooseAllegro_Click"/>
-      <CheckBox x:Name="CompileAllegro" Content="本机编译 Allegro 封装" Checked="CompileAllegro_Checked" ToolTip="关闭后只输出 Capture XML 和 Allegro SKILL 源文件及可选模型"/>
+              Click="ChooseAllegro_Click"/>
+      <CheckBox x:Name="CompileAllegro" Content="本机编译 Allegro 封装" Checked="CompileAllegro_Checked"/>
      </DockPanel>
      <CheckBox x:Name="DrawingOnly" Content="仅保存所选库文件（DRA、PAD 等）" IsChecked="True"
                IsEnabled="{Binding IsChecked, ElementName=CompileAllegro}" Margin="0,0,0,8"/>
-     <CheckBox x:Name="Psm" Content="单独保存 PSM 封装符号" Margin="0,0,0,8" Visibility="Collapsed"
-               ToolTip="可选择 Allegro 的 PSMPATH 目录，也可与 DRA 使用同一目录"/>
+     <CheckBox x:Name="Psm" Content="单独保存 PSM 封装符号" Margin="0,0,0,8" Visibility="Collapsed"/>
      <ComboBox x:Name="OlbMode" SelectedIndex="1" Margin="0,0,0,8">
       <ComboBoxItem Content="不导出 OLB"/>
       <ComboBoxItem Content="新建 OLB 原理图库…"/>
       <ComboBoxItem Content="合并到已有 OLB（自动备份）…"/>
      </ComboBox>
     </StackPanel>
-    <CheckBox x:Name="Step" Margin="0,0,0,8" Content="单独保存 STEP 模型"/>
+    <Border Height="1" Background="{DynamicResource SubtleBorderBrush}" Margin="0,4,0,12"/>
+    <CheckBox x:Name="Step" Margin="0,0,0,4" Content="单独保存 STEP 模型"/>
     <CheckBox x:Name="Sources" Content="原始符号和封装文件（JSON）" Margin="0,8"/>
     <StackPanel x:Name="StepOptions">
      <CheckBox x:Name="Keep" Content="保留 3D 模型上的立创 EDA 标志"/>
-     <TextBlock Text="默认去除标志，无法安全重建时保留原模型。" Foreground="{DynamicResource MutedBrush}" Margin="23,6,0,8" FontSize="12" TextWrapping="Wrap"/>
     </StackPanel>
-    <Grid>
+    <Grid Margin="0,8,0,0">
      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
      <StackPanel Margin="0,0,12,0">
       <TextBlock Text="元数据语言" Margin="0,0,0,5"/>
-      <ComboBox x:Name="Meta" SelectedIndex="0">
+      <ComboBox x:Name="Meta" AutomationProperties.Name="元数据语言" SelectedIndex="0">
        <ComboBoxItem Content="自动（源数据）"/><ComboBoxItem Content="中文（源数据）"/><ComboBoxItem Content="英文（缺失时回退）"/>
       </ComboBox>
      </StackPanel>
      <StackPanel Grid.Column="1">
       <TextBlock Text="并发数" Margin="0,0,0,5"/>
-      <ComboBox x:Name="Workers"/>
+      <ComboBox x:Name="Workers" AutomationProperties.Name="并发数"/>
      </StackPanel>
     </Grid>
    </StackPanel>
@@ -168,16 +167,15 @@
     <DockPanel DockPanel.Dock="Top" Margin="4,0,4,4">
      <Button x:Name="Rename" DockPanel.Dock="Right" Style="{StaticResource QuietButton}" Padding="6,0"
              Content="输出命名…" Click="Rename_Click" Foreground="{DynamicResource AccentBrush}"/>
-     <CheckBox x:Name="OneFolder" DockPanel.Dock="Right" Visibility="Collapsed" Content="共用 DRA 目录"
-               ToolTip="PAD、PSM、STEP 与 DRA 共用保存位置，OLB 仍单独指定"/>
+     <CheckBox x:Name="OneFolder" DockPanel.Dock="Right" Visibility="Collapsed" Content="共用 DRA 目录"/>
      <TextBlock x:Name="OutputHeading" Text="输出预览" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
     </DockPanel>
     <TextBox x:Name="Log" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="Transparent"
              BorderThickness="0" Padding="4,2" VerticalContentAlignment="Top" Foreground="{DynamicResource MutedBrush}"/>
    </DockPanel>
   </Border>
-  <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
-  <DockPanel Margin="{StaticResource CommandInset}" Height="36">
+  <Border Grid.Row="3" Style="{StaticResource CommandBar}">
+  <DockPanel MinHeight="34">
    <Button x:Name="History" DockPanel.Dock="Left" Margin="0,0,12,0" Content="导出历史" Click="History_Click" Style="{StaticResource QuietButton}"/>
    <Button x:Name="Start" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="选择目录并导出…" Click="Start_Click"/>
    <Button x:Name="CloseAction" DockPanel.Dock="Right" Content="关闭" IsCancel="True" Margin="0,0,8,0" ToolTip="关闭 (Esc)"/>

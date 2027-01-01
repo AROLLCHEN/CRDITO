@@ -24,7 +24,7 @@ public sealed record ImportJobOptions
     /// </summary>
     public bool ContinuousPlacement { get; init; }
     /// <summary>
-    /// Optional NPNP-generated libraries. Both paths must be supplied together;
+    /// Optional locally generated libraries. Both paths must be supplied together;
     /// the AD bridge publishes these files verbatim for dense BGA packages.
     /// </summary>
     public string? PrebuiltSchematicLibraryPath { get; init; }
@@ -43,7 +43,11 @@ public sealed record ImportJobOptions
     public string? PublishedSchematicLibraryPath { get; init; }
     public string? PublishedPcbLibraryPath { get; init; }
     public string? PublishedFootprint { get; init; }
+    /// <summary>Null follows the active AD project. Explicit targets must be a pair in the same directory.</summary>
+    public UnifiedAltiumLibraryPaths? TargetLibraries { get; init; }
+    public string? TargetProject { get; init; }
     public string? SelectedFootprint { get; init; }
+    public bool SelectedFootprintFromFile { get; init; }
 }
 
 public sealed class ImportJobPolicyException(string code, string message) : InvalidOperationException(message)

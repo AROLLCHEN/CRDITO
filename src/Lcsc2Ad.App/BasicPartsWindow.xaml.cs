@@ -28,8 +28,6 @@ public partial class BasicPartsWindow : Window
         var linking = _files.Length > 0;
         Heading.Text = linking ? $"添加 {_files.Length} 个库文件 · {Path.GetFileName(_files[0])}" : "基础元器件";
         if (linking) Heading.ToolTip = string.Join(Environment.NewLine, _files);
-        Description.Text = vm == null ? "所选器件将随本次导出生成符号和封装，重复编号只处理一次。"
-            : (linking ? "原库只读。基础元器件另存至本地库，" : "符号和封装将保存至当前本地库，") + "已有器件直接复用，缺少的器件从嘉立创下载。";
         Include.Visibility = linking ? Visibility.Visible : Visibility.Collapsed;
         Include.IsChecked = !linking;
         Confirm.Content = linking ? "添加库文件" : vm == null ? "确认选择" : "加入本地库";
@@ -94,7 +92,7 @@ public partial class BasicPartsWindow : Window
         {
             if (_files.Length > 0)
             {
-                await _vm.SetLinkedLibrariesAsync(_vm.LinkedLibraries.Concat(_files));
+                await _vm.AddLinkedLibrariesAsync(_files);
                 Linked = true;
             }
             if (ids.Length == 0) return;

@@ -2,7 +2,10 @@ using Microsoft.Data.Sqlite;
 
 namespace Lcsc2Ad.Persistence;
 
-public sealed record LibraryCatalog(string[] Folders, Dictionary<string,string?> Favorites);
+public sealed record LibraryCatalog(string[] Folders, Dictionary<string,string?> Favorites)
+{
+    public HashSet<string> PartIds { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+}
 
 public sealed partial class SqliteComponentCache
 {
@@ -40,6 +43,7 @@ public sealed partial class SqliteComponentCache
             SELECT name FROM library_folders ORDER BY name COLLATE NOCASE;
             SELECT f.part_id, d.name FROM library_favorites f
             LEFT JOIN library_folders d ON f.folder_id=d.id WHERE f.source=$source;
+            SELECT source_part_id FROM components WHERE source=$source;
             """;
         cmd.Parameters.AddWithValue("$source", source);
         var folders = new List<string>();
@@ -48,7 +52,10 @@ public sealed partial class SqliteComponentCache
         while (reader.Read()) folders.Add(reader.GetString(0));
         reader.NextResult();
         while (reader.Read()) favorites.Add(reader.GetString(0),reader.IsDBNull(1) ? null : reader.GetString(1));
-        return new(folders.ToArray(), favorites);
+        var catalog = new LibraryCatalog(folders.ToArray(), favorites);
+        reader.NextResult();
+        while (reader.Read()) catalog.PartIds.Add(reader.GetString(0));
+        return catalog;
     }
 
     public async Task ImportFavoritesOnceAsync(string source, LibraryCatalog legacy)

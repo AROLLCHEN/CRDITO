@@ -47,9 +47,7 @@ public partial class MainWindow
             {
                 var item=await Task.Run(async ()=>{
                     var file=await provider.GetFootprintSourceAsync(part.SourcePartId,part,token);
-                    if (!File.Exists(Path.Combine(Path.GetDirectoryName(file)!,part.SourcePartId+".capture-source.json")))
-                        await Task.Delay(90,token);
-                    var xml=await CadenceExporter.PreviewPackageAsync(part.SourcePartId,file,token);
+                    var xml=await CadenceExporter.PreviewPackageAsync(part.SourcePartId,file,token,part);
                     return CadenceExporter.PreviewSymbol(xml,part.SourcePartId,display);
                 },token);
                 if(token.IsCancellationRequested)return;

@@ -292,7 +292,7 @@ public sealed partial class MainViewModel
         _facets = [];
         Interlocked.Exchange(ref _searchCancellation, null)?.Cancel();
         Interlocked.Exchange(ref _moreResultsCancellation, null)?.Cancel();
-        Interlocked.Exchange(ref _modelCancellation, null)?.Cancel();
+        CancelPreviewDownload();
         IsSearching = false;
         IsLoadingMore = false;
         IsLoadingSelectedModel = false;
@@ -304,7 +304,7 @@ public sealed partial class MainViewModel
         HasSearched = false;
         Results.Clear();
         SelectedComponent = null;
-        StatusMessage = "输入立创编号、MPN 或关键词开始搜索。";
+        StatusMessage = "";
     }
 
     private string BuildOnlineSearchKey() => string.Join("|", Query, InStockOnly, HasEdaModelOnly);

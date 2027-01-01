@@ -11,10 +11,24 @@ namespace Lcsc2Ad.App;
 
 public partial class MainWindow
 {
-    private async void ManageLibrary_Click(object sender, RoutedEventArgs e)
+    private void PersonalLibraryLocation_Click(object sender,RoutedEventArgs e) =>
+        new LibraryLocationWindow(_viewModel) { Owner=this }.ShowDialog();
+
+    private void PrivateConnection_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.PrivateSettings == null) OpenLibrary(chooseFolder: true);
+        else new PrivateLibraryWindow(_viewModel) { Owner=this }.ShowDialog();
+    }
+
+    private void ManageLibrary_Click(object sender, RoutedEventArgs e) =>
+        OpenLibrary((sender as MenuItem)?.Tag as string);
+
+    private async void OpenLibrary(string? section=null, bool chooseFolder=false)
     {
         var dialog = new LibraryWindow(_viewModel) { Owner = this, WindowStartupLocation = WindowStartupLocation.CenterScreen };
-        if (sender is MenuItem { Tag: "link" }) dialog.AddOnOpen = true;
+        dialog.AddOnOpen = section == "link";
+        dialog.PrivateOnOpen = section == "private" || chooseFolder;
+        dialog.PickFolderOnOpen = chooseFolder;
         if (dialog.ShowDialog() != true || dialog.OpenPartId is not { } id) return;
         try
         {
@@ -42,13 +56,13 @@ public partial class MainWindow
             {
                 var picker = new Microsoft.Win32.OpenFolderDialog
                 {
-                    Title = "选择独立的下载缓存目录（非 AD 工程目录）",
-                    InitialDirectory = _viewModel.LocalLibraryPath
+                    Title = "选择下载缓存目录（原始响应与预览文件）",
+                    InitialDirectory = _viewModel.DownloadCache
                 };
                 if (picker.ShowDialog(this) != true) return;
                 path = picker.FolderName;
             }
-            await _viewModel.SwitchLibraryAsync(path);
+            await _viewModel.SetDownloadCacheAsync(path);
         }
         catch (Exception ex) { Notices.Error(this, ex.Message, "本地库"); }
     }
@@ -120,7 +134,7 @@ public partial class MainWindow
             panel.Children.Add(actions);
             var place = new Button { Content = "放置到 Capture", Style = (Style)FindResource("PrimaryButton"), IsEnabled = false };
             var copy = new Button { Content = "复制命令", IsEnabled = false, Margin = new Thickness(0,0,8,0) };
-            var hint = new TextBlock { Text = "放置原库符号。修改属性后请先另存新库。", VerticalAlignment = VerticalAlignment.Center,
+            var hint = new TextBlock { VerticalAlignment = VerticalAlignment.Center,
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,10,0) };
             DockPanel.SetDock(place, Dock.Right);
             DockPanel.SetDock(save, Dock.Right);
@@ -129,7 +143,7 @@ public partial class MainWindow
             DockPanel.SetDock(copy, Dock.Right);
             actions.Children.Add(copy);
             actions.Children.Add(save);
-            var status = new NoticeLine { Content = hint };
+            var status = new NoticeLine { Content = hint, Visibility = Visibility.Collapsed };
             actions.Children.Add(status);
             grid.SelectionMode = DataGridSelectionMode.Single;
             grid.SelectionChanged += (_, _) => copy.IsEnabled = place.IsEnabled = grid.SelectedItem is SymbolRow;
@@ -139,7 +153,8 @@ public partial class MainWindow
                 dialog.IsEnabled = false;
                 try
                 {
-                    await CapturePlacement.Connect().SendAsync(open.FileName, row.Name, _updateLifetimeCancellation.Token,
+                    var capture = await CapturePlacement.ConnectForPlacementAsync(_updateLifetimeCancellation.Token);
+                    await capture.SendAsync(open.FileName, row.Name, _updateLifetimeCancellation.Token,
                         unitCount: row.UnitCount);
                     if (dialog.IsVisible) dialog.DialogResult = false;
                 }
@@ -152,8 +167,9 @@ public partial class MainWindow
                 try
                 {
                     Clipboard.SetText(CaptureLibrary.PlacementCommand(open.FileName, row.Name));
+                    status.Visibility = Visibility.Visible;
                     status.Kind = NoticeKind.Success;
-                    hint.Text = "已复制原库的放置命令。切换到 Capture 原理图，在命令窗口粘贴并回车。";
+                    hint.Text = "放置命令已复制。";
                 }
                 catch (Exception ex) when (ex is ArgumentException or System.Runtime.InteropServices.ExternalException)
                 { Notices.Error(dialog, ex.Message, "复制失败"); }
@@ -293,7 +309,7 @@ public partial class MainWindow
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
             Title = "另存规格书", Filter = "规格书 PDF|*.pdf", DefaultExt = ".pdf",
-            FileName = NpnpDirectLibraryExporter.SanitizeFileName(part.ManufacturerPartNumber + "_" + part.SourcePartId) + ".pdf",
+            FileName = DirectLibraryExporter.SanitizeFileName(part.ManufacturerPartNumber + "_" + part.SourcePartId) + ".pdf",
             OverwritePrompt = true
         };
         if (dialog.ShowDialog(this) != true) return;
@@ -326,7 +342,7 @@ public partial class MainWindow
         var panel = new StackPanel();
         panel.Children.Add(new ListBox { MaxHeight = 170, Margin = new Thickness(0,12,0,12),
             ItemsSource = parts.Select(p => $"{p.SourcePartId}    {p.ManufacturerPartNumber}") });
-        var clear = new CheckBox { Content = "同时永久删除对应的源文件、预览和 STEP 缓存" };
+        var clear = new CheckBox { Content = "同时删除下载副本（已保存的历史版本保留）" };
         panel.Children.Add(clear);
         var confirmed = Notices.Confirm(owner, "将从当前本地库和收藏中移除以下器件，已导出的 AD 库不受影响。",
             $"删除 {parts.Length} 个本地器件", "删除器件", panel);

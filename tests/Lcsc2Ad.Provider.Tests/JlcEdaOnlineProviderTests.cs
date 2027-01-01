@@ -391,6 +391,7 @@ public sealed class JlcEdaOnlineProviderTests
             Assert.Null(first.StepPath);
             Assert.False(provider.TryRestoreCachedBundle(first.Component));
             Assert.Equal(JlcEdaOnlineProvider.GeometryVersion, first.Component.ModelVersion);
+            Assert.Null(provider.CachedExportModel("C123"));
             if (cancel)
             {
                 cts.Cancel();
@@ -403,6 +404,7 @@ public sealed class JlcEdaOnlineProviderTests
             Assert.True(File.Exists(complete.StepPath));
             Assert.NotEqual(first.Component.ContentHash, complete.Component.ContentHash);
             Assert.Equal(first.Component.ContentHash, complete.Component.GeometryHash);
+            Assert.Same(complete.Component, provider.CachedExportModel("C123"));
             Assert.Same(complete, await provider.GetBundleAsync("C123"));
             Assert.Equal(cancel ? 5 : 3, handler.RequestCount);
         }
@@ -436,6 +438,38 @@ public sealed class JlcEdaOnlineProviderTests
             Assert.False(provider.HasRecentSearch(query, 50));
         }
         finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("1",true)]
+    [InlineData("2",false)]
+    public async Task MissingProSymbolIsFilledOnlyWithMatchingStandardPins(string pad,bool matches)
+    {
+        const string search="""{"success":true,"result":{"productList":[{"code":"C123","model":"X1","hasDevice":"d"}]}}""";
+        const string device="""{"success":true,"result":[{"attributes":{"Symbol":"","Manufacturer Part":"X1","Footprint":"fp"}}]}""";
+        var footprint=System.Text.Json.JsonSerializer.Serialize(new { success=true, result=new[] { new { uuid="fp",
+            dataStr=$"""["PAD","p1",0,"",1,"{pad}",-10,-5,0,null,["OVAL",10,20],[],0,0,90,1,0,0,0,0,0,0]""" } } });
+        const string standard="""
+            {"result":{"lcsc":{"number":"C123"},"dataStr":{"head":{"docType":"2","c_para":{"pre":"U?","Supplier Part":"C123","Manufacturer Part":"X1"}},
+            "shape":["P~show~1~1~-20~0~180~p~0^^-20~0^^M -20 0 h 10~red^^1~-6~0~0~A~start^^1~-15~0~0~1~end","PL~-10 5 -10 -5~blue"]}}}
+            """;
+        using var http = new HttpClient(new StaticResponseHandler(search,device,footprint,standard)) { BaseAddress=new Uri("https://pro.lceda.cn/api/") };
+        var folder=Directory.CreateTempSubdirectory("crdito-fallback-");
+        try
+        {
+            using var provider=new JlcEdaOnlineProvider(folder.FullName,http);
+            if (!matches)
+            {
+                await Assert.ThrowsAsync<InvalidDataException>(()=>provider.GetBundleAsync("C123"));
+                return;
+            }
+            var part=(await provider.GetBundleAsync("C123")).Component;
+            Assert.Equal("1",Assert.Single(part.Symbol!.Pins).Number);
+            Assert.Equal("1",Assert.Single(part.Footprint!.Pads).Number);
+            Assert.Equal("fp",part.Parameters["JLC EDA Footprint UUID"]);
+            Assert.StartsWith("std-",part.Parameters["JLC EDA Symbol UUID"]);
+        }
+        finally { folder.Delete(true); }
     }
 
     private sealed class StaticResponseHandler(params string[] responses) : HttpMessageHandler

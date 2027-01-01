@@ -41,7 +41,7 @@ public sealed partial class MainViewModel
     private WidthEdit? WidthFor(ComponentRecord part) =>
         _widthEdits.TryGetValue(part.SourcePartId, out var edit) && edit.BaseHash == part.ContentHash ? edit : null;
 
-    public bool CanAdjustSymbol => CanActOnCurrent && CanFavorite && SelectedComponent is
+    public bool CanAdjustSymbol => CanActOnCurrent && HasCompleteSelection && SelectedComponent is
         { Symbol.Pins.Count: >= 3, PreviewScene.Schematic: not null };
 
     internal ComponentRecord? SymbolForPreview => SelectedComponent is { } current && AdMode && WidthFor(current) is { } edit
@@ -79,7 +79,7 @@ public sealed partial class MainViewModel
                     var symbol = EasyEdaProParser.ParseSymbol(source);
                     var file = Path.Combine(temp.FullName,"symbol.jsonl");
                     await File.WriteAllTextAsync(file,source,token);
-                    var preview = await NpnpDirectLibraryExporter.ExportPreviewSceneAsync(part.ManufacturerPartNumber,
+                    var preview = await DirectLibraryExporter.ExportPreviewSceneAsync(part.ManufacturerPartNumber,
                         file,bundle.FootprintSourcePath,Path.Combine(temp.FullName,"scene.json"),token);
                     if (provider != _jlcEdaProvider || !ReferenceEquals(SelectedComponent,part) || !AdMode) return;
                     var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
@@ -101,7 +101,14 @@ public sealed partial class MainViewModel
     private ComponentRecord? _loadingPart;
     private JlcEdaResourceBundle? _geometry;
     private TaskCompletionSource? _geometryReady;
-    private TaskCompletionSource? _modelsReady;
+    private TaskCompletionSource<ComponentRecord?>? _modelsReady;
+    private readonly HashSet<CancellationTokenSource> _placedDownloads = [];
+
+    private void CancelPreviewDownload()
+    {
+        var old = Interlocked.Exchange(ref _modelCancellation, null);
+        if (old != null && !_placedDownloads.Contains(old)) old.Cancel();
+    }
     internal bool DownloadingStep => _geometry != null && _modelsReady is { Task.IsCompleted: false };
 
     internal async Task WaitForPlacementGeometryAsync()
@@ -123,7 +130,7 @@ public sealed partial class MainViewModel
         return _activeLoad = LoadSelectedCoreAsync(_geometryReady, _modelsReady);
     }
 
-    private async Task LoadSelectedCoreAsync(TaskCompletionSource geometryReady, TaskCompletionSource modelsReady)
+    private async Task LoadSelectedCoreAsync(TaskCompletionSource geometryReady, TaskCompletionSource<ComponentRecord?> modelsReady)
     {
         var selected = SelectedComponent;
         if (selected is null ||
@@ -134,8 +141,8 @@ public sealed partial class MainViewModel
         }
 
         var cancellation = new CancellationTokenSource();
-        var previousCancellation = Interlocked.Exchange(ref _modelCancellation, cancellation);
-        previousCancellation?.Cancel();
+        CancelPreviewDownload();
+        _modelCancellation = cancellation;
         var sourcePartId = selected.SourcePartId;
         var stopwatch = Stopwatch.StartNew();
         IsLoadingSelectedModel = true;
@@ -175,6 +182,10 @@ public sealed partial class MainViewModel
                 SelectedComponent is not { } current ||
                 !string.Equals(current.SourcePartId, sourcePartId, StringComparison.OrdinalIgnoreCase))
             {
+                // A placement can still be waiting for this model after the
+                // selection changes. Only the placement decides whether to save it.
+                if (_placedDownloads.Contains(cancellation))
+                    modelsReady.TrySetResult(bundle.Component);
                 return;
             }
 
@@ -209,7 +220,7 @@ public sealed partial class MainViewModel
             SelectedComponent = bundle.Component;
             ReconcileSelectedComponentWithResults();
             geometryReady.TrySetResult();
-            modelsReady.TrySetResult();
+            modelsReady.TrySetResult(bundle.Component);
             if (_modelCancellation != cancellation || !IsSameSelectedComponent(sourcePartId))
             {
                 return;
@@ -217,12 +228,6 @@ public sealed partial class MainViewModel
 
             if (local && index >= 0 && index + 1 < Results.Count && !HasReusableModels(Results[index + 1]))
                 _ = WarmPreviewAsync(Results[index + 1]);
-            if (!restoredFromCache)
-            {
-                await _library.UpsertAsync(bundle.Component, DateTimeOffset.UtcNow.AddHours(24), cancellation.Token);
-                _indexRevision++;
-                _localIndex = null;
-            }
             if (_modelCancellation != cancellation || !IsSameSelectedComponent(sourcePartId)) return;
             var modelText = bundle.Component.ThreeDModel is null ? "无 3D 模型" : "3D 模型已缓存";
             if (!_buildingJob && !IsPlacementInProgress)
@@ -263,7 +268,8 @@ public sealed partial class MainViewModel
         }
         finally
         {
-            modelsReady.TrySetResult();
+            _placedDownloads.Remove(cancellation);
+            modelsReady.TrySetResult(null);
             if (_modelCancellation == cancellation)
             {
                 if (_geometry != null) OnPropertyChanged(nameof(DownloadingStep));

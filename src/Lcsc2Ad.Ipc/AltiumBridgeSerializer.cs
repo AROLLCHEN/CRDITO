@@ -51,7 +51,9 @@ public static class AltiumBridgeSerializer
         bool deletePlacedComponentOnEscape = true,
         bool continuousPlacement = false,
         string? publishedFootprint = null,
-        int compactPlacementProcessId = 0, string? selectedFootprint = null)
+        int compactPlacementProcessId = 0, string? selectedFootprint = null,
+        UnifiedAltiumLibraryPaths? targetLibraries = null, string? targetProject = null,
+        bool selectedFootprintFromFile = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(component);
@@ -84,12 +86,15 @@ public static class AltiumBridgeSerializer
             Join("LCSC2AD_BRIDGE", SchemaVersion),
             Join("TARGET", Path.GetFullPath(libraryRoot), designItemId,
                 reusePublishedLibraries ? publishedFootprint ?? footprintName : footprintName, conflictPolicy)
-                + (selectedFootprint == null ? "" : "\tNAMED_PATTERN"),
+                + (selectedFootprint == null ? "" : selectedFootprintFromFile ? "\tFILE_PATTERN" : "\tNAMED_PATTERN"),
             Join("ACTION", placeSchematicAfterImport ? "PLACE_SCHEMATIC" : "LIBRARY_ONLY"),
             Join("COMPONENT", component.Source, component.SourcePartId, component.ManufacturerPartNumber,
                 component.Manufacturer, component.Name, component.Description ?? string.Empty, libraryContentHash),
             Join("SYMBOL", symbol.UnitCount)
         };
+        if (targetLibraries != null)
+            lines.Add(Join("OUTPUT_PAIR", Path.GetFileName(targetLibraries.SchematicLibraryPath),
+                Path.GetFileName(targetLibraries.PcbLibraryPath), targetProject ?? string.Empty));
         if (AltiumSchematicDisplayOptions.FromComponent(component) is { } display)
             lines.Add(Join("DISPLAY", display.ShowDesignator, display.ShowComment, display.ShowPinNames, display.ShowPinNumbers)
                 + (display.NominalValue == null ? "" : "\t" + Join(display.NominalValue)));

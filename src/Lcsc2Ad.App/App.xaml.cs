@@ -17,6 +17,13 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        try { _ = new Lcsc2Ad.Persistence.AppDataPaths().PersonalLibrary; }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.IO.InvalidDataException)
+        {
+            MessageBox.Show(ex.Message,"CRDITO · 无法打开个人总库",MessageBoxButton.OK,MessageBoxImage.Warning);
+            Shutdown(1);
+            return;
+        }
         var forceSoftware = string.Equals(
             Environment.GetEnvironmentVariable("LCSC2AD_FORCE_SOFTWARE_RENDERING"),
             "1",

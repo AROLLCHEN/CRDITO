@@ -1,5 +1,6 @@
 using System.IO;
 using Lcsc2Ad.Core.Models;
+using Lcsc2Ad.Providers.Models;
 
 namespace Lcsc2Ad.App;
 
@@ -60,7 +61,17 @@ internal sealed class PreviewSceneCache
                 _recent.AddFirst((key, hash, hit));
                 return hit;
             }
-            var model = StepMaterialMeshImporter.Import(path, hash);
+            var temp = Path.Combine(Path.GetTempPath(),"crdito-preview-"+Guid.NewGuid().ToString("N")+".step");
+            StepMaterialModel model;
+            try
+            {
+                var state=DirectLibraryExporter.PrepareStepAsync(path,temp,token).GetAwaiter().GetResult();
+                token.ThrowIfCancellationRequested();
+                // Mesh keys describe the bytes OCCT actually sees. Never load a
+                // previously cached marked mesh for an unmarked preview.
+                model=StepMaterialMeshImporter.Import(temp,state=="removed"?StepMeshCache.ContentHash(temp):hash);
+            }
+            finally { File.Delete(temp); }
             token.ThrowIfCancellationRequested();
             var result = new Prepared(OpenGlPreviewScene.Create(model, placement), model.Parts.Count, model.MeshSourceLabel);
             if (result.Bytes > MaxBytes) return result;

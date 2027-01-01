@@ -49,6 +49,10 @@ public sealed class AltiumScriptContractTests
         Assert.DoesNotContain("For PollIndex := 1 To 20000000 Do", script, StringComparison.Ordinal);
         Assert.Contains("RunHost('complete --job '", script, StringComparison.Ordinal);
         Assert.Contains("Procedure UseActiveProjectLibraryRoot;", script, StringComparison.Ordinal);
+        Assert.Contains("RecordKind(Line) = 'OUTPUT_PAIR'", script, StringComparison.Ordinal);
+        Assert.Contains("TextEquals(Project.DM_ProjectFullPath, TargetProjectPath)", script, StringComparison.Ordinal);
+        Assert.Contains("FinalSchematicPath := TargetRoot + '\\' + TargetSchematicName;", script, StringComparison.Ordinal);
+        Assert.Contains("FinalPcbPath := TargetRoot + '\\' + TargetPcbName;", script, StringComparison.Ordinal);
         Assert.Contains("If LowerCase(ExtractFileExt(ProjectPath)) <> '.prjpcb' Then Exit;", script, StringComparison.Ordinal);
         Assert.Contains("UseActiveProjectLibraryRoot;", script, StringComparison.Ordinal);
         Assert.Contains("' --library-root ' + QuoteArg(TargetRoot)", script, StringComparison.Ordinal);
@@ -75,22 +79,22 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("CurrentPhase := 'reuse-published-libraries';", script, StringComparison.Ordinal);
         Assert.Contains("PrebuiltLibrariesDirectlyValidated := TextEquals(Field(Line, 1), 'PREBUILT_VALIDATED');", script, StringComparison.Ordinal);
         Assert.Contains("If Not PrebuiltLibrariesDirectlyValidated Then", script, StringComparison.Ordinal);
-        Assert.Contains("NPNP direct read-back validation accepted; skipping duplicate AD library traversal.", script, StringComparison.Ordinal);
+        Assert.Contains("CRDITO direct read-back validation accepted; skipping duplicate AD library traversal.", script, StringComparison.Ordinal);
         var publishRelease = script[
             script.IndexOf("CurrentPhase := 'release-unified-library-handles';", StringComparison.Ordinal)..script.IndexOf("CurrentPhase := 'publish-libraries';", StringComparison.Ordinal)];
         Assert.Contains("DetachUnifiedLibrariesBeforePublish(", publishRelease, StringComparison.Ordinal);
         Assert.True(
             publishRelease.IndexOf("DetachUnifiedLibrariesBeforePublish(", StringComparison.Ordinal) <
-            publishRelease.IndexOf("CloseDocumentAtPath(TargetRoot + '\\LCSC2AD.SchLib');", StringComparison.Ordinal),
+            publishRelease.IndexOf("CloseDocumentAtPath(FinalSchematicPath);", StringComparison.Ordinal),
             "Project references must be detached before unified library documents are closed.");
-        Assert.Contains("UninstallPcbLibraryCache(TargetRoot + '\\LCSC2AD.PcbLib');", publishRelease, StringComparison.Ordinal);
+        Assert.Contains("UninstallPcbLibraryCache(FinalPcbPath);", publishRelease, StringComparison.Ordinal);
         Assert.DoesNotContain("Sleep(1000);", publishRelease, StringComparison.Ordinal);
         Assert.Contains("If UsePrebuiltLibraries And Not PrebuiltLibrariesDirectlyValidated Then", script);
         Assert.Contains("RunHost('complete-prebuilt --job '", script);
         Assert.Contains("WriteLog('BridgeHost failed: ' + Result)", script);
-        Assert.Contains("TargetRoot + '\\LCSC2AD.SchLib; pcblib=' + TargetRoot + '\\LCSC2AD.PcbLib');", publishRelease, StringComparison.Ordinal);
+        Assert.Contains("FinalSchematicPath + '; pcblib=' + FinalPcbPath);", publishRelease, StringComparison.Ordinal);
         var directlyValidatedPlacement = script.IndexOf(
-            "NPNP direct read-back validation accepted; skipping duplicate AD library traversal.",
+            "CRDITO direct read-back validation accepted; skipping duplicate AD library traversal.",
             StringComparison.Ordinal);
         var finalValidation = script.IndexOf("CurrentPhase := 'validate-final-schlib'", StringComparison.Ordinal);
         Assert.True(
@@ -132,6 +136,11 @@ public sealed class AltiumScriptContractTests
         Assert.DoesNotContain("ClearPlacementCancellation;", automaticPlacement, StringComparison.Ordinal);
         Assert.Contains("WritePlacementState('CANCELLED');", script, StringComparison.Ordinal);
         Assert.Contains("WritePlacementState('COMPLETED');", script, StringComparison.Ordinal);
+        Assert.Contains("If StateText = 'INSERTED' Then StatePath := StatePath + '.inserted';", script);
+        var confirmed = script.IndexOf("WritePlacementState('INSERTED');", StringComparison.Ordinal);
+        Assert.True(confirmed > script.IndexOf("CommitPlacedComponent(SchematicDocument, PlacedComponent);",
+            script.IndexOf("Procedure PlaceSchematic", StringComparison.Ordinal), StringComparison.Ordinal));
+        Assert.True(confirmed < script.IndexOf("If ContinuousPlacement Then", StringComparison.Ordinal));
         Assert.Contains("RecordKind(Line) = 'ESC_ACTION'", script, StringComparison.Ordinal);
         Assert.Contains("DeletePlacedComponentOnEscape := TextEquals", script, StringComparison.Ordinal);
         Assert.Contains("SchematicDocument.RemoveSchObject(PlacedComponent);", script, StringComparison.Ordinal);
@@ -300,8 +309,8 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("ModelLink.DatafileLinkCount < 1", script, StringComparison.Ordinal);
         Assert.DoesNotContain("RelinkSchematicFootprint(CachedSchematicPath, CachedPcbPath);", script, StringComparison.Ordinal);
         Assert.DoesNotContain("RelinkSchematicFootprint(FinalSchematicPath, FinalPcbPath);", script, StringComparison.Ordinal);
-        Assert.Contains("CloseDocumentAtPath(TargetRoot + '\\LCSC2AD.SchLib');", script, StringComparison.Ordinal);
-        Assert.Contains("CloseDocumentAtPath(TargetRoot + '\\LCSC2AD.PcbLib');", script, StringComparison.Ordinal);
+        Assert.Contains("CloseDocumentAtPath(FinalSchematicPath);", script, StringComparison.Ordinal);
+        Assert.Contains("CloseDocumentAtPath(FinalPcbPath);", script, StringComparison.Ordinal);
         Assert.Contains("Reopened SchLib does not contain component", script, StringComparison.Ordinal);
         Assert.Contains("Footprint := NamedFootprint;", script, StringComparison.Ordinal);
         Assert.Contains("Component.ValidateImplementationsCurrentState;", script, StringComparison.Ordinal);
@@ -518,9 +527,9 @@ public sealed class AltiumScriptContractTests
         Assert.Contains("ShowWindowAsync(target, ShowWindowRestore);", guardedRestore, StringComparison.Ordinal);
     }
 
-    private static string FindWorkspaceRoot()
+    private static string FindWorkspaceRoot([System.Runtime.CompilerServices.CallerFilePath] string testSource = "")
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        var directory = new DirectoryInfo(Path.GetDirectoryName(testSource) ?? AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "LCSC2AD.slnx")))
         {
             directory = directory.Parent;

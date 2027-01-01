@@ -11,6 +11,8 @@ public sealed record ComponentRecord
     public required string ManufacturerPartNumber { get; init; }
     public required string Manufacturer { get; init; }
     public required string Name { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LibraryRevision { get; init; }
     public string? Description { get; init; }
     public string? Category { get; init; }
     public string? PackageName { get; init; }

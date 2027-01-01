@@ -4,6 +4,7 @@ public sealed class AppDataPaths
 {
     public AppDataPaths(string? root = null)
     {
+        UsesUserProfile = root == null;
         Root = Path.GetFullPath(root ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "LCSC2AD"));
@@ -15,6 +16,12 @@ public sealed class AppDataPaths
     public string CacheModels => Path.Combine(Root, "cache", "models");
     public string CachePreviews => Path.Combine(Root, "cache", "previews");
     public string Database => Path.Combine(Root, "database");
+    internal bool UsesUserProfile { get; }
+    private string? _personalLibrary;
+    public string PersonalLibrary => _personalLibrary ??= PersonalLibraryLocation.Resolve(this);
+    internal void SetPersonalLibrary(string folder) => _personalLibrary = folder;
+    public string PersonalDatabase => Path.Combine(PersonalLibrary, ".crdito-library.db");
+    public string LibraryDownloads => Path.Combine(Root, "cache", "incoming");
     public string Jobs => Path.Combine(Root, "jobs");
     public string JobsPending => Path.Combine(Jobs, "pending");
     public string JobsProcessing => Path.Combine(Jobs, "processing");

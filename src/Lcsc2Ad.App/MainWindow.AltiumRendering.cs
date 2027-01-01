@@ -43,6 +43,7 @@ public partial class MainWindow
         var map = CreateAltiumTransform(canvas, bounds, 72, new PreviewViewState());
         var pins = scene.Pins.Where(pin => BelongsToPart(pin.Part, unitIndex)).ToArray();
         var capture = scene.CaptureSections.GetValueOrDefault(unitIndex);
+        var captureBlock = capture != null && scene.Rectangles.Any(r => BelongsToPart(r.Part, unitIndex));
         var showPinNames = display.ShowPinNames;
         var showPinNumbers = display.ShowPinNumbers;
         var showPinLabels = showPinNames || showPinNumbers;
@@ -170,7 +171,8 @@ public partial class MainWindow
                     nameFontSize,
                     numberFontSize,
                     showPinNames && (capture == null || pin.ShowName),
-                    showPinNumbers && (capture == null || pin.ShowDesignator));
+                    showPinNumbers && (capture == null || pin.ShowDesignator),
+                    captureBlock);
             }
         }
     }
@@ -496,14 +498,25 @@ public partial class MainWindow
         double nameFontSize,
         double numberFontSize,
         bool showName,
-        bool showNumber)
+        bool showNumber,
+        bool captureBlock)
     {
-        var numberBrush = BrushFromBgr(pin.ColorBgr);
-        var nameBrush = BrushFromBgr(pin.ColorBgr);
+        var numberBrush = captureBlock ? Brushes.Black : BrushFromBgr(pin.ColorBgr);
+        var nameBrush = captureBlock ? BrushFromBgr(0x804000) : BrushFromBgr(pin.ColorBgr);
         var midpoint = new Point((root.X + connection.X) / 2, (root.Y + connection.Y) / 2);
         if (showNumber && !string.IsNullOrWhiteSpace(pin.Designator))
         {
             var number = CreateAltiumFormattedText(pin.Designator, numberBrush, numberFontSize);
+            // Keep compound USB designators inside their pin lane without moving the electrical hotspot.
+            if (pin.Designator.Length > 3)
+            {
+                var room = pin.Orientation is 1 or 3 ? numberFontSize * 1.55 : Math.Abs(root.X-connection.X) * 0.9;
+                if (room > 0 && number.WidthIncludingTrailingWhitespace > room)
+                {
+                    numberFontSize *= Math.Max(0.55,room / number.WidthIncludingTrailingWhitespace);
+                    number = CreateAltiumFormattedText(pin.Designator,numberBrush,numberFontSize);
+                }
+            }
             var lineClearance = numberFontSize * 0.12;
             var numberWidth = number.WidthIncludingTrailingWhitespace;
             var numberX = midpoint.X - numberWidth / 2;
@@ -537,10 +550,13 @@ public partial class MainWindow
                 DrawAltiumFormattedText(drawing, name, root.X + gap, root.Y - name.Height / 2);
                 break;
             case 1:
-                DrawAltiumFormattedText(drawing, name, root.X - name.Height / 2, root.Y + gap, rotationDegrees: -90);
+                // Rotation is around the text origin. Align the end of the
+                // rotated name to the top edge so the label stays inside.
+                DrawAltiumFormattedText(drawing, name, root.X - name.Height / 2,
+                    root.Y + gap + name.WidthIncludingTrailingWhitespace, rotationDegrees: -90);
                 break;
             default:
-                DrawAltiumFormattedText(drawing, name, root.X - name.Height / 2, root.Y - gap, rotationDegrees: 90);
+                DrawAltiumFormattedText(drawing, name, root.X - name.Height / 2, root.Y - gap, rotationDegrees: -90);
                 break;
         }
     }

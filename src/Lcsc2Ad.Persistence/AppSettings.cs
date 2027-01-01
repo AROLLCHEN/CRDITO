@@ -10,7 +10,7 @@ public sealed record CadenceFolder(string Path, string[] SymbolLibraries);
 
 public sealed record AppSettings
 {
-    public int SchemaVersion { get; init; } = 5;
+    public int SchemaVersion { get; init; } = 6;
     public string SelectedSource { get; init; } = "嘉立创EDA在线模型";
     public int SupplyCacheSeconds { get; init; } = 60;
     public int MetadataCacheHours { get; init; } = 24;
@@ -26,7 +26,11 @@ public sealed record AppSettings
     public string ExportMode { get; init; } = "UnifiedLibrary";
     public string FavoriteIds { get; init; } = "";
     public string LocalLibraryPath { get; init; } = "";
+    public string? DownloadCache { get; init; }
+    public PrivateLibrarySettings? PrivateLibrary { get; init; }
+    public ProjectLibraries[] Projects { get; init; } = [];
     public string[]? LinkedLibraries { get; init; }
+    public string[]? ManualLibraryPaths { get; init; }
     public string? PlacementLibraryFile { get; init; }
     public bool PinPlacementLibrary { get; init; }
     public PreviewLink[]? PreviewLinks { get; init; }
@@ -36,6 +40,7 @@ public sealed record AppSettings
     public bool CadenceMode { get; init; }
     public string? AllegroExecutable { get; init; }
     public string? CapturePatternFolder { get; init; }
+    public CaptureLibrarySettings CaptureLibraries { get; init; } = new();
     public AltiumSchematicDisplayOptions SchematicDisplay { get; init; } = new();
     public bool AutoSchematicDisplay { get; init; } = true;
     public UserInterfacePreferences UserInterface { get; init; } = new();

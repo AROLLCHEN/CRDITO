@@ -24,6 +24,17 @@ public sealed record LibraryItem(string File, string Name, string Kind, string F
     public ComponentRecord? Component { get; init; }
     public LibraryLinkTarget[] Targets { get; init; } = [];
     public string PinSummary => Pins.Length == 0 ? "—" : Pins.Length.ToString();
+
+    // Only use explicit supplier IDs, never a fuzzy match on a footprint or part name.
+    public string? CommonPartId()
+    {
+        if (Kind is not ("SchLib" or "OLB")) return null;
+        var ids=Properties.Where(p=>p.Key is "LCSC Part" or "Supplier Part" or "立创编号" or "LCSC Part #")
+            .Select(p=>p.Value.Trim().ToUpperInvariant())
+            .Where(v=>System.Text.RegularExpressions.Regex.IsMatch(v,@"\AC[0-9]{1,18}\z"))
+            .Distinct().ToArray();
+        return ids.Length==1 ? ids[0] : null;
+    }
     public string SearchText { get; } = string.Join(" ", Name, Footprint, Kind, string.Join(" ",Properties.Values));
 
     // Native symbols have no ComponentRecord. Project their library fields into
@@ -142,12 +153,28 @@ public static class NativeLibrary
             finally { Cleanup(temp); }
         }
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var native = kind == ".schlib" ? OpenMcdf.RootStorage.OpenRead(file, OpenMcdf.StorageModeFlags.None) : null;
+        if (kind is not (".schlib" or ".pcblib")) throw new InvalidDataException("不支持的库文件类型。");
+        using var native = OpenMcdf.RootStorage.OpenRead(file, OpenMcdf.StorageModeFlags.None);
+        IEnumerable<SchComponent> Symbols()
+        {
+            var lib = new SchLibReader().Read(stream);
+            if (AltiumNativeFields.HasMissingNames(native, false, lib.Count))
+                AltiumNativeFields.Recover(file, lib);
+            return lib.Components.OfType<SchComponent>();
+        }
+        IEnumerable<PcbComponent> Boards()
+        {
+            var lib = new PcbLibReader().Read(stream);
+            if (AltiumNativeFields.HasMissingNames(native, true, lib.Count))
+                AltiumNativeFields.Recover(file, lib);
+            return lib.Components.OfType<PcbComponent>();
+        }
         return kind switch
         {
-            ".schlib" => new SchLibReader().Read(stream).Components.OfType<SchComponent>().Select(c =>
+            ".schlib" => Symbols().Select(c =>
             {
                 token.ThrowIfCancellationRequested();
+                AltiumNativeFields.RestoreText(native, c);
                 var props = new Dictionary<string,string>();
                 foreach (var p in c.Parameters.OfType<SchParameter>())
                     if (!string.IsNullOrWhiteSpace(p.Name)) props[p.Name] = p.Value ?? "";
@@ -169,7 +196,7 @@ public static class NativeLibrary
                         WebUtility.HtmlDecode(m.ModelName!).Trim(),WebUtility.HtmlDecode(m.DataFileEntities.FirstOrDefault()),m.IsCurrent)).ToArray()
                 };
             }).ToArray(),
-            ".pcblib" => new PcbLibReader().Read(stream).Components.OfType<PcbComponent>().Select(c =>
+            ".pcblib" => Boards().Select(c =>
             {
                 token.ThrowIfCancellationRequested();
                 var name = EasyEdaProParser.NormalizeExternalPinName(WebUtility.HtmlDecode(c.Name));
@@ -178,14 +205,14 @@ public static class NativeLibrary
                     p.Layer switch { 1=>"TOP",32=>"BOTTOM",74=>"MULTI",_=>p.Layer.ToString() })).ToArray();
                 var lines = c.Tracks.OfType<PcbTrack>().Where(t=>t.Layer is 33 or 34)
                     .Select(t=>new Trace(t.Start.X.ToMm(),t.Start.Y.ToMm(),t.End.X.ToMm(),t.End.Y.ToMm(),t.Width.ToMm())).ToArray();
-                return new LibraryItem(file,name,"PcbLib",name,new() { ["描述"]=c.Description ?? "",["3D 本体数"]=c.ComponentBodies.Count().ToString() },
+                return new LibraryItem(file,name,"PcbLib",name,new() { ["描述"]=AltiumNativeFields.BoardDescription(native,c),["3D 本体数"]=c.ComponentBodies.Count().ToString() },
                     [],new(pads,lines) { Scene=ReadBoard(c) });
             }).ToArray(),
             _ => throw new InvalidDataException("不支持的库文件类型。")
         };
     }
 
-    private static AltiumFootprintPreviewScene ReadBoard(PcbComponent board)
+    internal static AltiumFootprintPreviewScene ReadBoard(PcbComponent board)
     {
         static AltiumPreviewPoint Point(CoordPoint p) => new(p.X.ToRaw(), p.Y.ToRaw());
         return new()

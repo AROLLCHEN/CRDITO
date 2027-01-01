@@ -7,6 +7,7 @@ proc RegisterAction {action predicate shortcut callback context} {
 proc PlaceNew {lib name flag} {lappend ::calls [list $lib $name $flag]; return 1}
 source [file join [file dirname [info script]] .. src Lcsc2Ad.App Cadence crditoPlacement.tcl]
 after cancel $::crditoPlacement::timer
+after cancel $::crditoPlacement::watchdog
 set ::crditoPlacement::root [file join $::env(TEMP) crdito-capture-test-[pid]-[clock clicks]]
 proc GetActivePage {} {return $::page}
 set units {A}
@@ -64,6 +65,21 @@ try {
     ::crditoPlacement::poll
     close [open $olb w]
     set session $::crditoPlacement::session
+    set ::crditoPlacement::last 0
+    $predicate OnMouseMove
+    set recovered $::crditoPlacement::timer
+    $predicate OnMouseMove
+    if {$recovered ne $::crditoPlacement::timer} {error "more than one recovery timer"}
+    after cancel $recovered
+    set wait 0
+    after 2450 {set wait 1}
+    vwait wait
+    if {$::crditoPlacement::last == 0 || [llength $calls]} {error "watchdog did not restore heartbeat cleanly"}
+    after info $::crditoPlacement::timer
+    after info $::crditoPlacement::watchdog
+    after cancel $::crditoPlacement::timer
+    after cancel $::crditoPlacement::watchdog
+    puts "PASS: command hook and watchdog recover missing timers without replay"
     if {[request $session 5] ne "$id\nERROR NO_ACTIVE_PAGE"} {error "no page"}
     set page active
     if {[request $session -1] ne "" || [request stale 5] ne ""} {error "stale"}
@@ -71,6 +87,37 @@ try {
     ::crditoPlacement::poll
     if {$calls ne [list [list $olb $name 0]]} {error "duplicate or substituted call"}
     puts "PASS: page guard, expiry, session, literal symbol, exactly one PlaceNew"
+    if {[llength $::crditoPlacement::inserted]} {error "cursor alone counted as an insertion"}
+    drop A U99 Other
+    if {[llength $::crditoPlacement::inserted]} {error "other part counted as this insertion"}
+    set id [string repeat b 32]
+    request $session 5
+    set page other
+    ::crditoPlacement::poll
+    set page active
+    drop A U99
+    if {[llength $::crditoPlacement::inserted]} {error "changed page counted"}
+    set id [string repeat c 32]
+    request $session 5
+    incr pageCount
+    set placed [list [list $name A U99 [file join $::crditoPlacement::root wrong.olb]]]
+    ::crditoPlacement::poll
+    if {[llength $::crditoPlacement::inserted]} {error "different library counted"}
+    set id [string repeat d 32]
+    request $session 5
+    drop "" U100
+    set firstId $id
+    if {$::crditoPlacement::inserted ne $firstId} {error "missing single receipt"}
+    set id [string repeat e 32]
+    puts "PASS: confirmed single placement only, rejects cursor, page, name and source mismatch"
+    set calls {}
+    foreach units [list [list "" ""] [list A ""] [list " " B] [list A a]] {
+        if {[request $session 5 1] ne "$id\nERROR INVALID_UNIT_DESIGNATORS" ||
+            [llength $calls] || $::crditoPlacement::sequence ne ""} {error "unsafe native placement: $units"}
+    }
+    set units [list ""]
+    if {[request $session 5 1] ne "$id\nSTARTED" || [llength $calls]!=1} {error "single unlettered part blocked"}
+    puts "PASS: blank and duplicate multi-unit designators blocked, single unlettered device allowed"
     set calls {}
     set units {A B C}
     set nativeResult 0
@@ -79,9 +126,11 @@ try {
     ::crditoPlacement::poll
     if {$calls ne [list [list $name A {} {}]]} {error "advanced before click: $calls"}
     drop A U17
+    if {$::crditoPlacement::inserted ne [list $id $firstId]} {error "receipt lost during fast switch"}
     ::crditoPlacement::poll
     drop B U17
     drop C U17
+    if {$::crditoPlacement::inserted ne [list $id $firstId]} {error "duplicate multi-unit receipt"}
     if {$calls ne [list [list $name A {} {}] [list $name B {{Part Reference}} U17] [list $name C {{Part Reference}} U17]] ||
         $::crditoPlacement::sequence ne ""} {error "wrong multi-unit sequence: $calls"}
     set calls {}

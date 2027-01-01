@@ -45,7 +45,7 @@
      <RadioButton x:Name="Quick" Content="快速筛选" Style="{StaticResource Mode}" Click="Mode_Click"/>
     </StackPanel>
    </Border>
-   <TextBlock Text="条件筛选" FontWeight="SemiBold" FontSize="18" VerticalAlignment="Center"/>
+   <TextBlock Text="条件筛选" Style="{StaticResource WindowHeading}"/>
    <Button x:Name="ChangeScope" Style="{StaticResource QuietButton}" Foreground="{DynamicResource AccentBrush}"
            Margin="12,0,0,0" Click="PickScope_Click" Visibility="Collapsed" ToolTip="更换筛选范围">
     <DockPanel><local:StudioIcon DockPanel.Dock="Right" Text="&#xE70D;" VerticalAlignment="Center" Margin="4,0,0,0"/><TextBlock x:Name="ScopeName" MaxWidth="130" TextTrimming="CharacterEllipsis"/></DockPanel>
@@ -57,7 +57,7 @@
    <CheckBox x:Name="OnlyMatching" Content="隐藏不可选项" IsChecked="True" DockPanel.Dock="Right" Margin="18,0,2,0" VerticalAlignment="Center" Click="OnlyMatching_Click"/>
    <Grid>
    <TextBox x:Name="Find" Height="{StaticResource ControlHeight}" VerticalContentAlignment="Center" TextChanged="Find_Changed" ToolTip="按参数名或参数值搜索"/>
-   <TextBlock Text="查找参数或选项，如 容值、10kΩ、X7R" Margin="10,0,10,0" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{DynamicResource MutedBrush}">
+   <TextBlock Text="参数或选项" Margin="10,0,10,0" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{DynamicResource MutedBrush}">
     <TextBlock.Style><Style TargetType="TextBlock">
      <Setter Property="Visibility" Value="Collapsed"/>
      <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=Find}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
@@ -98,7 +98,8 @@
    <TextBlock Text="—" VerticalAlignment="Center"/>
    <TextBox x:Name="High" Width="70" VerticalContentAlignment="Center" Margin="5,0"/>
   </WrapPanel>
-  <DockPanel Grid.Row="4" Margin="0,12,0,0">
+  <Border Grid.Row="4" Style="{StaticResource CommandBar}" Margin="-12,12,-12,-12">
+   <DockPanel>
    <Button x:Name="Apply" DockPanel.Dock="Right" Content="应用筛选" IsDefault="True" Style="{StaticResource PrimaryButton}" Click="Apply_Click"/>
    <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" Margin="0,0,8,0"/>
    <Button x:Name="Reset" DockPanel.Dock="Right" Content="重置全部" Click="Reset_Click" Margin="0,0,8,0"/>
@@ -106,7 +107,8 @@
    <local:NoticeLine x:Name="CountLine">
        <TextBlock x:Name="Count" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/>
    </local:NoticeLine>
-  </DockPanel>
+   </DockPanel>
+  </Border>
  </Grid>
  <Grid x:Name="DirectoryPanel" Visibility="Collapsed" Margin="{StaticResource WorkspaceInset}">
   <Grid.RowDefinitions>
@@ -115,7 +117,7 @@
   </Grid.RowDefinitions>
   <DockPanel>
    <Button x:Name="ReturnToFilter" DockPanel.Dock="Right" Content="返回已选条件" Click="ReturnToFilter_Click" Style="{StaticResource QuietButton}"/>
-   <TextBlock Text="选择筛选范围" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+   <TextBlock Text="选择筛选范围" Style="{StaticResource WindowHeading}"/>
   </DockPanel>
   <DockPanel Grid.Row="1" Margin="0,14,0,12">
    <Border DockPanel.Dock="Left" Background="{DynamicResource SurfaceBrush}" CornerRadius="6" Padding="2" Margin="0,0,12,0">
@@ -127,14 +129,19 @@
     </StackPanel>
    </Border>
    <Grid>
-    <TextBox x:Name="DirectoryFind" Height="{StaticResource ControlHeight}" VerticalContentAlignment="Center" TextChanged="DirectoryFind_Changed" Padding="10,0,30,0"/>
-    <TextBlock Text="查找分类、品牌或封装" Margin="10,0,32,0" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}">
+    <TextBox x:Name="DirectoryFind" AutomationProperties.Name="分类、品牌或封装" Height="{StaticResource ControlHeight}" VerticalContentAlignment="Center" TextChanged="DirectoryFind_Changed" Padding="10,0,30,0"/>
+    <TextBlock Text="分类、品牌或封装" Margin="10,0,32,0" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}">
      <TextBlock.Style><Style TargetType="TextBlock">
       <Setter Property="Visibility" Value="Collapsed"/>
       <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=DirectoryFind}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
      </Style></TextBlock.Style>
     </TextBlock>
-    <Button Content="&#xE711;" ContentTemplate="{StaticResource StudioIconTemplate}" HorizontalAlignment="Right" Width="30" Click="ClearDirectory_Click" Style="{StaticResource QuietButton}"/>
+    <Button Content="&#xE711;" ContentTemplate="{StaticResource StudioIconTemplate}" HorizontalAlignment="Right" Width="30"
+            AutomationProperties.Name="清空查找" ToolTip="清空查找" Click="ClearDirectory_Click">
+     <Button.Style><Style TargetType="Button" BasedOn="{StaticResource QuietButton}">
+      <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=DirectoryFind}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+     </Style></Button.Style>
+    </Button>
    </Grid>
   </DockPanel>
   <Border Grid.Row="2" Style="{StaticResource WorkspacePane}" Padding="1">
@@ -142,7 +149,8 @@
     <StackPanel x:Name="DirectoryRows"/>
    </ScrollViewer>
   </Border>
-  <DockPanel Grid.Row="3" Margin="0,12,0,0">
+  <Border Grid.Row="3" Style="{StaticResource CommandBar}" Margin="-12,12,-12,-12">
+   <DockPanel>
    <Button DockPanel.Dock="Right" Content="取消" IsCancel="True" MinWidth="84"/>
    <StackPanel x:Name="Paging" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,12,0">
     <Button x:Name="PreviousPage" Content="&#xE76B;" ContentTemplate="{StaticResource StudioIconTemplate}" ToolTip="上一页" AutomationProperties.Name="上一页" Click="Previous_Click"/>
@@ -153,7 +161,8 @@
    <local:NoticeLine x:Name="DirectoryStatusLine">
        <TextBlock x:Name="DirectoryStatus" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
    </local:NoticeLine>
-  </DockPanel>
+   </DockPanel>
+  </Border>
  </Grid>
  </Grid>
 </Window>

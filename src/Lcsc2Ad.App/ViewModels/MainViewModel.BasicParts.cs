@@ -76,7 +76,7 @@ public sealed partial class MainViewModel
                     var validation = ModelValidator.Validate(part);
                     if (!validation.CanImport)
                         throw new InvalidDataException(validation.Issues.First(x => x.Severity >= ValidationSeverity.Error).Message);
-                    if (!reuse) await _library.UpsertAsync(part, DateTimeOffset.MaxValue, ct);
+                    if (!reuse) await KeepModelAsync(part,ct);
                     results[i] = new(id, reuse, null);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested) { results[i] = new(id, false, ex.Message); }
@@ -86,8 +86,7 @@ public sealed partial class MainViewModel
         }
         finally
         {
-            _indexRevision++;
-            _localIndex = null;
+            IncludeLibraryIds(results.OfType<BasicResult>().Where(row => row.Error == null).Select(row => row.Id));
             Exporting = false;
         }
     }

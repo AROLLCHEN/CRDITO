@@ -115,7 +115,11 @@ public sealed class AtomicJobWriter
         if (options.SelectedFootprint != null && (!options.PrebuiltLibrariesDirectlyValidated ||
             !options.PlaceSchematicAfterImport || string.IsNullOrWhiteSpace(options.SelectedFootprint)))
             throw new InvalidOperationException("手选封装仅适用于已校验的预生成放置库。");
-        var libraryRoot = _libraryRoot;
+        var target = options.TargetLibraries?.Validated();
+        var libraryRoot = target == null ? _libraryRoot : Path.GetDirectoryName(target.SchematicLibraryPath)!;
+        if (target != null && options.TargetProject != null && (!Path.IsPathFullyQualified(options.TargetProject) ||
+            !options.TargetProject.EndsWith(".PrjPcb", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("AD 工程路径无效。");
         if (hasPublishedSchLib)
         {
             var publishedSch = Path.GetFullPath(options.PublishedSchematicLibraryPath!);
@@ -124,8 +128,7 @@ public sealed class AtomicJobWriter
             if (!File.Exists(publishedSch) || !File.Exists(publishedPcb) ||
                 string.IsNullOrWhiteSpace(publishedRoot) ||
                 !string.Equals(publishedRoot, Path.GetDirectoryName(publishedPcb), StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(Path.GetFileName(publishedSch), "LCSC2AD.SchLib", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(Path.GetFileName(publishedPcb), "LCSC2AD.PcbLib", StringComparison.OrdinalIgnoreCase))
+                !UnifiedAltiumLibraryPaths.Matches(target, publishedSch, publishedPcb))
             {
                 throw new InvalidOperationException("Published library pair is invalid or no longer available.");
             }
@@ -205,7 +208,7 @@ public sealed class AtomicJobWriter
                 cancellationToken,
                 options.DeletePlacedComponentOnEscape,
                 options.ContinuousPlacement, options.PublishedFootprint, options.CompactPlacementProcessId,
-                options.SelectedFootprint);
+                options.SelectedFootprint, target, options.TargetProject, options.SelectedFootprintFromFile);
             await File.WriteAllTextAsync(
                 Path.Combine(temporaryDirectory, "preview-symbol.svg"),
                 SvgPreviewRenderer.RenderSymbol(component),

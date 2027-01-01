@@ -12,6 +12,41 @@ namespace Lcsc2Ad.Provider.Tests;
 
 public sealed class AltiumLibraryExporterTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SolidBodyIsBehindThePinsInNativeDrawingOrder(bool direct)
+    {
+        var root = Directory.CreateTempSubdirectory("ad-drawing-");
+        try
+        {
+            var result = direct
+                ? await DirectLibraryExporter.ExportAsync(CreateComponent(), root.FullName)
+                : AltiumLibraryExporter.Export(CreateComponent(), root.FullName);
+            // The high-level reader separates pins and shapes and loses z-order.
+            using var file = OpenMcdf.RootStorage.OpenRead(result.SchematicLibraryPath);
+            using var data = file.OpenStorage("STRICT-IC").OpenStream("Data");
+            using var reader = new BinaryReader(data);
+            string ReadText()
+            {
+                var size = reader.ReadInt32();
+                Assert.InRange(size, 1, 0xffffff);
+                return System.Text.Encoding.Latin1.GetString(reader.ReadBytes(size));
+            }
+            Assert.StartsWith("|RECORD=1|", ReadText());
+            var rectangle = ReadText();
+            Assert.StartsWith("|RECORD=14|", rectangle);
+            Assert.Contains("|IsSolid=T", rectangle);
+            Assert.Contains("|Color=128|AreaColor=11599871", rectangle);
+            Assert.DoesNotContain("|LineWidth=2", rectangle);
+            using var input = File.OpenRead(result.SchematicLibraryPath);
+            var symbol = Assert.IsType<SchComponent>(Assert.Single(new SchLibReader().Read(input).Components));
+            Assert.Equal(["VIN", "GND"], symbol.Pins.Cast<SchPin>().Select(p => p.Name));
+            Assert.All(symbol.Pins.Cast<SchPin>(), p => Assert.True(p.ShowName && p.ShowDesignator && p.Color == 0));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public void Export_WritesAndReadsBackStrictLibrariesWithPins()
     {
@@ -22,6 +57,16 @@ public sealed class AltiumLibraryExporterTests
 
             Assert.True(File.Exists(result.SchematicLibraryPath));
             Assert.True(File.Exists(result.PcbLibraryPath));
+            using (var file = OpenMcdf.RootStorage.OpenRead(result.PcbLibraryPath))
+            using (var data = file.OpenStorage("Library").OpenStream("Data"))
+            using (var reader = new BinaryReader(data))
+            {
+                var header = System.Text.Encoding.ASCII.GetString(reader.ReadBytes(reader.ReadInt32()));
+                Assert.Contains("|KIND=Protel_Advanced_PCB_Library|", header);
+                Assert.Contains("|V9_MASTERSTACK_ID=", header);
+                Assert.Contains("|V9_STACK_LAYER4_NAME=Dielectric 1|", header);
+                Assert.Equal(1, reader.ReadInt32());
+            }
             Assert.True(File.Exists(result.ValidationReportPath));
             Assert.Equal(2, result.PinCount);
             Assert.Equal(3, result.PadCount);

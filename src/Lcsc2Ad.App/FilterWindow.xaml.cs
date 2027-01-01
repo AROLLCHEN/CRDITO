@@ -476,7 +476,7 @@ public partial class FilterWindow : Window
             if (!IsVisible) return;
             Rebuild();
             CountLine.Kind = NoticeKind.Warning;
-            Count.Text = MayLoad ? "当前未匹配，可继续加载或调整条件。" : "没有匹配项，请调整或重置条件。";
+            Count.Text = MayLoad ? "暂无匹配项" : "没有匹配项";
         }
         catch (OperationCanceledException) when (!IsVisible) { }
         catch (Exception ex) { CountLine.Kind = NoticeKind.Error; Count.Text = "筛选失败：" + ex.Message; }

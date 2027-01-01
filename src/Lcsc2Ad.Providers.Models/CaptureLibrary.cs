@@ -5,7 +5,8 @@ namespace Lcsc2Ad.Providers.Models;
 
 public static class CaptureLibrary
 {
-    // Capture's Command Window invokes PlacePartEx on the active schematic.
+    // Let Capture select the device when copying a manual command. Sending
+    // PlacePartEx an empty device designator can crash 17.4 on a split part.
     // Literal Tcl words prevent substitution of '$', '[...]' or ';' in part names.
     public static string PlacementCommand(string library, string symbol)
     {
@@ -16,10 +17,10 @@ public static class CaptureLibrary
         if (string.IsNullOrWhiteSpace(symbol) || symbol.Contains('\\') ||
             (file + symbol).Any(c => char.IsControl(c) || c is '{' or '}'))
             throw new ArgumentException("路径或符号名含有不支持的 Tcl 字符。");
-        return $"::PlacePartEx {{{file}}} {{{symbol}}} \"\" 0";
+        return $"::PlaceNew {{{file}}} {{{symbol}}} 0";
     }
 
-    private static async Task ConvertAsync(string bin, string dir, string commands, CancellationToken token)
+    internal static async Task ConvertAsync(string bin, string dir, string commands, CancellationToken token)
     {
         var shell = Path.Combine(bin, "tclsh.exe");
         if (!File.Exists(shell) || !File.Exists(Path.Combine(bin, "orDb_Dll_Tcl64.dll")))
@@ -28,7 +29,7 @@ public static class CaptureLibrary
             "load [file join [file dirname [info nameofexecutable]] orDb_Dll_Tcl64.dll] DboTclWriteBasic\n" + commands, token);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        try { await NpnpDirectLibraryExporter.RunBackendAsync(shell, dir, ["convert.tcl"], timeout.Token); }
+        try { await DirectLibraryExporter.RunBackendAsync(shell, dir, ["convert.tcl"], timeout.Token); }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new TimeoutException("Capture 转换超时。"); }
     }
 
@@ -142,27 +143,48 @@ public static class CaptureLibrary
         }
     }
 
-    private static IEnumerable<string> Signature(XDocument library)
+    internal static IEnumerable<string> Signature(XDocument library)
     {
         foreach (var p in library.Root!.Elements("Package").OrderBy(Name, StringComparer.Ordinal))
         {
             var def = p.Element("Defn")!;
             yield return $"{Name(p)}|{def.Attribute("pcbFootprint")?.Value}|{def.Attribute("refdesPrefix")?.Value}";
+            // A/B and -1/-2 can have identical cells and pin lists. Verify
+            // the package's device numbering as well as the drawing.
+            var multi = p.Elements("LibPart").Skip(1).Any();
+            if (multi) yield return $"numbering:{def.Attribute("alphabeticNumbering")?.Value}";
             foreach (var unit in p.Elements("LibPart"))
             {
-                yield return "unit";
+                yield return multi ? $"unit:{unit.Element("Defn")?.Attribute("CellName")?.Value}" : "unit";
+                foreach (var rectangle in unit.Elements("NormalView").Elements("Rect").Elements("Defn")
+                             .Select(d => $"{d.Attribute("x1")?.Value},{d.Attribute("y1")?.Value},{d.Attribute("x2")?.Value},{d.Attribute("y2")?.Value}:{d.Attribute("fillStyle")?.Value}")
+                             .Order(StringComparer.Ordinal))
+                    yield return "rect:" + rectangle;
                 foreach (var pin in unit.Descendants("SymbolPinScalar").Elements("Defn")
-                             .Select(d => $"{d.Attribute("name")?.Value}|{d.Attribute("hotptX")?.Value}|{d.Attribute("hotptY")?.Value}|{d.Attribute("position")?.Value}").Order())
+                             .Select(d => $"{d.Attribute("name")?.Value}|{d.Attribute("hotptX")?.Value}|{d.Attribute("hotptY")?.Value}|{d.Attribute("position")?.Value}|" +
+                                 $"{d.Attribute("startX")?.Value}|{d.Attribute("startY")?.Value}|{d.Attribute("type")?.Value}|{d.Attribute("visible")?.Value}")
+                             .Order(StringComparer.Ordinal))
                     yield return pin;
+                // Positions restart in each unit. A package-wide comparison
+                // would miss swapped pin numbers between two sections.
+                foreach (var number in unit.Descendants("PinNumber").Elements("Defn")
+                             .Select(d => $"{d.Attribute("position")?.Value}:{d.Attribute("number")?.Value}").Order(StringComparer.Ordinal))
+                    yield return number;
+                foreach (var map in unit.Descendants("SymbolUserProp").Elements("Defn")
+                             .Where(d => (string?)d.Attribute("name") == "CRDITO Pad Map"))
+                    yield return "pad-map:" + map.Attribute("val")?.Value;
             }
-            foreach (var number in p.Descendants("PinNumber").Elements("Defn")
-                         .Select(d => $"{d.Attribute("position")?.Value}:{d.Attribute("number")?.Value}").Order())
-                yield return number;
         }
     }
 
     public static async Task<string> BuildAsync(string bin, string dir, XDocument doc, CancellationToken token)
     {
+        foreach (var package in doc.Root!.Elements("Package"))
+        {
+            if (package.Elements("LibPart").Skip(1).Any() &&
+                (string?)package.Element("Defn")?.Attribute("alphabeticNumbering") == "2")
+                throw new InvalidDataException($"多单元符号 {Name(package)} 缺少有效的单元编号模式，未写入 OLB。");
+        }
         doc.Save(Path.Combine(dir, "library.xml"));
         await ConvertAsync(bin, dir, """
             XMATIC_XML2OLB [file normalize library.xml] [file normalize result.olb]
@@ -170,15 +192,136 @@ public static class CaptureLibrary
             """, token);
         var check = XDocument.Load(Path.Combine(dir, "check.xml"));
         if (!check.Root!.Elements("Package").Any() || !Signature(doc).SequenceEqual(Signature(check)))
-            throw new InvalidDataException("OLB 回读的符号、引脚或封装关联不一致，未写入目标库。");
+            throw new InvalidDataException("OLB 回读的符号、单元编号、引脚或封装关联不一致，未写入目标库。");
         return Path.Combine(dir, "result.olb");
+    }
+
+    // Stage and verify a native append. Rebuilding every part from XML can change other
+    // symbols' device designators, so only copy the incoming package into a library copy.
+    public static async Task<(bool Open, XElement Package)> AddPlacementAsync(string bin, string scratch, string target,
+        XDocument incoming, bool separate, CancellationToken token)
+    {
+        var part = incoming.Root!.Elements("Package").Single();
+        var name = Name(part);
+        if (!File.Exists(target))
+        {
+            var built = await BuildAsync(bin, scratch, incoming, token);
+            token.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            var pending = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.Copy(built, pending);
+                File.Move(pending, target);
+            }
+            finally { File.Delete(pending); }
+            return (false, XDocument.Load(Path.Combine(scratch,"check.xml")).Root!.Elements("Package").Single());
+        }
+
+        var existing = await ReadAsync(bin, scratch, target, token);
+        var prior = existing.Root!.Elements("Package")
+            .SingleOrDefault(p => Name(p).Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (prior != null)
+        {
+            var old = new XDocument(new XElement("Lib",new XElement(prior)));
+            if (prior.Descendants("Rect").Elements("Defn").Any(d => (string?)d.Attribute("fillStyle") == "0") &&
+                part.Descendants("Rect").Elements("Defn").Any(d => (int?)d.Attribute("fillStyle") == CapturePackageWriter.HollowFill))
+                throw new IOException($"原库中 {name} 使用实心矩形，已停止复用。请先备份并修正原库，或指定新库后放置。\n{target}");
+            if (part.Elements("LibPart").Skip(1).Any() &&
+                (string?)prior.Element("Defn")?.Attribute("alphabeticNumbering") !=
+                (string?)part.Element("Defn")?.Attribute("alphabeticNumbering"))
+                throw new IOException($"本地库中 {name} 的单元编号模式与导出结果不同，已停止放置。请先修复原库或改用新库。\n{target}");
+            if (!Signature(old).SequenceEqual(Signature(incoming)))
+                throw new IOException($"本地库已有同名符号 {name}，引脚、位号或封装不匹配，未覆盖。请换一个库名或目录。");
+            return (false, prior);
+        }
+        if (separate) throw new IOException($"单独库 {target} 已被其他器件占用，未覆盖。");
+
+        await BuildAsync(bin, scratch, incoming, token);
+        Merge(existing,incoming);
+        var staged = Path.Combine(scratch,"combined.olb");
+        File.Copy(Path.Combine(scratch,"original.olb"),staged);
+        await ConvertAsync(bin, scratch, """
+            set db [DboTclHelper_sCreateSession]
+            set st [DboState]
+            set src [$db GetLib [DboTclHelper_sMakeCString [file normalize result.olb]] $st]
+            set dst [$db GetLib [DboTclHelper_sMakeCString [file normalize combined.olb]] $st]
+            set packages [$src NewPackagesIter $st]
+            set pkg [$packages NextPackage $st]
+            set name [DboTclHelper_sMakeCString]
+            $pkg GetName $name
+            set copy [$dst CopyPackageAll $pkg $name $st]
+            if {$copy eq "NULL" || [$st Failed]} {error "Capture could not append the symbol"}
+            set marked [$dst SavePackageAll $copy]
+            if {[$marked Failed]} {error "Capture could not mark the new package for save"}
+            set saved [$db SaveLib $dst]
+            if {[$saved Failed]} {error "Capture could not save the merged library"}
+            $db RemoveLib $dst
+            $db RemoveLib $src
+            DboTclHelper_sDeleteSession $db
+            XMATIC_OLB2XML [file normalize combined.olb] [file normalize combined.xml]
+            """, token);
+        var check = XDocument.Load(Path.Combine(scratch,"combined.xml"));
+        if (!Signature(existing).SequenceEqual(Signature(check)))
+            throw new InvalidDataException("合并后符号、引脚或封装回读不一致，未修改本地库。");
+        var verified = check.Root!.Elements("Package").ToDictionary(Name, StringComparer.OrdinalIgnoreCase);
+        foreach (var original in existing.Root!.Elements("Package").Where(p => Name(p) != name))
+            if ((string?)original.Element("Defn")!.Attribute("timestamp") !=
+                (string?)verified[Name(original)].Element("Defn")!.Attribute("timestamp"))
+                throw new InvalidDataException("追加操作改变了已有符号的版本，未修改本地库。");
+        token.ThrowIfCancellationRequested();
+        using var reservation = ReservePlacementLibrary(target);
+        if (reservation == null)
+        {
+            // Capture owns this file. Only the session that already has it open may append.
+            var original = File.ReadAllBytes(Path.Combine(scratch,"original.olb"));
+            if (!File.ReadAllBytes(target).AsSpan().SequenceEqual(original))
+                throw new IOException("本地库在准备期间已变化，请重新放置。");
+            Backup(target, original);
+            return (true, verified[name]);
+        }
+        Publish(scratch, staged, target, true);
+        return (false, verified[name]);
+    }
+
+    // Capture 17.4 holds the sidecar exclusively, even when the OLB itself
+    // opens with FileShare.None. An abandoned sidecar can be opened exclusively.
+    // Hold it through File.Replace and never truncate or delete an existing one.
+    internal static FileStream? ReservePlacementLibrary(string target)
+    {
+        var path = Path.ChangeExtension(target, ".OLBlck");
+        try
+        {
+            try
+            {
+                return File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            }
+            catch (FileNotFoundException)
+            {
+                // Reserve the name atomically. DeleteOnClose applies only to
+                // our own new file, including when publication fails.
+                return new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+                    4096, FileOptions.DeleteOnClose);
+            }
+        }
+        catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 or 80 or 183)
+        {
+            // Sharing/locking violation or a competing creator. Only Capture
+            // may proceed, and only after matching its open, unmodified library.
+            return null;
+        }
+    }
+
+    private static void Backup(string target, byte[] original)
+    {
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CRDITO", "OLB-Backups");
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, Guid.NewGuid().ToString("N") + "-" + Path.GetFileName(target)), original);
     }
 
     public static void Publish(string dir, string built, string target, bool merge)
     {
         if (!merge) { File.Copy(built, target); return; }
-        var backup = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CRDITO", "OLB-Backups");
-        Directory.CreateDirectory(backup);
         var key = Guid.NewGuid().ToString("N");
         var stage = target + "." + key + ".tmp";
         File.Copy(built, stage);
@@ -190,7 +333,7 @@ public static class CaptureLibrary
                 if (current.Length != original.Length || !System.Security.Cryptography.SHA256.HashData(current)
                     .SequenceEqual(System.Security.Cryptography.SHA256.HashData(original)))
                     throw new IOException("目标库已变化，合并已停止。");
-                File.WriteAllBytes(Path.Combine(backup, key + "-" + Path.GetFileName(target)), original);
+                Backup(target, original);
             }
             File.Replace(stage, target, null);
         }

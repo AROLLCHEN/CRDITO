@@ -44,7 +44,7 @@ public partial class MainWindow
         if (!TryGetProductPhotoUri(component, out var uri))
         {
             SetProductPhotoLoading(false);
-            SetProductPhotoPlaceholder(component is null ? "请选择器件" : "当前器件没有嘉立创实物图");
+            SetProductPhotoPlaceholder(component is null ? "" : "当前器件没有嘉立创实物图");
             Interlocked.CompareExchange(ref _productPhotoCancellation, null, cancellation);
             cancellation.Dispose();
             return;

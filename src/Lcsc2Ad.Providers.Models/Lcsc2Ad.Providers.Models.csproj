@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Lcsc2Ad.Ipc\NativeAltiumStorage.cs" Link="NativeAltiumStorage.cs" />
     <PackageReference Include="OriginalCircuit.Altium" Version="2.0.0-alpha.1" />
     <PackageReference Include="OpenMcdf" Version="3.1.4" />
   </ItemGroup>

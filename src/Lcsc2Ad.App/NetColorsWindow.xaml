@@ -1,0 +1,287 @@
+<Window x:Class="Lcsc2Ad.App.NetColorsWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="clr-namespace:Lcsc2Ad.App"
+ Title="CRDITO  ·  网络配色" Width="932" Height="654" MinWidth="772" MinHeight="524"
+ Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}"
+ WindowStartupLocation="CenterOwner" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13"
+ UseLayoutRounding="True" PreviewKeyDown="Window_KeyDown">
+ <Window.Resources>
+  <Style x:Key="Section" TargetType="TextBlock">
+   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="FontSize" Value="15"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style x:Key="ModeOption" TargetType="RadioButton">
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="RadioButton">
+      <Border x:Name="Chrome" Background="Transparent" BorderThickness="1" CornerRadius="{StaticResource ControlRadius}" BorderBrush="Transparent" Padding="10,4">
+       <ContentPresenter VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
+       <Trigger Property="IsChecked" Value="True">
+        <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource SelectionBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+       </Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <DataTemplate x:Key="Ink">
+   <DockPanel Margin="4,0" VerticalAlignment="Center">
+    <DockPanel.Style><Style TargetType="DockPanel"><Style.Triggers>
+     <DataTrigger Binding="{Binding}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+    </Style.Triggers></Style></DockPanel.Style>
+    <Border Width="14" Height="14" Background="{Binding Fill}" CornerRadius="3" BorderThickness="1"
+            BorderBrush="{DynamicResource ControlBorderBrush}" Margin="0,0,6,0"/>
+    <TextBlock Text="{Binding Label}" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" VerticalAlignment="Center"/>
+   </DockPanel>
+  </DataTemplate>
+ </Window.Resources>
+ <Grid Background="{DynamicResource WindowBrush}">
+  <Grid.RowDefinitions>
+   <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+  <Border Style="{StaticResource WindowHeader}">
+   <StackPanel>
+   <DockPanel>
+    <Button DockPanel.Dock="Right" x:Name="ConnectButton" Content="连接设置" Click="Connection_Click" MinWidth="84"/>
+    <TextBlock Text="网络配色" Style="{StaticResource WindowHeading}" Margin="0,0,16,0"/>
+    <ComboBox x:Name="ScopePicker" Width="166" SelectionChanged="Scope_Changed" SelectedIndex="0" AutomationProperties.Name="目标编辑器与范围">
+     <ComboBoxItem Content="Allegro · PCB"/>
+     <ComboBoxItem Content="Capture · 当前页"/>
+     <ComboBoxItem Content="Capture · 整个设计"/>
+    </ComboBox>
+    <Button x:Name="ReadButton" DockPanel.Dock="Right" Click="Read_Click" Margin="8,0,8,0" MinWidth="102">
+     <StackPanel Orientation="Horizontal"><local:StudioIcon Text="&#xE72C;" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBlock Text="读取网络"/></StackPanel>
+    </Button>
+    <Grid Margin="8,0,0,0">
+     <Grid x:Name="BoardSelector">
+      <ComboBox x:Name="BoardPicker" AutomationProperties.Name="关联 PCB" SelectionChanged="BoardPicker_Changed"
+                ToolTip="{Binding SelectedItem.Drawing,RelativeSource={RelativeSource Self}}" IsSynchronizedWithCurrentItem="False">
+       <ComboBox.ItemTemplate>
+        <DataTemplate>
+         <StackPanel MaxWidth="520" ToolTip="{Binding Drawing}">
+          <DockPanel>
+           <TextBlock DockPanel.Dock="Right" Text="{Binding ProcessId,StringFormat='窗口 {0}'}" Margin="12,0,0,0" Foreground="{DynamicResource MutedBrush}"/>
+           <TextBlock Text="{Binding FileName}" TextTrimming="CharacterEllipsis"/>
+          </DockPanel>
+          <TextBlock x:Name="FullPath" Text="{Binding Drawing}" Foreground="{DynamicResource MutedBrush}" FontSize="12"
+                     TextTrimming="CharacterEllipsis" Margin="0,4,0,0" Visibility="Collapsed"/>
+         </StackPanel>
+         <DataTemplate.Triggers>
+          <DataTrigger Binding="{Binding IsEnabled,RelativeSource={RelativeSource FindAncestor,AncestorType=ComboBoxItem},FallbackValue=False}" Value="True">
+           <Setter TargetName="FullPath" Property="Visibility" Value="Visible"/>
+          </DataTrigger>
+         </DataTemplate.Triggers>
+        </DataTemplate>
+       </ComboBox.ItemTemplate>
+      </ComboBox>
+      <TextBlock x:Name="BoardPrompt" IsHitTestVisible="False" Text="正在查找 PCB…" TextTrimming="CharacterEllipsis"
+                 Margin="12,0,32,0" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+     </Grid>
+     <TextBlock x:Name="Drawing" Visibility="Collapsed" Text="未读取图纸" TextTrimming="CharacterEllipsis"
+                Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+    </Grid>
+   </DockPanel>
+   <DockPanel x:Name="BoardModes" Margin="0,8,0,0" Visibility="Collapsed">
+    <TextBlock Text="操作范围" Foreground="{DynamicResource MutedBrush}" Margin="0,0,12,0" VerticalAlignment="Center"/>
+    <RadioButton x:Name="SelectedMode" Style="{StaticResource ModeOption}" IsChecked="True" Content="所选网络" Checked="Mode_Checked" Margin="0,0,4,0"/>
+    <RadioButton x:Name="WholeMode" Style="{StaticResource ModeOption}" Content="整板网络" Checked="Mode_Checked" Margin="0,0,4,0"/>
+    <RadioButton x:Name="LayersMode" Style="{StaticResource ModeOption}" Content="整板图层" Checked="Mode_Checked"/>
+    <TextBlock x:Name="LayerSummary" HorizontalAlignment="Right" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+   </DockPanel>
+   </StackPanel>
+  </Border>
+  <Grid Grid.Row="1" x:Name="Editor" Margin="12">
+   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="276"/></Grid.ColumnDefinitions>
+   <Border Style="{StaticResource WorkspacePane}" x:Name="NetworkPane">
+    <DockPanel>
+     <Grid DockPanel.Dock="Top" x:Name="Filters" Margin="12,12,12,8">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="112"/></Grid.ColumnDefinitions>
+      <TextBox x:Name="Search" Padding="8,0,28,0" MinHeight="32" VerticalContentAlignment="Center" TextChanged="Search_Changed"
+         AutomationProperties.Name="搜索网络"/>
+      <TextBlock Text="搜索网络" Margin="10,0,28,0" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{DynamicResource MutedBrush}">
+       <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/>
+        <Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=Search}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+       </Style></TextBlock.Style>
+      </TextBlock>
+      <Button HorizontalAlignment="Right" Style="{StaticResource QuietButton}" Width="28" Margin="0,0,2,0"
+         Content="&#xE711;" ContentTemplate="{StaticResource StudioIconTemplate}" Padding="0" Click="ClearSearch_Click" ToolTip="清空搜索" AutomationProperties.Name="清空搜索"/>
+      <ComboBox Grid.Column="1" x:Name="GroupPicker" Margin="8,0,0,0" SelectionChanged="Filter_Changed" AutomationProperties.Name="按网络类别筛选"/>
+     </Grid>
+     <DockPanel DockPanel.Dock="Top" x:Name="SelectionBar" Margin="12,0,8,8">
+      <Button DockPanel.Dock="Right" Style="{StaticResource QuietButton}" Padding="8,2" Content="清空选择" Click="Clear_Click"/>
+      <Button DockPanel.Dock="Right" Style="{StaticResource QuietButton}" Padding="8,2" Content="全选结果" Click="All_Click"/>
+      <TextBlock x:Name="Counts" VerticalAlignment="Center" FontWeight="SemiBold"/>
+      <CheckBox x:Name="OnlyChecked" Margin="16,0,0,0" Content="只看已选" Click="CheckedOnly_Click" VerticalAlignment="Center"/>
+     </DockPanel>
+     <TextBlock DockPanel.Dock="Top" x:Name="HiddenNotice" Visibility="Collapsed" Margin="12,0,12,8"
+                Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap"/>
+     <Grid>
+      <DataGrid x:Name="Table" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+                GridLinesVisibility="Horizontal" HeadersVisibility="Column" SelectionMode="Single"
+                BorderThickness="0,1,0,0" CanUserReorderColumns="False" CanUserResizeRows="False" CanUserSortColumns="False"
+                ScrollViewer.HorizontalScrollBarVisibility="Disabled" EnableRowVirtualization="True"
+                VirtualizingPanel.VirtualizationMode="Recycling" PreviewMouseLeftButtonDown="Row_Pressed"
+                PreviewKeyDown="Table_KeyDown" AutomationProperties.Name="网络列表">
+       <DataGrid.RowStyle>
+        <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+         <Style.Triggers>
+          <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
+          <MultiDataTrigger>
+           <MultiDataTrigger.Conditions>
+            <Condition Binding="{Binding Marked}" Value="True"/>
+            <Condition Binding="{Binding IsChecked,ElementName=SelectedMode}" Value="True"/>
+           </MultiDataTrigger.Conditions>
+           <Setter Property="Background" Value="{DynamicResource SelectionBrush}"/>
+          </MultiDataTrigger>
+         </Style.Triggers>
+        </Style>
+       </DataGrid.RowStyle>
+       <DataGrid.Columns>
+        <DataGridTemplateColumn Width="40" Header="">
+         <DataGridTemplateColumn.CellTemplate><DataTemplate>
+          <CheckBox IsChecked="{Binding Marked,Mode=OneWay}" IsHitTestVisible="False" Focusable="False"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{Binding Net.Name}"/>
+         </DataTemplate></DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+        <DataGridTemplateColumn Header="网络名称" Width="*">
+         <DataGridTemplateColumn.CellTemplate><DataTemplate>
+          <TextBlock Text="{Binding Net.Name}" VerticalAlignment="Center" Margin="4,0" TextTrimming="CharacterEllipsis"
+                     ToolTip="{Binding Hint}" FontFamily="Consolas, Microsoft YaHei UI"/>
+         </DataTemplate></DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+        <DataGridTemplateColumn Header="类别" Width="64">
+         <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding GroupName}" VerticalAlignment="Center" Margin="4,0" Foreground="{DynamicResource MutedBrush}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+        <DataGridTemplateColumn Header="当前颜色" Width="98">
+         <DataGridTemplateColumn.CellTemplate><DataTemplate><ContentControl Content="{Binding Current}" ContentTemplate="{StaticResource Ink}" VerticalAlignment="Center"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+        <DataGridTemplateColumn Header="应用后" Width="98">
+         <DataGridTemplateColumn.CellTemplate><DataTemplate><ContentControl Content="{Binding Target}" ContentTemplate="{StaticResource Ink}" VerticalAlignment="Center"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+       </DataGrid.Columns>
+      </DataGrid>
+      <TextBlock x:Name="Empty" Text="正在读取网络…" TextAlignment="Center" TextWrapping="Wrap" Margin="20"
+                 IsHitTestVisible="False" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+     </Grid>
+    </DockPanel>
+   </Border>
+   <Border Style="{StaticResource WorkspacePane}" x:Name="LayerPane" Visibility="Collapsed">
+    <DataGrid x:Name="LayerTable" IsReadOnly="True" CanUserAddRows="False" CanUserReorderColumns="False"
+              CanUserSortColumns="False" CanUserResizeRows="False" AutoGenerateColumns="False" HeadersVisibility="Column"
+              BorderThickness="0" GridLinesVisibility="Horizontal" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+              AutomationProperties.Name="图层配色预览">
+     <DataGrid.Columns>
+      <DataGridTemplateColumn Header="板层" Width="*">
+       <DataGridTemplateColumn.CellTemplate><DataTemplate>
+        <TextBlock Text="{Binding Layer.Name}" ToolTip="{Binding Layer.Path}" TextTrimming="CharacterEllipsis"
+                   VerticalAlignment="Center" Margin="8,0,4,0"/>
+       </DataTemplate></DataGridTemplateColumn.CellTemplate>
+      </DataGridTemplateColumn>
+      <DataGridTemplateColumn Header="对象" Width="72">
+       <DataGridTemplateColumn.CellTemplate><DataTemplate>
+        <TextBlock Text="{Binding Layer.Label}" VerticalAlignment="Center" Margin="4,0"/>
+       </DataTemplate></DataGridTemplateColumn.CellTemplate>
+      </DataGridTemplateColumn>
+      <DataGridTemplateColumn Header="当前颜色" Width="104">
+       <DataGridTemplateColumn.CellTemplate><DataTemplate><ContentControl Content="{Binding Current}" ContentTemplate="{StaticResource Ink}" VerticalAlignment="Center"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+      </DataGridTemplateColumn>
+      <DataGridTemplateColumn Header="应用后" Width="104">
+       <DataGridTemplateColumn.CellTemplate><DataTemplate><ContentControl Content="{Binding Target}" ContentTemplate="{StaticResource Ink}" VerticalAlignment="Center"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
+      </DataGridTemplateColumn>
+     </DataGrid.Columns>
+    </DataGrid>
+   </Border>
+   <Border Style="{StaticResource WorkspacePane}" Grid.Column="2" Padding="14">
+    <DockPanel>
+     <StackPanel DockPanel.Dock="Top">
+      <TextBlock x:Name="PlanTitle" Text="配色方式" Style="{StaticResource Section}"/>
+      <ComboBox x:Name="StylePicker" Margin="0,10,0,12" Visibility="Collapsed" SelectionChanged="Style_Changed"
+                DisplayMemberPath="Name" AutomationProperties.Name="整板图层配色风格"/>
+      <ComboBox x:Name="Plan" Margin="0,10,0,12" SelectionChanged="Plan_Changed" AutomationProperties.Name="配色方式"/>
+     </StackPanel>
+     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="0,0,4,0">
+       <StackPanel x:Name="StyleInfo" Visibility="Collapsed">
+        <TextBlock x:Name="StyleSummary" TextWrapping="Wrap" Margin="0,12,0,0" LineHeight="20"/>
+       </StackPanel>
+       <StackPanel x:Name="AutoPanel">
+        <DockPanel x:Name="ToneBar" Margin="0,0,0,12">
+         <TextBlock Text="画布背景" VerticalAlignment="Center" Margin="0,0,16,0"/>
+         <ComboBox x:Name="CanvasTone" SelectedIndex="0" SelectionChanged="CanvasTone_Changed" AutomationProperties.Name="编辑器画布背景">
+          <ComboBoxItem Content="深色"/>
+          <ComboBoxItem Content="浅色"/>
+         </ComboBox>
+        </DockPanel>
+        <StackPanel x:Name="AvoidPanel" Margin="0,0,0,8" Visibility="Collapsed">
+         <TextBlock Text="避开的板层色" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,4"/>
+         <WrapPanel x:Name="LayerSwatches"/>
+        </StackPanel>
+        <TextBlock x:Name="AutoHintText" TextWrapping="Wrap" LineHeight="20" Foreground="{DynamicResource MutedBrush}"/>
+        <ItemsControl x:Name="Assignments" Margin="0,8,0,0" AutomationProperties.Name="所选网络的分色预览">
+         <ItemsControl.ItemTemplate>
+          <DataTemplate>
+           <DockPanel Height="28" LastChildFill="True">
+            <ContentControl DockPanel.Dock="Right" Content="{Binding Target}" ContentTemplate="{StaticResource Ink}" VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding Net.Name}" VerticalAlignment="Center" FontFamily="Consolas, Microsoft YaHei UI"
+                       ToolTip="{Binding Net.Name}" Margin="0,0,8,0" TextTrimming="CharacterEllipsis"/>
+           </DockPanel>
+          </DataTemplate>
+         </ItemsControl.ItemTemplate>
+        </ItemsControl>
+       </StackPanel>
+       <StackPanel x:Name="SolidPanel" Visibility="Collapsed">
+        <TextBlock Text="目标颜色 · HEX" Foreground="{DynamicResource MutedBrush}"/>
+        <DockPanel Margin="0,6,0,8">
+         <Border x:Name="Sample" Width="34" CornerRadius="4" Margin="0,0,8,0" BorderBrush="{DynamicResource ControlBorderBrush}" BorderThickness="1"/>
+         <TextBox x:Name="HexInput" Text="#FF0000" FontFamily="Consolas" MaxLength="7" MinHeight="32"
+           TextChanged="Hex_Changed" VerticalContentAlignment="Center" AutomationProperties.Name="十六进制颜色"/>
+        </DockPanel>
+        <TextBlock x:Name="Match" TextWrapping="Wrap" Margin="0,0,0,12" Foreground="{DynamicResource MutedBrush}"/>
+        <UniformGrid Columns="8" x:Name="ColorsPanel"/>
+       </StackPanel>
+       <StackPanel x:Name="TemplatePanel" Visibility="Collapsed">
+        <UniformGrid x:Name="Legend" Columns="1" Margin="0,8"/>
+        <Button x:Name="MarkMatching" Content="勾选匹配的网络" Click="Match_Click"/>
+       </StackPanel>
+      </StackPanel>
+     </ScrollViewer>
+    </DockPanel>
+   </Border>
+  </Grid>
+  <Border Grid.Row="1" x:Name="ConnectionPanel" Visibility="Collapsed" Margin="12" Style="{StaticResource WorkspacePane}">
+   <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel MaxWidth="540" Margin="24,28">
+     <TextBlock x:Name="ConnectTitle" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,12"/>
+     <StackPanel Orientation="Horizontal" Margin="0,16">
+      <Button Content="复制连接命令" Click="Copy_Click" Style="{StaticResource PrimaryButton}"/>
+      <Button Margin="8,0" Content="已执行，读取网络" Click="Read_Click"/>
+     </StackPanel>
+     <Separator Margin="0,4,0,16"/>
+     <TextBlock Text="下次启动时自动连接" Style="{StaticResource Section}" Margin="0,0,0,12"/>
+     <StackPanel Orientation="Horizontal">
+      <Button Content="设为自动加载" Click="Register_Click"/>
+     </StackPanel>
+    </StackPanel>
+   </ScrollViewer>
+  </Border>
+  <Border Grid.Row="2" Style="{StaticResource CommandBar}">
+   <DockPanel>
+    <Button x:Name="ApplyButton" DockPanel.Dock="Right" Content="应用颜色" Style="{StaticResource PrimaryButton}" MinWidth="148" Margin="12,0,0,0"
+            Click="Apply_Click" IsEnabled="False"/>
+    <local:NoticeLine x:Name="Status" VerticalAlignment="Center" Visibility="Collapsed">
+     <local:NoticeLine.ContentTemplate>
+      <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" MaxHeight="48" TextTrimming="CharacterEllipsis"/></DataTemplate>
+     </local:NoticeLine.ContentTemplate>
+    </local:NoticeLine>
+   </DockPanel>
+  </Border>
+ </Grid>
+</Window>

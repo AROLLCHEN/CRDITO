@@ -526,6 +526,11 @@ public sealed class ImportJobQueueTests : IDisposable
         public bool ContainsPlacement(string schematic, string pcb, string symbol, string footprint, string? sourceHash) =>
             File.Exists(schematic) && File.Exists(pcb);
 
+        public Task<UnifiedAltiumLibraryPaths> MergeIntoAsync(UnifiedAltiumLibraryPaths target,
+            string incomingSchematicLibraryPath, string incomingPcbLibraryPath, bool replaceExisting,
+            CancellationToken cancellationToken = default, LibrarySelection? selection = null) =>
+            throw new NotSupportedException();
+
         public async Task<UnifiedAltiumLibraryPaths> MergeAsync(
             string libraryDirectory,
             string incomingSchematicLibraryPath,

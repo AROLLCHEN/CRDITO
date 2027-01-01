@@ -174,8 +174,8 @@ public partial class FilterWindow
             foreach(var (group,values) in Common) Group(group,values);
         else Group(_dimension,_directoryOptions);
         DirectoryStatusLine.Kind = count == 0 ? NoticeKind.Warning : NoticeKind.Info;
-        DirectoryStatus.Text=count==0 ? "没有找到匹配项，试试其他分类、品牌或封装。" :
-            $"共 {count:N0} 项    ·    选择一项后可继续按参数筛选";
+        DirectoryStatus.Text=count==0 ? "没有匹配项" :
+            $"共 {count:N0} 项";
         if(_dimension!=null && count>DirectoryPageSize)
         {
             var last=(count-1)/DirectoryPageSize;
@@ -204,7 +204,7 @@ public partial class FilterWindow
             if (!HasTarget())
             {
                 DirectoryStatusLine.Kind = NoticeKind.Warning;
-                DirectoryStatus.Text="当前范围没有可用器件，请更换范围或检查主界面的库存和模型选项。";
+                DirectoryStatus.Text="当前范围没有可用器件";
                 return;
             }
             Scope=draft;

@@ -64,32 +64,9 @@ dotnet publish (Join-Path $workspaceRoot 'src\Lcsc2Ad.App\Lcsc2Ad.App.csproj') `
     -p:DebugType=None -p:DebugSymbols=false
 if ($LASTEXITCODE -ne 0) { throw 'Application publish failed.' }
 Assert-FileExists -Path (Join-Path $appOutput 'Lcsc2Ad.App.exe')
-Assert-FileExists -Path (Join-Path $appOutput 'crdito-pcb.exe')
-Assert-FileExists -Path (Join-Path $appOutput 'licenses\npnp310.txt')
+Assert-FileExists -Path (Join-Path $appOutput 'Lcsc2Ad.Providers.Models.dll')
 Assert-FileExists -Path (Join-Path $appOutput 'hostfxr.dll')
 Assert-FileExists -Path (Join-Path $appOutput 'coreclr.dll')
-
-# The direct Altium library exporter is a native Rust helper.  Keep this copy
-# explicit so a self-contained publish and the resulting installer always ship
-# the exact backend selected by NpnpDirectLibraryExporter at runtime.
-$npnpSource = Join-Path $workspaceRoot 'external\npnp\target\release\npnp.exe'
-$npnpDestination = Join-Path $appOutput 'npnp.exe'
-if (Test-Path -LiteralPath (Join-Path $workspaceRoot 'external\npnp\Cargo.toml')) {
-    $cargo = Get-Command cargo -ErrorAction SilentlyContinue
-    if (-not $cargo) {
-        throw 'Rust cargo was not found and the npnp backend must be built.'
-    }
-
-    & $cargo.Source build `
-        --release --locked --bin npnp `
-        --manifest-path (Join-Path $workspaceRoot 'external\npnp\Cargo.toml')
-    if ($LASTEXITCODE -ne 0) { throw 'npnp release build failed.' }
-}
-Assert-FileExists -Path $npnpSource
-Copy-Item -LiteralPath $npnpSource -Destination $npnpDestination -Force
-if (-not (Test-Path -LiteralPath $npnpDestination -PathType Leaf)) {
-    throw 'npnp backend was not included in the application publish output.'
-}
 
 $native = Join-Path $appOutput 'runtimes\win-x64\native'
 Assert-FileExists -Path (Join-Path $native 'OCCSTKXSBase.dll')
@@ -106,8 +83,6 @@ if ($LASTEXITCODE -ne 0) { throw 'BridgeHost publish failed.' }
 Assert-FileExists -Path (Join-Path $bridgeOutput 'Lcsc2Ad.BridgeHost.exe')
 Assert-FileExists -Path (Join-Path $bridgeOutput 'hostfxr.dll')
 Assert-FileExists -Path (Join-Path $bridgeOutput 'coreclr.dll')
-Copy-Item -LiteralPath $npnpSource -Destination (Join-Path $bridgeOutput 'npnp.exe') -Force
-Assert-FileExists -Path (Join-Path $bridgeOutput 'npnp.exe')
 
 dotnet build (Join-Path $workspaceRoot 'altium\LCSC2ADPlacementExtension\LCSC2ADPlacementExtension.csproj') `
     --configuration $Configuration

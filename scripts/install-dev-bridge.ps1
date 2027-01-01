@@ -14,8 +14,6 @@ dotnet publish (Join-Path $workspaceRoot 'src\Lcsc2Ad.BridgeHost\Lcsc2Ad.BridgeH
     --self-contained true `
     --output $bridgeTarget `
     -p:PublishReadyToRun=true
-Copy-Item -LiteralPath (Join-Path $workspaceRoot 'external\npnp\target\release\npnp.exe') `
-    -Destination (Join-Path $bridgeTarget 'npnp.exe') -Force
 
 Copy-Item -LiteralPath (Join-Path $workspaceRoot 'altium\LCSC2ADBridge\LCSC2ADBridge.PrjScr') -Destination $bridgeTarget -Force
 Copy-Item -LiteralPath (Join-Path $workspaceRoot 'altium\LCSC2ADBridge\LCSC2ADBridge.pas') -Destination $bridgeTarget -Force

@@ -1,11 +1,16 @@
-# CRDITO Capture placement bridge v4. Request fields are data, never Tcl source.
+# CRDITO Capture placement bridge v9. Request fields are data, never Tcl source.
 namespace eval ::crditoPlacement {
     variable timer
     if {[info exists timer]} {after cancel $timer}
+    variable watchdog
+    if {[info exists watchdog]} {after cancel $watchdog}
+    variable polling 0
     variable root [file join $::env(LOCALAPPDATA) LCSC2AD capture [pid]]
-    variable session "[pid]-[clock clicks]-chain4-units2"
+    variable session "[pid]-[clock clicks]-recover1-insert1-singlepkg1-safeunits1-local1-chain4-units2"
     variable last 0
     variable sequence {}
+    variable single {}
+    variable inserted {}
     variable unitCache {}
     variable nativeBusy 0
 }
@@ -40,6 +45,14 @@ proc ::crditoPlacement::devices {lib name} {
         for {set d [$it NextDevice $st]} {$d ne "NULL"} {set d [$it NextDevice $st]} {
             $d GetDesignator $value
             lappend units [::DboTclHelper_sGetConstCharPtr $value]
+        }
+        if {[llength $units] > 1} {
+            foreach unit $units {
+                if {[string trim $unit] eq ""} {error INVALID_UNIT_DESIGNATORS}
+                ::DboTclHelper_sSetCString $value $unit
+                set resolved [$pkg GetDevice $value $st]
+                if {$resolved in {{} NULL 0} || [$st Failed]} {error INVALID_UNIT_DESIGNATORS}
+            }
         }
     } finally {
         if {[info exists it]} {
@@ -98,6 +111,39 @@ proc ::crditoPlacement::instances {page {before {}}} {
     }
 }
 
+# Keep a bounded set of confirmed request IDs. A second placement must not
+# erase the first receipt before the desktop has read it.
+proc ::crditoPlacement::confirm {id} {
+    variable root
+    variable inserted
+    if {$id in $inserted} {return}
+    set next [lrange [linsert $inserted 0 $id] 0 31]
+    writeRecord [file join $root inserted] [join $next "\n"]
+    set inserted $next
+}
+
+# PlaceNew can return while the symbol is still attached to the cursor.
+# Passively check the page without ending or driving the native command.
+proc ::crditoPlacement::checkSingle {} {
+    variable single
+    if {$single eq ""} {return}
+    foreach key {page id lib name snapshot deadline} {set $key [dict get $single $key]}
+    if {[clock seconds] >= $deadline || [::GetActivePage] ne $page} {set single {}; return}
+    set st [::DboState]
+    try {set count [$page GetPartInstCount $st]} finally {$st -delete}
+    if {$count == [dict get $snapshot count]} {return}
+    set now [instances $page $snapshot]
+    foreach item [dict get $now added] {
+        lassign $item actual device reference source
+        if {[string equal -nocase $name $actual] &&
+            ($source eq "" || [string equal -nocase [file normalize $source] [file normalize $lib]])} {
+            confirm $id
+            break
+        }
+    }
+    set single {}
+}
+
 proc ::crditoPlacement::traceUnit {event} {
     variable sequence
     variable root
@@ -140,6 +186,7 @@ proc ::crditoPlacement::mountCurrent {unit} {
     variable sequence
     variable root
     variable nativeBusy
+    if {[string trim $unit] eq ""} {error INVALID_UNIT_DESIGNATORS}
     if {![stillActive]} {return}
     foreach key {id lib name ref page} {set $key [dict get $sequence $key]}
     if {![catch {$page IsObjLocked} locked] && $locked eq "1"} {error PAGE_LOCKED}
@@ -204,6 +251,10 @@ proc ::crditoPlacement::stillActive {} {
 # repeat loop. Do not bind a global mouse handler or unregister other add-ins.
 proc ::crditoPlacement::needsCommand {command} {
     variable sequence
+    variable last
+    # A cancelled timer cannot repair itself. Re-arm on the next schematic
+    # event as well, without doing any placement or Dbo work in this predicate.
+    if {[clock seconds] - $last > 3} {catch {ensureTick}}
     return [expr {$command in {OnLButtonDown OnLButtonUp OnRButtonUp} && $sequence ne "" &&
         [dict get $sequence phase] eq "watching"}]
 }
@@ -266,6 +317,7 @@ proc ::crditoPlacement::advance {} {
         return
     }
     traceUnit confirmed
+    catch {confirm $id}
     dict set sequence phase releasing
     if {$ref eq ""} {set ref $reference}
     set units [lrange $units 1 end]
@@ -278,7 +330,54 @@ proc ::crditoPlacement::advance {} {
     scheduleMount
 }
 
-proc ::crditoPlacement::place {lib name id start} {
+# The session that owns an open library is the only safe writer. Never close a
+# user's library, save pending edits, or overwrite a name that already exists.
+proc ::crditoPlacement::appendOpen {lib name staged} {
+    variable unitCache
+    if {[file tail $staged] ne "result.olb" ||
+        ![string match "crdito-olb-*" [file tail [file dirname $staged]]] ||
+        ![string equal -nocase [file normalize [file dirname [file dirname $staged]]] [file normalize $::env(TEMP)]] ||
+        ![file isfile $staged] || ![file isfile $lib] ||
+        ![string equal -nocase [file extension $lib] ".olb"]} {error INVALID_LIBRARY}
+    set db $::DboSession_s_pDboSession
+    DboSession -this $db
+    set st [DboState]
+    set srcPath [DboTclHelper_sMakeCString [file normalize $staged]]
+    set dstPath [DboTclHelper_sMakeCString [file normalize $lib]]
+    set label [DboTclHelper_sMakeCString $name]
+    try {
+        set dst [$db GetOpenLib $dstPath $st]
+        if {$dst in {NULL 0 {}} || [$st Failed]} {error LIBRARY_BUSY}
+        if {[$dst IsModified $st] || [$st Failed]} {error LIBRARY_DIRTY}
+        set check [DboState]
+        try {
+            if {[$dst GetPackage $label $check] ni {NULL 0 {}}} {error SYMBOL_EXISTS}
+        } finally {$check -delete}
+        set src [$db GetLib $srcPath $st]
+        if {$src in {NULL 0 {}} || [$st Failed]} {error INVALID_LIBRARY}
+        set part [$src GetPackage $label $st]
+        if {$part in {NULL 0 {}} || [$st Failed]} {error INVALID_PART}
+        set added [$dst CopyPackageAll $part $label $st]
+        if {$added in {NULL 0 {}} || [$st Failed]} {error LIBRARY_ADD_FAILED}
+        # Marking the entire library for save advances every package timestamp
+        # and makes unchanged parts appear newer than the design cache.
+        set marked [$dst SavePackageAll $added]
+        try {
+            if {[$marked Failed]} {error LIBRARY_SAVE_FAILED}
+        } finally {$marked -delete}
+        set saved [$db SaveLib $dst]
+        try {
+            if {[$saved Failed] || [$dst IsModified $st]} {error LIBRARY_SAVE_FAILED}
+        } finally {$saved -delete}
+        set unitCache {}
+    } finally {
+        if {[info exists src] && $src ni {NULL 0 {}}} {catch {$db RemoveLib $src}}
+        foreach buf [list $srcPath $dstPath $label] {DboTclHelper_sDeleteCString $buf}
+        $st -delete
+    }
+}
+
+proc ::crditoPlacement::place {lib name id start {staged ""} {design ""}} {
     variable sequence
     if {![file isfile $lib] || ![string equal -nocase [file extension $lib] ".olb"] ||
         [file pathtype $lib] ne "absolute" || $name eq ""} {error INVALID_PART}
@@ -293,7 +392,19 @@ proc ::crditoPlacement::place {lib name id start} {
         error PAGE_LOCKED
     }
     if {![catch {$page IsObjLocked} locked] && $locked eq "1"} {error PAGE_LOCKED}
+    if {$design ne "" && ![string equal -nocase [file normalize $design] [file normalize [designPath]]]} {error DESIGN_CHANGED}
+    if {$staged ne ""} {appendOpen $lib $name $staged}
     set units [devices $lib $name]
+    # A single device is normally unlettered. Multi-device packages must
+    # identify every device before the first native placement is scheduled.
+    if {[llength $units] > 1} {
+        set seen {}
+        foreach unit $units {
+            set key [string toupper [string trim $unit]]
+            if {$key eq "" || [dict exists $seen $key]} {error INVALID_UNIT_DESIGNATORS}
+            dict set seen $key 1
+        }
+    }
     if {$start < 1 || $start > [llength $units]} {error UNIT_NOT_FOUND}
     catch {::EndPlace}
     catch {::UnSelectAll}
@@ -310,11 +421,15 @@ proc ::crditoPlacement::place {lib name id start} {
         return "STARTED\nMULTI"
     }
     if {![llength [info commands ::PlaceNew]]} {error NO_PLACE_NEW}
+    variable single
+    set snapshot [instances $page]
     if {[catch {::PlaceNew $lib $name 0} result]} {
         if {![regexp -nocase {wrong # args|wrong number of arguments} $result]} {error $result}
         set result [::PlaceNew $lib $name]
     }
     if {[string is boolean -strict $result] && !$result} {return CANCELLED}
+    set single [dict create id $id page $page lib $lib name $name snapshot $snapshot deadline [expr {[clock seconds]+180}]]
+    catch {checkSingle}
     return STARTED
 }
 
@@ -335,20 +450,22 @@ proc ::crditoPlacement::designPath {} {
 proc ::crditoPlacement::poll {} {
     variable root
     variable session
+    variable single
     variable last
     set now [clock seconds]
     if {$now != $last} {
         file mkdir $root
-        writeRecord [file join $root ready] $session
         set design ""
         catch {set design [designPath]}
         variable previousDesign
-        if {![info exists previousDesign] || $previousDesign ne $design} {
+        if {![info exists previousDesign] || $previousDesign ne $design || ![file exists [file join $root design]]} {
             writeRecord [file join $root design] $design
             set previousDesign $design
         }
+        writeRecord [file join $root ready] $session
         set last $now
     }
+    if {$single ne "" && [catch {checkSingle}]} {set single {}}
     set pending [file join $root request]
     if {![file exists $pending]} {
         if {[catch {advance} err]} {finish "ERROR $err"}
@@ -361,21 +478,43 @@ proc ::crditoPlacement::poll {} {
     set fields [split [read $f 32768] "\n"]
     close $f
     file delete $claimed
-    if {[llength $fields] ni {5 6}} {return}
-    lassign $fields target id expiry path name start
+    if {[llength $fields] ni {5 6 8}} {return}
+    lassign $fields target id expiry path name start staged design
     if {[llength $fields] == 5} {set start 1}
     if {![regexp {^[1-9][0-9]{0,4}$} $start]} {return}
     if {$target ne $session || ![regexp {^[0-9a-f]{32}$} $id] ||
         ![string is wideinteger -strict $expiry] || $expiry < $now || $expiry > $now + 10} {return}
+    set single {}
     finish STOPPED
-    if {[catch {place $path $name $id $start} status]} {set status "ERROR $status"}
+    if {[catch {place $path $name $id $start $staged $design} status]} {set status "ERROR $status"}
     writeRecord [file join $root response] "$id\n$status"
+}
+
+proc ::crditoPlacement::ensureTick {} {
+    variable timer
+    variable watchdog
+    if {![info exists timer] || [catch {after info $timer}]} {
+        set timer [after 100 ::crditoPlacement::tick]
+    }
+    if {![info exists watchdog] || [catch {after info $watchdog}]} {
+        set watchdog [after 2000 ::crditoPlacement::ensureTick]
+    }
 }
 
 proc ::crditoPlacement::tick {} {
     variable timer
-    catch {poll}
+    variable root
+    variable polling
+    # A native command can pump a nested Tcl loop. Keep a single timer armed,
+    # but never consume another request while a previous poll is on the stack.
     set timer [after 100 ::crditoPlacement::tick]
+    if {$polling} {return}
+    set polling 1
+    try {
+        if {[catch {poll} err]} {
+            catch {writeRecord [file join $root last-poll-error.log] "[clock seconds] $err"}
+        }
+    } finally {set polling 0}
 }
 if {[llength [info commands ::PlaceNew]] || [info exists ::DboSession_s_pDboSession]} {
     if {[llength [info commands ::RegisterAction]] && ![info exists ::crditoPlacement::listening]} {
@@ -384,5 +523,5 @@ if {[llength [info commands ::PlaceNew]] || [info exists ::DboSession_s_pDboSess
             set ::crditoPlacement::listening 1
         }
     }
-    set ::crditoPlacement::timer [after 300 ::crditoPlacement::tick]
+    ::crditoPlacement::ensureTick
 }

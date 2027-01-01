@@ -30,47 +30,17 @@ namespace Lcsc2Ad.App;
 
 public partial class MainWindow
 {
-    private bool IsQuadView => QuadViewToggle.IsChecked == true;
-
     private GpuPreviewSurface ActiveSymbolCanvas => _interfaceMode == InterfaceMode.Compact
         ? CompactSymbolCanvas
-        : IsQuadView ? QuadSymbolCanvas : SymbolCanvas;
+        : QuadSymbolCanvas;
 
     private GpuPreviewSurface ActiveFootprintCanvas => _interfaceMode == InterfaceMode.Compact
         ? CompactFootprintCanvas
-        : IsQuadView ? QuadFootprintCanvas : FootprintCanvas;
+        : QuadFootprintCanvas;
 
     private OpenGlModelPreviewHost ActiveThreeDPreview => _interfaceMode == InterfaceMode.Compact
         ? CompactThreeDPreview
-        : IsQuadView ? QuadThreeDPreview : ThreeDPreview;
-
-    private async void QuadViewToggle_OnChanged(object sender, RoutedEventArgs e)
-    {
-        if (!IsQuadView)
-        {
-            InspectToggle.IsChecked = false;
-            FocusPane(null);
-        }
-        PreviewTabs.Visibility = IsQuadView ? Visibility.Collapsed : Visibility.Visible;
-        QuadViewPanel.Visibility = IsQuadView ? Visibility.Visible : Visibility.Collapsed;
-        _cachedSymbolCanvas = null;
-        _cachedFootprintCanvas = null;
-        DrawPreviews();
-        QueuePreviewRedrawAfterLayout();
-        await DrawThreeDPreviewAsync();
-        TopQuadViewMenuItem.IsChecked = IsQuadView;
-        ScheduleUserInterfacePreferenceSave();
-    }
-
-    private void PreviewTabs_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (ReferenceEquals(e.Source, PreviewTabs))
-        {
-            QueuePreviewRedrawAfterLayout();
-            if (IsLoaded) _ = DrawThreeDPreviewAsync();
-            ScheduleUserInterfacePreferenceSave();
-        }
-    }
+        : QuadThreeDPreview;
 
     private async void CompactPreviewTabs_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -159,7 +129,6 @@ public partial class MainWindow
         _syncingFootprintDimensionToggles = true;
         try
         {
-            FootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             QuadFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             CompactFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             TopFootprintDimensionsMenuItem.IsChecked = _showFootprintDimensions;
@@ -560,12 +529,11 @@ public partial class MainWindow
     private PreviewViewState PreviewStateFor(GpuPreviewSurface canvas) =>
         ReferenceEquals(canvas, CompactSymbolCanvas) ? _compactSymbolPreview :
         ReferenceEquals(canvas, CompactFootprintCanvas) ? _compactFootprintPreview :
-        ReferenceEquals(canvas, SymbolCanvas) || ReferenceEquals(canvas, QuadSymbolCanvas)
+        ReferenceEquals(canvas, QuadSymbolCanvas)
             ? _symbolPreview
             : _footprintPreview;
 
     private bool IsFootprintCanvas(GpuPreviewSurface canvas) =>
-        ReferenceEquals(canvas, FootprintCanvas) ||
         ReferenceEquals(canvas, QuadFootprintCanvas) ||
         ReferenceEquals(canvas, CompactFootprintCanvas);
 }

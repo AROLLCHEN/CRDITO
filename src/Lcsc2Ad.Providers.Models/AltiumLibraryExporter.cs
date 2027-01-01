@@ -239,12 +239,26 @@ public static class AltiumLibraryExporter
 
     private static void WriteSchematicLibrary(ComponentRecord source, string path)
     {
-        var symbol = source.Symbol!;
+        var library = new SchLibrary();
+        var component = BuildSymbol(source.Symbol!, source.ManufacturerPartNumber, source.Description ?? source.Name);
+        library.Add(component);
+        using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            new SchLibWriter().Write(library, output);
+        AltiumNativeFields.Symbol(path, component, null, "");
+    }
+
+    // The neutral parser uses 100 µm when the source does not specify a stroke.
+    // Use the fine AD body outline in this case, preserving custom widths.
+    private static long BodyWidth(long widthUm) => widthUm == 100 ? 25 : widthUm;
+
+    internal static SchComponent BuildSymbol(SymbolModel symbol, string name, string description,
+        AltiumSchematicDisplayOptions? display = null)
+    {
         var component = new SchComponent
         {
-            Name = source.ManufacturerPartNumber,
-            LibReference = source.ManufacturerPartNumber,
-            Description = source.Description ?? source.Name,
+            Name = name,
+            LibReference = name,
+            Description = description,
             ShowHiddenPins = true,
             PartCount = symbol.UnitCount,
             AllPinCount = symbol.Pins.Count
@@ -264,8 +278,9 @@ public static class AltiumLibraryExporter
                 Length = ToCoord(pin.LengthUm),
                 Orientation = ToAltiumOrientation(Opposite(pin.Orientation)),
                 ElectricalType = ToAltiumElectricalType(pin.ElectricalType),
-                ShowName = true,
-                ShowDesignator = true,
+                ShowName = display?.ShowPinNames ?? true,
+                ShowDesignator = display?.ShowPinNumbers ?? true,
+                Color = 0,
                 IsHidden = !pin.IsVisible,
                 OwnerPartId = pin.UnitIndex,
                 OwnerPartDisplayMode = 0
@@ -280,6 +295,7 @@ public static class AltiumLibraryExporter
                 Start = ToCoordPoint(line.Start),
                 End = ToCoordPoint(line.End),
                 Width = ToCoord(Math.Max(1, line.WidthUm)),
+                Color = 0x82381A,
                 OwnerPartId = line.UnitIndex,
                 OwnerPartDisplayMode = 0
             });
@@ -291,26 +307,32 @@ public static class AltiumLibraryExporter
             {
                 Corner1 = ToCoordPoint(rectangle.TopLeft),
                 Corner2 = ToCoordPoint(rectangle.BottomRight),
-                LineWidth = ToCoord(Math.Max(1, rectangle.WidthUm)),
+                LineWidth = ToCoord(Math.Max(1, BodyWidth(rectangle.WidthUm))),
+                Color = 0x000080, IsFilled = true, FillColor = 0xB0FFFF,
                 OwnerPartId = rectangle.UnitIndex,
                 OwnerPartDisplayMode = 0
             });
         }
 
-        var library = new SchLibrary();
-        library.Add(component);
-        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        new SchLibWriter().Write(library, output);
+        return component;
     }
 
     private static void WritePcbLibrary(ComponentRecord source, string path)
     {
-        var footprint = source.Footprint!;
+        var library = new PcbLibrary();
+        library.Add(BuildFootprint(source.Footprint!, source.PackageName ?? source.SourcePartId, source.Description ?? source.Name));
+        using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            new PcbLibWriter().Write(library, output);
+        Lcsc2Ad.Altium.NativeAltiumStorage.FinalizePcbLibrary(path);
+    }
+
+    internal static PcbComponent BuildFootprint(FootprintModel footprint, string name, string description, string? rows = null)
+    {
         var component = new PcbComponent
         {
-            Name = source.PackageName ?? source.SourcePartId,
-            Pattern = source.PackageName ?? source.SourcePartId,
-            Description = source.Description ?? source.Name
+            Name = name,
+            Pattern = name,
+            Description = description
         };
 
         foreach (var sourcePad in footprint.Pads)
@@ -361,7 +383,15 @@ public static class AltiumLibraryExporter
                 }
             }
 
+            if (sourcePad.HasCustomGeometry)
+                AddCustomCopper(component, sourcePad, pad, footprint.Origin);
             component.AddPad(pad);
+        }
+
+        if (rows != null)
+        {
+            AltiumBoardGraphics.Apply(component, footprint, rows);
+            return component;
         }
 
         foreach (var sourceLine in footprint.SilkScreen)
@@ -375,10 +405,33 @@ public static class AltiumLibraryExporter
             });
         }
 
-        var library = new PcbLibrary();
-        library.Add(component);
-        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        new PcbLibWriter().Write(library, output);
+        return component;
+    }
+
+    private static void AddCustomCopper(PcbComponent board, PadModel source, PcbPad anchor, PointUm origin)
+    {
+        if (source.CustomOutline is not { Count: >= 3 } path)
+            throw new InvalidDataException($"焊盘 {source.Number} 缺少异形轮廓，请重新获取封装源。");
+        // EasyEDA POLY already carries board-space points, including placement.
+        // The pad's rotation must not be applied a second time to this outline.
+        var vertices = path.Select(p => ToCoordPoint(Subtract(p, origin))).ToArray();
+        if (vertices.Distinct().Count() < 3)
+            throw new InvalidDataException($"焊盘 {source.Number} 轮廓无效。");
+        // Avoid manufacturing the entire bounding rectangle. Keep one electrical
+        // anchor and bind the polygon to that pad in the library's primitive list.
+        var diameter = ToCoord(Math.Max(1, Math.Min(source.Size.Width, source.Size.Height) / 100));
+        if (anchor.HoleSize.ToRaw() > 0) diameter = anchor.HoleSize;
+        else anchor.Rotation = 0;
+        anchor.SizeTop = anchor.SizeMiddle = anchor.SizeBottom = new CoordPoint(diameter, diameter);
+        anchor.ShapeTop = anchor.ShapeMiddle = anchor.ShapeBottom = AltiumPadShape.Round;
+        var copper = new PcbRegion
+        {
+            Layer = anchor.Layer, IsElectricalPrim = true, PadIndex = board.Pads.Count,
+            ObjectKind = "Region", TotalVertexCount = vertices.Length,
+            V7LayerName = anchor.Layer switch { 1 => "TOP", 32 => "BOTTOM", _ => "MULTILAYER" }
+        };
+        copper.SetOutline(vertices);
+        board.AddRegion(copper);
     }
 
     internal static object ValidateWrittenLibraries(
@@ -541,7 +594,7 @@ public static class AltiumLibraryExporter
             var read = rectangles[index];
             RequirePoint(source.TopLeft, read.Corner1, $"原理图矩形 {index + 1} 第一角");
             RequirePoint(source.BottomRight, read.Corner2, $"原理图矩形 {index + 1} 第二角");
-            RequireSchematicLineWidth(source.WidthUm, read.LineWidth.ToMm(), $"原理图矩形 {index + 1} 线宽");
+            RequireSchematicLineWidth(BodyWidth(source.WidthUm), read.LineWidth.ToMm(), $"原理图矩形 {index + 1} 线宽");
             RequireEqual(source.UnitIndex, read.OwnerPartId, $"原理图矩形 {index + 1} 单元编号");
         }
     }
@@ -599,9 +652,7 @@ public static class AltiumLibraryExporter
     {
         var number = DisplayNumber(expected.Number);
         var projected = AltiumPadProjection.From(footprint, expected);
-        // EasyEDA POLY pads are retained by NPNP from the original source. The
-        // neutral model stores only their bounding box, so primitive shape fields
-        // cannot be compared with the custom-pad representation read from PcbLib.
+        // An irregular region has its own outline and an electrical anchor.
         if (expected.HasCustomGeometry)
         {
             ValidateCustomPad(projected, actual, number);

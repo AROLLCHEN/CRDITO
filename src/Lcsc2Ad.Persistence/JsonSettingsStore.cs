@@ -60,6 +60,12 @@ public sealed class JsonSettingsStore
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            if (File.Exists(_settingsPath) && !File.Exists(_settingsPath+".before-versions") && settings.SchemaVersion>=6)
+            {
+                using var old = JsonDocument.Parse(await File.ReadAllBytesAsync(_settingsPath,cancellationToken).ConfigureAwait(false));
+                if (!old.RootElement.TryGetProperty("schemaVersion",out var version) || version.GetInt32()<6)
+                    File.Copy(_settingsPath,_settingsPath+".before-versions");
+            }
             File.Move(tempPath, _settingsPath, overwrite: true);
         }
         finally

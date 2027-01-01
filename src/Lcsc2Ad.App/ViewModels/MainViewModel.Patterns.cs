@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using Lcsc2Ad.Ipc;
+using Lcsc2Ad.Persistence;
 using Lcsc2Ad.Providers.Models;
 
 namespace Lcsc2Ad.App.ViewModels;
@@ -8,34 +9,50 @@ namespace Lcsc2Ad.App.ViewModels;
 public sealed record PlacementPatternOption(string Name, string? File, bool Custom = false)
 {
     public bool Automatic => File == null && !Custom;
-    public string Hint => Custom ? "优先使用工程库同名封装，不存在时用原封装新建" :
-        File == null ? "自动匹配工程中的等效封装，否则使用原封装" : Name + "\n" + File;
 }
 
 public sealed partial class MainViewModel
 {
     private string? _projectCaptureFolder;
-    public string CaptureFolder => _settings.CapturePatternFolder ?? _projectCaptureFolder ?? CaptureFootprints.DefaultFolder;
-    internal bool FollowCaptureProject => _settings.CapturePatternFolder == null;
-    internal void RefreshCaptureFolder()
+    internal string? CaptureDesign { get; private set; }
+    private ProjectLibraries CaptureProfile => ProjectLibraries.Resolve(_settings.Projects, CaptureDesign,LocalLibraryPath,true);
+    private ProjectLibraries AdProfile => ProjectLibraries.Resolve(_settings.Projects, ActiveAdProject,LocalLibraryPath,false);
+    internal string? CurrentProject => CadenceMode ? CaptureDesign : ActiveAdProject;
+    internal UnifiedAltiumLibraryPaths AdTarget => new(AdProfile.Schematic!,AdProfile.Pcb!);
+    private string? _manualCaptureSource;
+    private string? CaptureSource => CaptureDesign == null ? _manualCaptureSource : CaptureProfile.PatternSource;
+    public string CaptureFolder => CaptureSource ?? CaptureDestination;
+    internal string CaptureDestination => CaptureProfile.CaptureOutput!;
+    internal bool FollowCaptureProject => CaptureSource == null;
+    internal void RefreshCaptureFolder(bool preparingPlacement = false)
     {
-        if (!CadenceMode || _buildingJob) return;
-        var next = CapturePlacement.ProjectFolder(out var connected);
+        if (!CadenceMode || (_buildingJob && !preparingPlacement)) return;
+        var next = CapturePlacement.ProjectFolder(out var connected, out var design);
         if (_captureReady != connected)
         {
             _captureReady = connected;
             NotifyMode();
         }
-        if (!FollowCaptureProject || string.Equals(next,_projectCaptureFolder,StringComparison.OrdinalIgnoreCase)) return;
+        if (string.Equals(design,CaptureDesign,StringComparison.OrdinalIgnoreCase) && next == _projectCaptureFolder) return;
+        CaptureDesign = design;
+        _lastCaptureLibrary = null;
+        OnPropertyChanged(nameof(CurrentProject));
         _projectCaptureFolder = next;
         ClearCaptureChoice();
+        if (design!=null && !Exporting && Directory.Exists(CaptureDestination))
+        {
+            try { CadenceSearchPaths.Ensure(CapturePlacement.Connect().Bin,CaptureDestination); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+            { StatusMessage="封装路径尚未切换，"+e.Message; }
+        }
     }
     public string? PatternSource => CadenceMode ? CaptureFolder : PlacementLibraryFile;
 
     internal async Task SetCaptureFolderAsync(string? folder)
     {
-        _settings = _settings with { CapturePatternFolder = folder };
-        _projectCaptureFolder = folder == null ? CapturePlacement.ProjectFolder(out _) : null;
+        if (CaptureDesign != null)
+            SetProject(CurrentProfile with { PatternSource = folder });
+        else _manualCaptureSource = folder;
         ClearCaptureChoice();
         await SaveSettingsSafelyAsync();
     }
@@ -52,10 +69,10 @@ public sealed partial class MainViewModel
     private int _patternRevision;
     private (string? File, long Stamp, long Length) _loadedPatternFile;
     public string? PlacementLibraryFile { get; private set; }
-    internal IEnumerable<string> LinkedPcbLibraries => LinkedLibraries
+    internal IEnumerable<string> LinkedPcbLibraries => VisibleLibraries
         .Where(file => string.Equals(Path.GetExtension(file), ".PcbLib", StringComparison.OrdinalIgnoreCase));
 
-    internal bool FollowProjectLibrary => !_settings.PinPlacementLibrary;
+    internal bool FollowProjectLibrary => AdProfile.PatternSource == null;
     internal string? ActiveAdProject { get; private set; }
     private DateTime _nextLibraryCheck;
 
@@ -65,10 +82,9 @@ public sealed partial class MainViewModel
         _nextLibraryCheck = DateTime.UtcNow.AddSeconds(3);
         var projectChanged = ActiveAdProject != project;
         ActiveAdProject = project;
-        if (projectChanged && PlacementPattern?.Custom == true) OnPropertyChanged(nameof(PlacementPattern));
-        var preferred = FollowProjectLibrary
-            ? AltiumPlacementExtensionHeartbeat.ProjectFootprintLibrary(project) : _settings.PlacementLibraryFile;
-        if (string.Equals(preferred, PlacementLibraryFile, StringComparison.OrdinalIgnoreCase)) return;
+        if (projectChanged) OnPropertyChanged(nameof(CurrentProject));
+        var preferred = AdProfile.PatternSource ?? AdProfile.Pcb;
+        if (!force && !projectChanged && string.Equals(preferred, PlacementLibraryFile, StringComparison.OrdinalIgnoreCase)) return;
         PlacementLibraryFile = preferred;
         _patternRevision++;
         _loadedPatternFile = default;
@@ -76,12 +92,13 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(PlacementLibraryFile));
         OnPropertyChanged(nameof(PatternSource));
         OnPropertyChanged(nameof(PlacementPatterns));
-        if (PlacementPattern?.File != null) ResetPlacementPattern();
+        if (projectChanged || force || PlacementPattern?.File != null) ResetPlacementPattern();
     }
 
     internal async Task FollowProjectLibraryAsync()
     {
-        _settings = _settings with { PinPlacementLibrary = false };
+        if (ActiveAdProject != null) SetProject(CurrentProfile with { PatternSource = null });
+        else _settings = _settings with { PinPlacementLibrary = false };
         AltiumPlacementExtensionHeartbeat.IsReadyForRunningAltium(_paths, out var project);
         UpdateProjectLibrary(project, true);
         await SaveSettingsSafelyAsync();
@@ -130,7 +147,7 @@ public sealed partial class MainViewModel
         var profiled = WithSchematicDisplayProfile(part, SchematicDisplay);
         try
         {
-            var published = await _jobQueue.FindPublishedLibrariesAsync(profiled);
+            var published = await _jobQueue.FindPublishedLibrariesAsync(profiled, targetLibraries: AdTarget);
             if (revision != _patternRevision || PlacementPattern?.Automatic != true) return;
             var name = published?.ResolvedFootprint ?? AltiumBridgeSerializer.GetFootprintName(part);
             if (name != PlacementPattern?.Name)
@@ -155,13 +172,9 @@ public sealed partial class MainViewModel
             if (CadenceMode)
             {
                 if (choice.Name.Length==0 || choice.Name.IndexOfAny(Path.GetInvalidFileNameChars())>=0) return null;
-                return choice with {File=Path.Combine(CaptureFolder,choice.Name+".psm")};
+                return choice with {File=Path.Combine(CaptureDestination,choice.Name+".psm")};
             }
-            var folder = ActiveAdProject is {Length:>0} project && Path.IsPathFullyQualified(project)
-                ? Path.GetDirectoryName(project) : null;
-            var target = folder==null ? _paths.UnifiedPcbLibrary :
-                Path.Combine(folder, NpnpUnifiedAltiumLibraryMerger.UnifiedLibraryName+".PcbLib");
-            return choice with {File=target};
+            return choice with {File=AdTarget.PcbLibraryPath};
         }
     }
 
@@ -201,7 +214,8 @@ public sealed partial class MainViewModel
         if (chosenFile != null)
         {
             PlacementLibraryFile = file;
-            _settings = _settings with { PlacementLibraryFile = file, PinPlacementLibrary = true };
+            if (ActiveAdProject != null) SetProject(CurrentProfile with { PatternSource = file });
+            else _settings = _settings with { PlacementLibraryFile = file, PinPlacementLibrary = true };
             OnPropertyChanged(nameof(PlacementLibraryFile));
             OnPropertyChanged(nameof(PatternSource));
             if (changed && PlacementPattern?.File != null) ResetPlacementPattern();

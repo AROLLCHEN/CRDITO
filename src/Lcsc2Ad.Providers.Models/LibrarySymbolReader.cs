@@ -29,9 +29,6 @@ internal sealed class LibrarySymbolReader
     private void Line(int part,params AltiumPreviewPoint[] points) =>
         _lines.Add(new() { Part=part, Points=points, ColorBgr=Ink, LineWidth=1 });
 
-    private void Rect(int part,AltiumPreviewPoint a,AltiumPreviewPoint b) =>
-        _rects.Add(new(){ Part=part, Corner1=a, Corner2=b, ColorBgr=Ink, LineWidth=1, Filled=true, FillColorBgr=0xDCF8FF });
-
     // OriginalCircuit 2.0 alpha reads SchLib polyline vertices at 1/100 scale
     // and discards the fractional coordinates. Recover them from the read-only
     // symbol stream, leaving the library reader in charge of the other shapes.
@@ -74,7 +71,7 @@ internal sealed class LibrarySymbolReader
             {
                 Part=p.OwnerPartId, Location=Point(p.Location), Length=p.Length.ToRaw(),
                 Name=p.Name ?? "", Designator=p.Designator ?? "",
-                ShowName=p.ShowName, ShowDesignator=p.ShowDesignator, ColorBgr=Ink,
+                ShowName=p.ShowName, ShowDesignator=p.ShowDesignator, ColorBgr=p.Color,
                 Orientation=p.Orientation switch
                 {
                     OriginalCircuit.Eda.Enums.PinOrientation.Up=>1, OriginalCircuit.Eda.Enums.PinOrientation.Left=>2,
@@ -82,7 +79,8 @@ internal sealed class LibrarySymbolReader
                 }
             });
         foreach(var r in c.Rectangles.OfType<SchRectangle>().Where(r=>r.OwnerPartDisplayMode<=0))
-            s.Rect(r.OwnerPartId,Point(r.Corner1),Point(r.Corner2));
+            s._rects.Add(new() { Part=r.OwnerPartId, Corner1=Point(r.Corner1), Corner2=Point(r.Corner2),
+                ColorBgr=r.Color, LineWidth=1, Filled=r.IsFilled, FillColorBgr=r.FillColor });
         foreach(var l in c.Lines.OfType<SchLine>().Where(l=>l.OwnerPartDisplayMode<=0))
             s.Line(l.OwnerPartId,Point(l.Start),Point(l.End));
         var polylines = c.Polylines.OfType<SchPolyline>().ToArray();
@@ -113,13 +111,19 @@ internal sealed class LibrarySymbolReader
 
     public void CaptureUnit(XElement view,int unit, IEnumerable<XElement> numbers)
     {
+        // Match the Capture Legacy palette on the schematic preview's light
+        // canvas. Native libraries keep the theme-dependent color index 48.
+        var block = view.Element("Rect") != null;
+        const int bodyBlue = 0xFF0000;
+        const int pinRed = 0x0000FF;
+        const int fieldNavy = 0x800000;
         static long Raw(XElement d,string attribute) => (long?)d.Attribute(attribute)*100000 ?? 0;
         AltiumPreviewText? Field(string name,string element,string suffix)
         {
             var prop=view.Elements("SymbolDisplayProp").Elements("Defn").FirstOrDefault(p=>(string?)p.Attribute("name")==name);
             var value=(string?)view.Element(element)?.Element("Defn")?.Attribute("name");
             if(prop==null || string.IsNullOrEmpty(value))return null;
-            return new AltiumPreviewText{Text=value.TrimEnd('?')+suffix,ColorBgr=Ink,
+            return new AltiumPreviewText{Text=value.TrimEnd('?')+suffix,ColorBgr=block ? fieldNavy : Ink,
                 Location=new(Raw(prop,"locX"),-Raw(prop,"locY"))};
         }
         _sections[unit]=new(Field("Part Reference","Reference","?"),Field("Value","PartValue",""));
@@ -142,12 +146,16 @@ internal sealed class LibrarySymbolReader
                     var dy=-Raw(d,"hotptY")-y;
                     if (dx==0 && dy==0 && (string?)d.Attribute("visible")=="0") break;
                     _pins.Add(new(){Part=unit, Location=new(x,y), Length=Math.Max(Math.Abs(dx),Math.Abs(dy)),
-                        Orientation=(byte)(dx>0?0:dx<0?2:dy>0?1:3),ColorBgr=Ink,
+                        Orientation=(byte)(dx>0?0:dx<0?2:dy>0?1:3),ColorBgr=block ? pinRed : Ink,
                         Name=(string?)d.Attribute("name") ?? "",Designator=string.Join("/",mapping[(string?)d.Attribute("position")]),
                         ShowName=showNames,ShowDesignator=showNumbers});
                     break;
                 case "Line": Line(unit,a,b);break;
-                case "Rect": Rect(unit,a,b);break;
+                case "Rect":
+                    var solid = (int?)d.Attribute("fillStyle") == 0;
+                    _rects.Add(new() { Part=unit, Corner1=a, Corner2=b, ColorBgr=bodyBlue, LineWidth=1,
+                        Filled=solid, Transparent=!solid, FillColorBgr=bodyBlue });
+                    break;
                 case "Ellipse": _ellipses.Add(new(){Part=unit,Center=center,RadiusX=rx,RadiusY=ry,ColorBgr=Ink,LineWidth=1});break;
                 case "Arc":
                     double Angle(string end)=>Math.Atan2(-Raw(d,end+"Y")-center.Y,Raw(d,end+"X")-center.X)*180/Math.PI;

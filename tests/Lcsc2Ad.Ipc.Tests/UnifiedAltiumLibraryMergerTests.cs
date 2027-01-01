@@ -20,7 +20,7 @@ public sealed class UnifiedAltiumLibraryMergerTests
         {
             var first = AltiumLibraryExporter.Export(MockComponentFactory.CreateSoic8Ic(), firstDirectory);
             var second = AltiumLibraryExporter.Export(MockComponentFactory.CreateQfn32Ic(), secondDirectory);
-            var merger = new NpnpUnifiedAltiumLibraryMerger();
+            var merger = new UnifiedAltiumLibraryMerger();
             await merger.MergeAsync(
                 directory,
                 first.SchematicLibraryPath,
@@ -77,7 +77,7 @@ public sealed class UnifiedAltiumLibraryMergerTests
             var expectedBodies = footprintBefore.ComponentBodies.Count();
             var expectedModels = pcbBefore.Models.Count;
 
-            NpnpUnifiedAltiumLibraryMerger.NormalizeStagedPair(
+            UnifiedAltiumLibraryMerger.NormalizeStagedPair(
                 exported.SchematicLibraryPath,
                 exported.PcbLibraryPath);
 

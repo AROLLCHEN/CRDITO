@@ -127,7 +127,7 @@ public partial class MainWindow : Window
     private bool _threeDLoading;
     private bool _updateCheckInProgress;
     private string? _promptedUpdateTag;
-    private string _threeDReleaseStatus = "选择在线器件后加载 STEP 预览";
+    private string _threeDReleaseStatus = "";
     private string? _threeDDebugStatus;
 
     public MainWindow() : this(new AppDataPaths()) { }
@@ -147,8 +147,10 @@ public partial class MainWindow : Window
         _updateClient = new GitHubReleaseUpdateClient(_updateHttpClient);
         DataContext = _viewModel;
         _viewModel.ExportRequested = () => ExportLibraryAsync(currentOnly: true);
+        _viewModel.LibrarySaveFailed += message => Notices.Warning(this, message, "个人总库");
         _viewModel.PlacementFailed += message => Notices.Error(this, message, "AD 放置失败");
         _viewModel.CaptureFailed += message => Notices.Error(this, message, "Capture 放置");
+        _viewModel.CaptureModelWarning += message => Notices.Warning(this, message, "封装模型");
         var bridgeTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(4) };
         bridgeTimer.Tick += (_, _) => _viewModel.RefreshBridge();
         Activated += (_, _) => _viewModel.RefreshBridge();
@@ -175,7 +177,6 @@ public partial class MainWindow : Window
         };
         ConfigureSymbolUnitNavigation(PreviousSymbolUnitButton, NextSymbolUnitButton);
         ConfigureSymbolUnitNavigation(CompactPreviousSymbolUnitButton, CompactNextSymbolUnitButton);
-        ConfigureThreeDControls(ThreeDControls);
         ConfigureThreeDControls(QuadThreeDControls);
         ConfigureThreeDControls(CompactThreeDControls);
         SourceInitialized += (_, _) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(WindowMoveHook);
@@ -226,10 +227,24 @@ public partial class MainWindow : Window
         };
     }
 
-    private void MainWindow_OnClosing(object? sender, CancelEventArgs e)
+    private bool _finishingBackgroundWork;
+    private async void MainWindow_OnClosing(object? sender, CancelEventArgs e)
     {
         if (!_preferencesReady)
         {
+            return;
+        }
+
+        if (_finishingBackgroundWork) { e.Cancel = true; return; }
+        if (!_viewModel.PendingBackgroundWork.IsCompleted)
+        {
+            e.Cancel = true;
+            _finishingBackgroundWork = true;
+            IsEnabled = false;
+            await Task.Yield();
+            while (_viewModel.PendingBackgroundWork is { IsCompleted: false } jobs) await jobs;
+            _finishingBackgroundWork = false;
+            Close();
             return;
         }
 
@@ -335,14 +350,14 @@ public partial class MainWindow : Window
             FloatingResultsRatio = _floatingResultsRatio,
             ResultsPaneWidth = _preferredResultsWidth,
             IsQuadView = IsQuadView,
-            SelectedPreviewTabIndex = PreviewTabs.SelectedIndex,
+            SelectedPreviewTabIndex = ToPreference(_lastDetail),
             CompactPreviewTabIndex = CompactPreviewTabs.SelectedIndex,
             ShowFootprintDimensions = _showFootprintDimensions,
             ShowSourcePartIdColumn = SourcePartIdColumn.Visibility == Visibility.Visible,
             ShowManufacturerPartNumberColumn = ManufacturerPartNumberColumn.Visibility == Visibility.Visible,
             ShowPackageNameColumn = PackageNameColumn.Visibility == Visibility.Visible,
-            ShowStockColumn = StockColumn.Visibility == Visibility.Visible,
-            ShowPriceColumn = PriceColumn.Visibility == Visibility.Visible,
+            ShowStockColumn = _showStock,
+            ShowPriceColumn = _showPrice,
             MeasurementToolShortcut = _measurementToolShortcut,
             QuadViewShortcut = _quadViewShortcut,
             SymbolViewShortcut = _symbolViewShortcut,
@@ -410,13 +425,12 @@ public partial class MainWindow : Window
             _exportAdLibraryShortcut = NormalizeShortcut(preferences.ExportAdLibraryShortcut, "无");
             _alwaysOnTopShortcut = NormalizeShortcut(preferences.AlwaysOnTopShortcut, "无");
             RefreshShortcutLabels();
-            PreviewTabs.SelectedIndex = Math.Clamp(preferences.SelectedPreviewTabIndex, 0, Math.Max(0, PreviewTabs.Items.Count - 1));
+            _lastDetail = FromPreference(preferences.SelectedPreviewTabIndex);
             CompactPreviewTabs.SelectedIndex = Math.Clamp(preferences.CompactPreviewTabIndex, 0, Math.Max(0, CompactPreviewTabs.Items.Count - 1));
             _showFootprintDimensions = preferences.ShowFootprintDimensions;
-            FootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             QuadFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
             CompactFootprintDimensionsToggle.IsChecked = _showFootprintDimensions;
-            QuadViewToggle.IsChecked = preferences.IsQuadView;
+            SetQuad(preferences.IsQuadView);
             WindowState = _standardWindowPlacement.State;
             SetAlwaysOnTop(preferences.AlwaysOnTop);
         }
@@ -568,15 +582,6 @@ public partial class MainWindow : Window
     {
         ActiveSearchBox.Clear();
         ActiveSearchBox.Focus();
-    }
-
-    private async void ExampleSearch_OnClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: string query }) return;
-        _viewModel.Query = query;
-        SearchBox.Focus();
-        SearchBox.SelectAll();
-        await _viewModel.SearchAsync();
     }
 
     private void ResultColumns_OnClick(object sender, RoutedEventArgs e)
@@ -1132,7 +1137,7 @@ public partial class MainWindow : Window
             var stage = new DirectoryInfo(AppContext.BaseDirectory).Parent;
             var bridge = stage == null ? null : System.IO.Path.Combine(stage.FullName, "bridge");
             if (stage?.Name == "publish" && stage.Parent?.Name == "artifacts" && bridge != null &&
-                new[] { "Lcsc2Ad.BridgeHost.exe", "npnp.exe", "LCSC2ADBridge.pas", "LCSC2ADBridge.PrjScr" }
+                new[] { "Lcsc2Ad.BridgeHost.exe", "LCSC2ADBridge.pas", "LCSC2ADBridge.PrjScr" }
                     .All(name => File.Exists(System.IO.Path.Combine(bridge, name))) &&
                 AltiumExtensionInstaller.IsValidPayloadDirectory(System.IO.Path.Combine(stage.FullName, "ad-extension")))
                 extensionSource = System.IO.Path.Combine(stage.FullName, "ad-extension");
@@ -1250,7 +1255,7 @@ public partial class MainWindow : Window
 
     private void TopFootprintDimensionsMenuItem_OnClick(object sender, RoutedEventArgs e)
     {
-        FootprintDimensionsToggle.IsChecked = TopFootprintDimensionsMenuItem.IsChecked;
+        QuadFootprintDimensionsToggle.IsChecked = TopFootprintDimensionsMenuItem.IsChecked;
     }
 
     private void TopFootprintMeasureMenuItem_OnClick(object sender, RoutedEventArgs e)
@@ -1320,7 +1325,7 @@ public partial class MainWindow : Window
         }
         else if (_interfaceMode == InterfaceMode.Standard && MatchesShortcut(e, _quadViewShortcut))
         {
-            QuadViewToggle.IsChecked = !IsQuadView;
+            SetQuad(!IsQuadView);
             e.Handled = true;
         }
         else if (MatchesShortcut(e, _symbolViewShortcut))
@@ -1345,7 +1350,7 @@ public partial class MainWindow : Window
         }
         else if (MatchesShortcut(e, _footprintDimensionsShortcut))
         {
-            FootprintDimensionsToggle.IsChecked = !_showFootprintDimensions;
+            QuadFootprintDimensionsToggle.IsChecked = !_showFootprintDimensions;
             e.Handled = true;
         }
         else if (MatchesShortcut(e, _placeInAltiumShortcut) && _viewModel.PlaceInAltiumCommand.CanExecute(null))
@@ -1378,8 +1383,7 @@ public partial class MainWindow : Window
             if (index is >= 0 and <= 2) CompactPreviewTabs.SelectedIndex = index + 1;
             return;
         }
-        QuadViewToggle.IsChecked = false;
-        PreviewTabs.SelectedIndex = Math.Clamp(index, 0, Math.Max(0, PreviewTabs.Items.Count - 1));
+        ViewSelector.SelectedIndex = (int)FromPreference(index);
     }
 
     private static string NormalizeShortcut(string? value, string fallback) =>
@@ -1512,7 +1516,6 @@ public partial class MainWindow : Window
         _footprintMeasurementRevision++;
         TopFootprintMeasureMenuItem.IsChecked = isEnabled;
         var cursor = isEnabled ? Cursors.Cross : Cursors.SizeAll;
-        FootprintCanvas.Cursor = cursor;
         QuadFootprintCanvas.Cursor = cursor;
         CompactFootprintCanvas.Cursor = cursor;
         DrawPreviews();
@@ -1527,10 +1530,10 @@ public partial class MainWindow : Window
     private void SyncViewMenuState()
     {
         TopQuadViewMenuItem.IsChecked = IsQuadView;
-        TopSymbolViewMenuItem.IsChecked = !IsQuadView && PreviewTabs.SelectedIndex == 0;
-        TopFootprintViewMenuItem.IsChecked = !IsQuadView && PreviewTabs.SelectedIndex == 1;
-        TopThreeDViewMenuItem.IsChecked = !IsQuadView && PreviewTabs.SelectedIndex == 2;
-        TopParametersViewMenuItem.IsChecked = !IsQuadView && PreviewTabs.SelectedIndex == 3;
+        TopSymbolViewMenuItem.IsChecked = CurrentView == DeckView.Symbol;
+        TopFootprintViewMenuItem.IsChecked = CurrentView == DeckView.Footprint;
+        TopThreeDViewMenuItem.IsChecked = CurrentView == DeckView.Model;
+        TopParametersViewMenuItem.IsChecked = CurrentView == DeckView.Parameters;
         TopFootprintDimensionsMenuItem.IsChecked = _showFootprintDimensions;
     }
 
@@ -1619,8 +1622,33 @@ public partial class MainWindow : Window
                (selected.Symbol is null || selected.Footprint is null);
     }
 
+    private void PageResults_Click(object sender, RoutedEventArgs e)
+    {
+        if (FindChildScrollViewer(ResultsGrid) is not { } scroll) return;
+        scroll.BeginAnimation(AnimatedScrollOffsetProperty, null);
+        if (sender == PreviousResults) scroll.PageUp();
+        else scroll.PageDown();
+    }
+
     private async void ResultsGrid_OnScrollChanged(object sender, ScrollChangedEventArgs e)
     {
+        if (ReferenceEquals(sender, ResultsGrid) && e.ViewportHeight > 0)
+        {
+            // Only loaded records are counted. Paging scrolls the viewport without
+            // changing the selection, even as the next online batch arrives.
+            var count = ResultsGrid.Items.Count;
+            var paged = count > 0 && e.ExtentHeight > e.ViewportHeight + 1;
+            ResultRangeBar.Visibility = paged ? Visibility.Visible : Visibility.Collapsed;
+            if (paged)
+            {
+                var row = e.ExtentHeight / count;
+                var first = Math.Clamp((int)Math.Floor(e.VerticalOffset / row) + 1, 1, count);
+                var last = Math.Clamp((int)Math.Ceiling((e.VerticalOffset + e.ViewportHeight) / row), first, count);
+                ResultRange.Text = $"第 {first:N0}–{last:N0} 项，已加载 {count:N0} 项";
+                PreviousResults.IsEnabled = e.VerticalOffset > 0;
+                NextResults.IsEnabled = e.VerticalOffset + e.ViewportHeight < e.ExtentHeight - .5;
+            }
+        }
         if (e.ExtentHeightChange != 0 || e.ViewportHeight <= 0 || e.VerticalOffset + e.ViewportHeight < e.ExtentHeight - 24)
         {
             return;
@@ -1731,7 +1759,8 @@ public partial class MainWindow : Window
         };
         if (column is not null)
         {
-            if (!isVisible && ResultsGrid.Columns.Count(c => c.Visibility == Visibility.Visible) == 1)
+            if (!isVisible && column.Visibility == Visibility.Visible &&
+                ResultsGrid.Columns.Count(c => c.Visibility == Visibility.Visible) == 1)
                 isVisible = true;
             SetResultColumnVisibility(column, columnKey, isVisible);
             ScheduleUserInterfacePreferenceSave();
@@ -1741,6 +1770,9 @@ public partial class MainWindow : Window
     private void SetResultColumnVisibility(DataGridColumn column, string columnKey, bool isVisible)
     {
         column.Visibility = isVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (column == StockColumn) _showStock = isVisible;
+        if (column == PriceColumn) _showPrice = isVisible;
+        FitResultColumns();
         if (ResultsGrid.Resources["ResultColumnMenu"] is not ContextMenu menu)
         {
             return;
@@ -1753,6 +1785,44 @@ public partial class MainWindow : Window
                 item.IsChecked = isVisible;
                 break;
             }
+        }
+    }
+
+    // Keep explicit column preferences separate from temporary width constraints.
+    private bool _showStock = true, _showPrice = true;
+
+    private bool _fitColumnsQueued;
+    private void ResultsGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged || _fitColumnsQueued) return;
+        // Let DataGrid finish applying its viewport delta before releasing columns.
+        _fitColumnsQueued = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _fitColumnsQueued = false;
+            FitResultColumns();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void FitResultColumns()
+    {
+        var available = ResultsGrid.ActualWidth;
+        if (available <= 0) return;
+        var protectModel = ManufacturerPartNumberColumn.Visibility == Visibility.Visible;
+        var needed = 16 + ManufacturerPartNumberColumn.MinWidth; // scrollbar and grid chrome
+        if (SourcePartIdColumn.Visibility == Visibility.Visible) needed += SourcePartIdColumn.Width.Value;
+        if (PackageNameColumn.Visibility == Visibility.Visible) needed += PackageNameColumn.MinWidth;
+        var stock = _showStock && (!protectModel || available >= needed + StockColumn.Width.Value);
+        if (stock) needed += StockColumn.Width.Value;
+        var price = _showPrice && (!protectModel || available >= needed + PriceColumn.Width.Value);
+        StockColumn.Visibility = stock ? Visibility.Visible : Visibility.Collapsed;
+        PriceColumn.Visibility = price ? Visibility.Visible : Visibility.Collapsed;
+        if (ResultsGrid.Resources["ResultColumnMenu"] is not ContextMenu menu) return;
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            if (item.Tag is not ("Stock" or "Price")) continue;
+            var hidden = item.Tag is "Stock" ? _showStock && !stock : _showPrice && !price;
+            item.ToolTip = hidden ? "当前列表较窄，向右拖动分隔条即可显示" : null;
         }
     }
 

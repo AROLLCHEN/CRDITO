@@ -22,6 +22,7 @@ public sealed class StudioIcon : Control
 
     private static readonly Dictionary<char,Geometry> Paths = new()
     {
+        ['\uE8C8'] = Shape("M7 7H17V18H7Z M4 14H3V3H13V4"), // Copy
         ['\uE70D'] = Shape("M4 7L10 13 16 7"), // Chevron
         ['\uE70F'] = Shape("M3 17L4 12 13 3Q14 2 15 3L17 5Q18 6 17 7L8 16Z M11 5L15 9"), // Edit
         ['\uE710'] = Shape("M10 3V17M3 10H17"), // Add

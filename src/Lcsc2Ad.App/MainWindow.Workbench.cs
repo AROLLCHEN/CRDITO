@@ -1,26 +1,72 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media.Animation;
 using Lcsc2Ad.Core.Models;
 
 namespace Lcsc2Ad.App;
 
 public partial class MainWindow
 {
-    private int? _focusedPane;
+    // The selector is the single source of truth. Slots 1–4 correspond to the
+    // existing four surfaces; the inspector can also be pinned next to them.
+    private enum DeckView { Quad, Photo, Symbol, Footprint, Model, Parameters }
+    private DeckView CurrentView => (DeckView)Math.Max(0, ViewSelector.SelectedIndex);
+    private bool IsQuadView => CurrentView == DeckView.Quad;
+    private DeckView _lastDetail = DeckView.Symbol;
+
+    // Preserve the persisted single-tab indices from earlier versions.
+    private static DeckView FromPreference(int index) => index switch
+    {
+        1 => DeckView.Footprint, 2 => DeckView.Model, 3 => DeckView.Parameters,
+        4 => DeckView.Photo, _ => DeckView.Symbol
+    };
+
+    private static int ToPreference(DeckView view) => view == DeckView.Photo ? 4 : (int)view - 2;
+
+    private void SetQuad(bool enabled) =>
+        ViewSelector.SelectedIndex = enabled ? 0 : (int)_lastDetail;
+
+    private void PreviewMode_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsInitialized || !ReferenceEquals(e.Source, ViewSelector) || ViewSelector.SelectedIndex < 0) return;
+        if (!IsQuadView) _lastDetail = CurrentView;
+        if (CurrentView == DeckView.Parameters || PreviewDeck.ActualWidth < 824)
+            InspectToggle.IsChecked = false;
+        if (IsLoaded && SystemParameters.ClientAreaAnimation &&
+            ViewSelector.SelectedItem is ListBoxItem tab && tab.Template?.FindName("Rule", tab) is Border rule)
+            rule.BeginAnimation(OpacityProperty, new DoubleAnimation(0.35, 1, TimeSpan.FromMilliseconds(150))
+            {
+                FillBehavior = FillBehavior.Stop,
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+            });
+        FocusPane(CurrentView is >= DeckView.Photo and <= DeckView.Model ? ViewSelector.SelectedIndex - 1 : null);
+        ArrangeInspector();
+        SyncViewMenuState();
+        if (IsLoaded) _ = DrawThreeDPreviewAsync();
+        ScheduleUserInterfacePreferenceSave();
+    }
+
+    private void CopyModelNumber_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.SelectedComponent?.ManufacturerPartNumber is not { Length: > 0 } number) return;
+        try { Clipboard.SetText(number); }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            Notices.Warning(this, "剪贴板正忙，请重试。", "复制型号");
+        }
+    }
 
     private void ExpandView_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string tag } && int.TryParse(tag, out var index))
-            FocusPane(_focusedPane == index ? null : index);
+            ViewSelector.SelectedIndex = IsQuadView ? index + 1 : 0;
     }
 
     // Keep the actual surfaces alive: the selected unit, zoom and camera belong
     // to the existing pane, not a second maximized copy of it.
     private void FocusPane(int? index)
     {
-        if (_focusedPane == index) return;
-        _focusedPane = index;
         foreach (var pane in QuadViewPanel.Children.OfType<Border>())
         {
             if (pane.Child is not Grid content ||
@@ -38,31 +84,34 @@ public partial class MainWindow
         QueuePreviewRedrawAfterLayout();
     }
 
-    private void Inspect_Changed(object sender, RoutedEventArgs e)
-    {
-        var open = InspectToggle.IsChecked == true;
-        InspectorBody.ContentTemplate = open ? (DataTemplate)FindResource("ParameterRows") : null;
-        InspectorBody.Content = open ? _viewModel : null;
-        InspectorPane.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        ArrangeInspector();
-    }
+    private void Inspect_Changed(object sender, RoutedEventArgs e) => ArrangeInspector();
 
     private void PreviewDeck_Resized(object sender, SizeChangedEventArgs e) => ArrangeInspector();
 
     private void ArrangeInspector()
     {
-        var open = InspectToggle.IsChecked == true;
-        var full = open && PreviewDeck.ActualWidth < 824;
+        var wide = PreviewDeck.ActualWidth >= 824;
+        var parameters = CurrentView == DeckView.Parameters;
+        var open = parameters || InspectToggle.IsChecked == true;
+        var full = parameters || open && !wide;
+        InspectToggle.Visibility = !parameters && (wide || open) ? Visibility.Visible : Visibility.Collapsed;
+        if ((InspectorPane.Visibility == Visibility.Visible) != open)
+        {
+            InspectorBody.ContentTemplate = open ? (DataTemplate)FindResource("ParameterRows") : null;
+            InspectorBody.Content = open ? _viewModel : null;
+            InspectorPane.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        }
         InspectorColumn.Width = new GridLength(open && !full ? 264 : 0);
         Grid.SetColumn(InspectorPane, full ? 0 : 1);
-        QuadViewPanel.Visibility = IsQuadView && !full ? Visibility.Visible : Visibility.Collapsed;
+        QuadViewPanel.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
         QueuePreviewRedrawAfterLayout();
     }
 
     private bool ClosePreviewDetail()
     {
+        if (_interfaceMode == InterfaceMode.Compact) return false;
         if (InspectToggle.IsChecked == true) InspectToggle.IsChecked = false;
-        else if (_focusedPane != null) FocusPane(null);
+        else if (!IsQuadView) SetQuad(true);
         else return false;
         return true;
     }

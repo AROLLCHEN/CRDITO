@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using Lcsc2Ad.Core.Models;
 using Lcsc2Ad.Core.Versioning;
 using Lcsc2Ad.Ipc;
 using Lcsc2Ad.Persistence;
@@ -10,6 +11,12 @@ namespace Lcsc2Ad.App.ViewModels;
 public sealed partial class MainViewModel
 {
     internal event Action<string>? PlacementFailed;
+    internal event Action<string>? LibrarySaveFailed;
+    private sealed record AdPlacement(string JobId, ComponentRecord Part, string? Project, Task<ComponentRecord?>? Pending)
+    {
+        public bool Inserted { get; set; }
+    }
+    private AdPlacement? _activeAdPlacement;
     private CancellationTokenSource? _preparingPlacement;
     private string? _compactStage;
     private void SetCompactStage(string? stage)
@@ -27,14 +34,22 @@ public sealed partial class MainViewModel
     /// </summary>
     public async Task RefreshPlacementSessionAsync()
     {
-        var jobId = _activePlacementJobId;
-        if (!IsPlacementInProgress || string.IsNullOrWhiteSpace(jobId))
+        if (!IsPlacementInProgress || _activeAdPlacement is not { } job)
         {
             return;
         }
 
+        var jobId = job.JobId;
         var statePath = Path.Combine(_paths.PlacementStates, jobId + ".tsv");
         var cancellationPath = Path.Combine(_paths.PlacementCancellations, jobId + ".cancel");
+        void ConfirmPlacement()
+        {
+            if (job.Inserted) return;
+            job.Inserted = true;
+            _ = TrackBackgroundAsync(SaveSubmittedPartAsync(job.Part, job.Pending, job.Project, "AD"));
+        }
+        // The first unit can be committed before Esc ends a continuous placement.
+        if (File.Exists(statePath + ".inserted")) ConfirmPlacement();
 
         // AD 22/26 can receive Esc while the native move command is unwinding
         // and delay (or skip) the terminal placement-state write. The bridge
@@ -58,7 +73,7 @@ public sealed partial class MainViewModel
                 // briefly holds the marker open.
             }
 
-            _activePlacementJobId = null;
+            _activeAdPlacement = null;
             IsPlacementInProgress = false;
             StatusMessage = "已取消当前 AD 放置任务。";
             return;
@@ -80,7 +95,8 @@ public sealed partial class MainViewModel
             return;
         }
 
-        if (_activePlacementJobId != jobId) return;
+        if (!ReferenceEquals(_activeAdPlacement, job)) return;
+        if (File.Exists(statePath + ".inserted")) ConfirmPlacement();
         if (state.Equals("MOVING", StringComparison.OrdinalIgnoreCase) || state.Equals("ACTIVE", StringComparison.OrdinalIgnoreCase))
         {
             if (_compactStage != null)
@@ -89,7 +105,7 @@ public sealed partial class MainViewModel
             return;
         }
 
-        _activePlacementJobId = null;
+        _activeAdPlacement = null;
         IsPlacementInProgress = false;
         if (string.Equals(state, "CANCELLED", StringComparison.OrdinalIgnoreCase))
         {
@@ -100,17 +116,23 @@ public sealed partial class MainViewModel
             StatusMessage = "AD 放置任务失败，请查看 AD 脚本日志。";
             PlacementFailed?.Invoke(StatusMessage);
         }
-        else
+        else if (state.Equals("COMPLETED", StringComparison.OrdinalIgnoreCase))
         {
+            ConfirmPlacement();
             StatusMessage = "AD 放置任务已完成。";
             _ = RefreshResolvedPatternAsync();
+        }
+        else
+        {
+            StatusMessage = "未能确认 AD 放置结果。";
+            PlacementFailed?.Invoke(StatusMessage);
         }
     }
 
     public async Task<ImportJobClearResult> ClearAllJobsAsync()
     {
         var result = await _jobQueue.ClearAllAsync();
-        _activePlacementJobId = null;
+        _activeAdPlacement = null;
         IsPlacementInProgress = false;
         StatusMessage = result.Failures.Count == 0
             ? $"已清除 {result.DeletedDirectoryCount} 个任务目录。"
@@ -188,13 +210,84 @@ public sealed partial class MainViewModel
     }
 
     internal event Action<string>? CaptureFailed;
+    internal event Action<string>? CaptureModelWarning;
     internal Func<int>? CaptureStartUnit { get; set; }
     private string? _mountedUnit;
     private IProgress<string?>? _unitProgress;
+    private readonly CapturePatternQueue _capturePatterns = new();
+    private readonly HashSet<Task> _backgroundTasks = [];
+    internal Task PendingBackgroundWork => Task.WhenAll(_backgroundTasks);
+
+    private async Task ObservePatternAsync(string id, Task<string?> work)
+    {
+        try
+        {
+            if (await work is { } warning) CaptureModelWarning?.Invoke(warning);
+            else if (CadenceMode && !_buildingJob && IsSameSelectedComponent(id))
+                StatusMessage = $"已生成并核对 {id} 的封装和焊盘。";
+        }
+        catch (Exception ex)
+        {
+            var message = $"{id} 已交给 Capture，后台封装未完成：{ex.Message}";
+            await WriteFailureLogSafelyAsync("capture.footprint","E_CAPTURE_PATTERN",ex,0);
+            CaptureFailed?.Invoke(message);
+        }
+    }
+
+    private async Task TrackBackgroundAsync(Task task)
+    {
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _backgroundTasks.Add(finished.Task);
+        try { await task; }
+        finally
+        {
+            _backgroundTasks.Remove(finished.Task);
+            finished.SetResult();
+        }
+    }
+
+    // The user may already be previewing the next part when STEP finishes.
+    // Use the specific download handed to this job, never the current selection.
+    private async Task SaveSubmittedPartAsync(ComponentRecord part, Task<ComponentRecord?>? pending,
+        string? project, string target)
+    {
+        try
+        {
+            if (project != null) await TrackSubmissionAsync(part, project, target);
+            if (part.Source != PersonalSource) return;
+            var complete = pending == null ? part : await pending;
+            if (complete == null || complete.Source != part.Source || complete.SourcePartId != part.SourcePartId ||
+                complete.GeometryHash != part.GeometryHash)
+                throw new InvalidDataException("未取得与放置器件匹配的完整模型。");
+            await KeepModelAsync(complete,default);
+            IncludeLibraryIds([complete.SourcePartId]);
+        }
+        catch (Exception ex)
+        {
+            await WriteFailureLogSafelyAsync("library.save", "E_LIBRARY_SAVE", ex, 0);
+            LibrarySaveFailed?.Invoke($"{part.SourcePartId} 未能保存到总库：{ex.Message}");
+        }
+    }
+
+    private async Task ObserveInsertionAsync(CapturePlacement capture, string requestId, ComponentRecord part,
+        Task<ComponentRecord?>? pending, string? design)
+    {
+        try
+        {
+            if (await capture.WaitForInsertionAsync(requestId, _previewLifetime.Token))
+                await TrackBackgroundAsync(SaveSubmittedPartAsync(part, pending, design, "Capture"));
+        }
+        catch (OperationCanceledException) when (_previewLifetime.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            await WriteFailureLogSafelyAsync("capture.confirm", "E_CAPTURE_CONFIRM", ex, 0);
+            LibrarySaveFailed?.Invoke($"{part.SourcePartId} 未自动入库。{ex.Message}");
+        }
+    }
+
     internal async Task PlaceInCaptureAsync()
     {
         if (!CadenceMode || _buildingJob || IsPlacementInProgress || Exporting || SelectedComponent is not { } part) return;
-        RefreshCaptureFolder();
         _buildingJob = true;
         var started = false;
         var unit = CaptureStartUnit?.Invoke() ?? 1;
@@ -202,33 +295,47 @@ public sealed partial class MainViewModel
         RefreshJobCommands();
         try
         {
-            var capture = CapturePlacement.Connect();
             var query = Query;
             var source = SelectedDataSource;
             using var preparation = CancellationTokenSource.CreateLinkedTokenSource(_previewLifetime.Token);
             _preparingPlacement = preparation;
             var token = preparation.Token;
             var compact = CompactWorkspaceActive;
+            var capture = await CapturePlacement.ConnectForPlacementAsync(token);
+            if (!CadenceMode || query != Query || source != SelectedDataSource || compact != CompactWorkspaceActive ||
+                !IsSameSelectedComponent(part.SourcePartId)) return;
+            var design = capture.DesignFile();
+            RefreshCaptureFolder(preparingPlacement: true);
+            var libraries = CaptureLibraries;
+            _ = libraries.DirectoryFor(design);
             await WaitForPlacementGeometryAsync().WaitAsync(token);
             if (token.IsCancellationRequested || !CadenceMode || compact != CompactWorkspaceActive ||
                 query != Query || source != SelectedDataSource ||
                 !IsSameSelectedComponent(part.SourcePartId) || SelectedComponent is not { } current) return;
             part = current;
+            if (CadenceExporter.PadWarning(part) is { } warning) CaptureModelWarning?.Invoke(warning);
             var display = SchematicDisplay;
             var choice = PlacementPattern;
-            var folder = CaptureFolder;
+            var folder = CaptureDestination;
+            if (!string.Equals(CaptureDesign,design,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Capture 工程已变化，请重新确认目标库。");
             var manual = choice is { Automatic: false };
             var pattern = manual ? choice!.Name : CaptureFootprints.SuggestedName(part.PackageName,part.SourcePartId);
             if (choice?.File != null && !File.Exists(choice.File))
                 throw new FileNotFoundException("所选 PSM 已移除，请重新选择封装。");
             StatusMessage = $"正在准备 {part.SourcePartId} 的符号和封装关联…";
             var ui = TaskScheduler.FromCurrentSynchronizationContext();
-            Task StartAsync(string file, string symbol, string resolved, bool compiling) =>
+            var provider = _jlcEdaProvider;
+            var pending = _geometry != null ? _modelsReady?.Task : null;
+            Task<string?>? background = null;
+            string? placedFile = null;
+            Task StartAsync(string file, string symbol, string resolved, bool compiling, string? staged) =>
                 Task.Factory.StartNew(async () =>
                 {
                     if (!CadenceMode || compact != CompactWorkspaceActive ||
                         !IsSameSelectedComponent(part.SourcePartId) || SchematicDisplay != display ||
-                        folder != CaptureFolder || choice != PlacementPattern) preparation.Cancel();
+                        folder != CaptureDestination || choice != PlacementPattern || libraries != CaptureLibraries ||
+                        !string.Equals(capture.DesignFile(),design,StringComparison.OrdinalIgnoreCase)) preparation.Cancel();
                     token.ThrowIfCancellationRequested();
                     _captureSymbol = symbol;
                     OnPropertyChanged(nameof(PlacementSymbol));
@@ -236,6 +343,8 @@ public sealed partial class MainViewModel
                     // After handing off to Capture a different selection must not
                     // cancel compilation of the pattern already linked in the OLB.
                     _preparingPlacement = null;
+                    if (pending is { IsCompleted: false } && _modelCancellation is { } download)
+                        _placedDownloads.Add(download);
                     Progress<string?>? progress = null;
                     progress = new Progress<string?>(value =>
                     {
@@ -244,34 +353,41 @@ public sealed partial class MainViewModel
                         OnPropertyChanged(nameof(PlacementButtonText));
                     });
                     _unitProgress = progress;
-                    await capture.SendAsync(file, symbol, token, unit, part.Symbol?.UnitCount ?? 1,
-                        running => sequence = running, progress);
+                    var requestId = await capture.SendAsync(file, symbol, token, unit, part.Symbol?.UnitCount ?? 1,
+                        running => sequence = running, progress, staged, design);
                     started = true;
-                    _compilingPattern = compiling;
+                    _ = ObserveInsertionAsync(capture, requestId, part, pending, design);
+                    placedFile = file;
                     RefreshJobCommands();
-                    StatusMessage = $"Capture 已启动 {symbol} 的交互放置，单击落件，Esc 结束。" +
+                    StatusMessage = $"Capture 已启动 {symbol} 的交互放置。" +
                         (compiling ? $"正在后台生成 {resolved}。" : "");
                 }, token, TaskCreationOptions.None, ui).Unwrap();
-            await Task.Run(() => capture.PrepareAsync(part, display, folder, pattern, manual,
-                ct => _jlcEdaProvider.GetFootprintSourceAsync(part.SourcePartId, part, ct), token, StartAsync), token);
+            var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = TrackBackgroundAsync(handoff.Task);
+            try
+            {
+                await Task.Run(() => capture.PrepareAsync(part, display, libraries, design, folder, pattern, manual,
+                    ct => provider.GetFootprintSourceAsync(part.SourcePartId, part, ct), token, StartAsync, _capturePatterns,
+                    pending, task => background = task, choice?.File), token);
+                if (background != null) _ = TrackBackgroundAsync(ObservePatternAsync(part.SourcePartId, background));
+                await LinkPlacedLibraryAsync(placedFile!,choice?.File is {} psm ? Path.GetDirectoryName(psm)! : folder);
+            }
+            finally { handoff.TrySetResult(); }
             if (sequence != null)
             {
-                _compilingPattern = false;
                 RefreshJobCommands();
                 if (await sequence is { } error)
                 {
                     StatusMessage = error;
                     CaptureFailed?.Invoke(error);
                 }
-                return;
             }
-            if (_compilingPattern && IsSameSelectedComponent(part.SourcePartId))
-                StatusMessage = $"已生成并核对 {part.SourcePartId} 的封装和焊盘。";
         }
         catch (OperationCanceledException) when (_previewLifetime.IsCancellationRequested || _preparingPlacement?.IsCancellationRequested == true) { }
         catch (Exception ex)
         {
-            StatusMessage = started ? $"符号已交给 Capture，但封装或缓存未完成：{ex.Message}" : ex.Message;
+            StatusMessage = started ? $"符号已交给 Capture，关联记录未完成：{ex.Message}" : ex.Message;
+            await WriteFailureLogSafelyAsync("capture.place", "E_CAPTURE_PLACE", ex, 0);
             CaptureFailed?.Invoke(StatusMessage);
         }
         finally { FinishPreparation(); }
@@ -281,7 +397,6 @@ public sealed partial class MainViewModel
     {
         _unitProgress = null;
         _mountedUnit = null;
-        _compilingPattern = false;
         _preparingPlacement?.Dispose();
         _preparingPlacement = null;
         _buildingJob = false;
@@ -313,6 +428,8 @@ public sealed partial class MainViewModel
 
         // Never mix a new selection or profile into an in-flight conversion.
         var display = SchematicDisplay;
+        var target = AdTarget;
+        var project = ActiveAdProject;
         var pattern = placeSchematicAfterImport ? PlacementPattern : null;
         var manual = pattern is { Automatic: false };
         var policy = SelectedConflictPolicy.Value;
@@ -337,10 +454,11 @@ public sealed partial class MainViewModel
             // A native pattern already owns its model streams. For a new one
             // wait only for the embedded STEP, never for SQLite or triangulation.
             var early = _geometry;
+            var pending = early != null ? _modelsReady?.Task : null;
             if (early != null && pattern?.File == null)
             {
                 StatusMessage = "正在准备封装的嵌入式 3D 模型…";
-                if (_modelsReady != null) await _modelsReady.Task.WaitAsync(token);
+                if (pending != null) await pending.WaitAsync(token);
                 token.ThrowIfCancellationRequested();
                 if (provider != _jlcEdaProvider || !IsSameSelectedComponent(selected.SourcePartId)) return;
                 if (SelectedComponent is not { ModelVersion: JlcEdaOnlineProvider.FullModelVersion } complete ||
@@ -348,6 +466,7 @@ public sealed partial class MainViewModel
                     throw new InvalidDataException("模型未能完整加载，请重试或选择已有封装。");
                 selected = complete;
                 early = null;
+                pending = null;
             }
 
             // Keep the desktop application foreground while conversion and strict
@@ -361,32 +480,42 @@ public sealed partial class MainViewModel
             if (manual)
                 componentForExport = componentForExport with { PackageName = pattern!.Name,
                     ThreeDModel = pattern.File == null ? selected.ThreeDModel : null };
+            if (componentForExport.ThreeDModel is { LocalPath: { } raw } model && File.Exists(raw))
+            {
+                prebuiltDirectory = Directory.CreateDirectory(Path.Combine(_paths.Temp, $"prebuilt-{Guid.NewGuid():N}")).FullName;
+                var step=Path.Combine(prebuiltDirectory,"model.step");
+                await Task.Run(()=>DirectLibraryExporter.PrepareStepAsync(raw,step,token),token);
+                componentForExport=componentForExport with
+                {
+                    ThreeDModel=model with { LocalPath=step,ContentHash=CapturePlacementCache.Digest(step) }
+                };
+            }
             var publishedLibraries = !manual && placeSchematicAfterImport &&
                                      policy == ImportConflictPolicy.CreateNewVersion
-                ? await _jobQueue.FindPublishedLibrariesAsync(componentForExport)
+                ? await _jobQueue.FindPublishedLibrariesAsync(componentForExport, token, targetLibraries: target)
                 : null;
             var reusePublishedLibraries = publishedLibraries is not null;
             if (reusePublishedLibraries)
             {
-                StatusMessage = $"{selected.SourcePartId} 已命中已验证统一库，跳过 NPNP 生成和重复校验。";
+                StatusMessage = $"{selected.SourcePartId} 已命中已验证统一库，跳过重复转换和重复校验。";
             }
             else if (selected.Source == JlcEdaOnlineProvider.SourceName)
             {
-                StatusMessage = $"正在用 NPNP 生成并严格校验 {selected.SourcePartId} 的 AD 库...";
+                StatusMessage = $"正在生成并回读校验 {selected.SourcePartId} 的 AD 库...";
                 var bundle = early ?? await provider.GetBundleAsync(selected.SourcePartId, token);
-                prebuiltDirectory = Path.Combine(_paths.Temp, $"prebuilt-{Guid.NewGuid():N}");
+                prebuiltDirectory ??= Path.Combine(_paths.Temp, $"prebuilt-{Guid.NewGuid():N}");
                 Directory.CreateDirectory(prebuiltDirectory);
                 var symbolPath = width == null ? bundle.SymbolSourcePath : await width.WriteAsync(prebuiltDirectory, token);
-                prebuilt = await NpnpDirectLibraryExporter.ExportAsync(
-                    manual || width != null ? componentForExport : WithSchematicDisplayProfile(bundle.Component, display),
+                prebuilt = await DirectLibraryExporter.ExportAsync(
+                    componentForExport,
                     prebuiltDirectory,
                     cancellationToken: token,
                     symbolSourcePath: symbolPath,
                     footprintSourcePath: bundle.FootprintSourcePath,
-                    stepPath: pattern?.File != null ? null : bundle.StepPath,
+                    stepPath: componentForExport.ThreeDModel?.LocalPath,
                     componentName: AltiumBridgeSerializer.GetDesignItemId(bundle.Component),
                     footprintName: manual ? pattern!.Name : AltiumBridgeSerializer.GetFootprintName(bundle.Component),
-                    schematicDisplay: display, existingPcbLibrary: pattern?.File);
+                    schematicDisplay: display, existingPcbLibrary: pattern?.File, linkedPcbLibraryFileName: target?.PcbLibraryPath);
             }
             // The display profile is part of the generated library identity.
             // Compare the exact export model when reusing a published library;
@@ -402,6 +531,7 @@ public sealed partial class MainViewModel
             var writer = _jobWriter;
             var jobOptions = new ImportJobOptions
                 {
+                    TargetLibraries = target, TargetProject = project,
                     ConflictPolicy = policy,
                     ExistingComponent = differenceBase,
                     BreakingChangeExplicitlyApproved = approved,
@@ -417,6 +547,7 @@ public sealed partial class MainViewModel
                     PublishedSchematicLibraryPath = publishedLibraries?.SchematicLibraryPath,
                     PublishedPcbLibraryPath = publishedLibraries?.PcbLibraryPath,
                     PublishedFootprint = publishedLibraries?.ResolvedFootprint,
+                    SelectedFootprintFromFile = manual && pattern!.File != null,
                     SelectedFootprint = manual ? pattern!.Name : null
                 };
             // Validation, SVG rendering and file checksums must not block the WPF dispatcher.
@@ -426,7 +557,9 @@ public sealed partial class MainViewModel
             var path = await Task.Run(() => writer.CreatePendingAsync(componentForExport, jobOptions, token), token);
             if (placeSchematicAfterImport)
             {
-                _activePlacementJobId = Path.GetFileName(path);
+                if (pending is { IsCompleted: false } && _modelCancellation is { } download)
+                    _placedDownloads.Add(download);
+                _activeAdPlacement = new(Path.GetFileName(path), selected, project, pending);
                 SetCompactStage(compactTarget > 0 ? "移入画布" : null);
                 IsPlacementInProgress = true;
                 // Activate AD only after the job is visible. The resident extension
@@ -489,11 +622,11 @@ public sealed partial class MainViewModel
             throw new ImportJobPolicyException("E_AD_EXTENSION_NOT_READY",
                 "未检测到活动的 AD 放置扩展。请打开 AD 原理图，必要时执行“工具 → 修复 AD 脚本注册”并重启 AD。");
     }
-    private bool CanCreateJob() => !_waitingForSymbol && !_buildingJob && !IsPlacementInProgress && !IsLoadingSelectedModel &&
+    private bool CanCreateJob() => !IsRetired && !_waitingForSymbol && !_buildingJob && !IsPlacementInProgress && !IsLoadingSelectedModel &&
         SelectedComponent is { Symbol: not null, Footprint: not null } component &&
                                    ReferenceEquals(_validatedSelection, component);
 
-    private bool CanActOnCurrent => !_waitingForSymbol && !_buildingJob && !_editingWidth && !IsPlacementInProgress && !Exporting && !IsSearching &&
+    private bool CanActOnCurrent => !IsRetired && !_waitingForSymbol && !_buildingJob && !_editingWidth && !IsPlacementInProgress && !Exporting && !IsSearching &&
         (HasSearched || string.IsNullOrWhiteSpace(Query));
     public bool CanExportCurrent => CanActOnCurrent && CanDownloadSelected;
     private bool CanPlaceInAltium() => ExportFirst || CadenceMode

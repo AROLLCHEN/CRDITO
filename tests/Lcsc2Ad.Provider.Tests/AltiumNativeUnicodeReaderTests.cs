@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Text;
-using System.Text.Json;
 using Lcsc2Ad.Providers.Models;
 using OpenMcdf;
 using OriginalCircuit.Altium.Serialization.Readers;
@@ -58,58 +56,17 @@ public sealed class AltiumNativeUnicodeReaderTests
     }
 
     [Fact]
-    public async Task NpnpUnicodePcbLib_KeepsNativePatternAndLegacyIndexInSync()
+    public async Task DirectExport_KeepsNativePatternAndLegacyIndexInSync()
     {
-        var repository = FindRepositoryRoot();
-        var backend = Path.Combine(repository, "external", "npnp", "target", "release", "npnp.exe");
-        if (!File.Exists(backend))
-        {
-            return;
-        }
-
         var directory = Path.Combine(Path.GetTempPath(), $"lcsc2ad-unicode-pcb-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         try
         {
-            var fixturePath = Path.Combine(
-                repository,
-                "external",
-                "npnp",
-                "tests",
-                "fixtures",
-                "easyeda_footprint.json");
-            using var fixture = JsonDocument.Parse(await File.ReadAllTextAsync(fixturePath));
-            var source = fixture.RootElement.GetProperty("result").GetProperty("dataStr").GetString();
-            Assert.False(string.IsNullOrWhiteSpace(source));
-            var sourcePath = Path.Combine(directory, "footprint.jsonl");
-            await File.WriteAllTextAsync(sourcePath, source, Encoding.UTF8);
-
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = backend,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            foreach (var argument in new[]
-                     {
-                         "export-pcblib-source", "--input", sourcePath,
-                         "--component-name", "插件,D10xL17mm",
-                         "--output", directory, "--force"
-                     })
-            {
-                startInfo.ArgumentList.Add(argument);
-            }
-
-            using var process = Process.Start(startInfo);
-            Assert.NotNull(process);
-            var output = process.StandardOutput.ReadToEndAsync();
-            var error = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
-            Assert.True(process.ExitCode == 0, $"{await error}\n{await output}");
-
-            var pcbLibPath = Assert.Single(Directory.GetFiles(directory, "*.PcbLib"));
+            var result = await DirectLibraryExporter.ExportAsync(
+                MockComponentFactory.Create0402Capacitor(), directory, footprintName: "插件,D10xL17mm");
+            Assert.Equal("插件,D10xL17mm",
+                AltiumNativeUnicodeReader.ReadFirstComponentParameter(result.SchematicLibraryPath, "Data", "MODELNAME"));
+            var pcbLibPath = result.PcbLibraryPath;
             using var input = File.OpenRead(pcbLibPath);
             Assert.Empty(new PcbLibReader().Read(input).Components);
             Assert.Equal(
@@ -162,20 +119,5 @@ public sealed class AltiumNativeUnicodeReaderTests
         {
             Directory.Delete(directory, recursive: true);
         }
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
-             directory is not null;
-             directory = directory.Parent)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "LCSC2AD.slnx")))
-            {
-                return directory.FullName;
-            }
-        }
-
-        throw new DirectoryNotFoundException("未找到测试仓库根目录。");
     }
 }

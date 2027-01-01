@@ -19,6 +19,7 @@
     <Project Path="tests/Lcsc2Ad.Provider.Tests/Lcsc2Ad.Provider.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
+    <Project Path="tools/Lcsc2Ad.DirectExport/Lcsc2Ad.DirectExport.csproj" />
     <Project Path="tools/Lcsc2Ad.Acceptance/Lcsc2Ad.Acceptance.csproj" />
     <Project Path="tools/Lcsc2Ad.GoldenGenerator/Lcsc2Ad.GoldenGenerator.csproj" />
     <Project Path="tools/Lcsc2Ad.StepBenchmark/Lcsc2Ad.StepBenchmark.csproj" />

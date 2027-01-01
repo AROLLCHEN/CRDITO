@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -17,14 +17,16 @@
     <Description>嘉立创器件库与 Altium Designer 的本地桥接工具</Description>
     <Copyright>Copyright (c) 2026 AROLLCHEN. All rights reserved.</Copyright>
     <LegalTrademarks>CRDITO is an independent product. Third-party names and marks belong to their respective owners.</LegalTrademarks>
-    <Version>1.0.15</Version>
-    <AssemblyVersion>1.0.15.0</AssemblyVersion>
-    <FileVersion>1.0.15.0</FileVersion>
+    <Version>1.0.16</Version>
+    <AssemblyVersion>1.0.16.0</AssemblyVersion>
+    <FileVersion>1.0.16.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <None Remove="Assets\Crdito.ico" />
     <EmbeddedResource Include="Cadence\crditoPlacement.tcl" LogicalName="CRDITO.Capture.tcl"/>
+    <EmbeddedResource Include="Cadence\netColors.tcl" LogicalName="CRDITO.netColors.tcl"/>
+    <EmbeddedResource Include="Cadence\netColors.il" LogicalName="CRDITO.netColors.il"/>
     <Resource Include="Assets\Crdito.ico" />
     <Using Remove="System.Drawing" />
     <Using Remove="System.Windows.Forms" />
@@ -35,26 +37,6 @@
     <ProjectReference Include="..\Lcsc2Ad.Persistence\Lcsc2Ad.Persistence.csproj" />
     <ProjectReference Include="..\Lcsc2Ad.Preview\Lcsc2Ad.Preview.csproj" />
     <ProjectReference Include="..\Lcsc2Ad.Providers.Models\Lcsc2Ad.Providers.Models.csproj" />
-  </ItemGroup>
-
-  <PropertyGroup>
-    <PcbProfile>debug</PcbProfile>
-    <PcbProfile Condition="'$(Configuration)' == 'Release'">release</PcbProfile>
-    <PcbBuildFlags Condition="'$(Configuration)' == 'Release'">--release</PcbBuildFlags>
-  </PropertyGroup>
-  <Target Name="BuildNpnp310" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true' and '$(MSBuildProjectName)' == 'Lcsc2Ad.App'">
-    <Exec WorkingDirectory="$(MSBuildProjectDirectory)\..\..\external\npnp310" Command="cargo build --locked --bin crdito-pcb $(PcbBuildFlags)" />
-  </Target>
-  <ItemGroup>
-    <Content Include="..\..\external\npnp310\target\$(PcbProfile)\crdito-pcb.exe" Link="crdito-pcb.exe" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="..\..\external\npnp310\LICENSE" Link="licenses\npnp310.txt" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
-
-  <ItemGroup Condition="Exists('..\..\external\npnp\target\release\npnp.exe')">
-    <Content Include="..\..\external\npnp\target\release\npnp.exe" Link="npnp.exe">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-    </Content>
   </ItemGroup>
 
   <!-- OCCSharp's native resolver requires its NuGet subdirectory. Keep one
