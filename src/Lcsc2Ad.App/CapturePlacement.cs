@@ -157,7 +157,7 @@ internal sealed record CapturePlacement(int Pid, string Bin, string DirectoryPat
         var libraryFolder = libraries.DirectoryFor(design);
         // The receipt contains only fingerprints. The actual source passed to Capture
         // is always the project/user OLB, including a repeated placement.
-        var recipe = part.Symbol?.Rectangles.Count > 0 ? "capture-v14-hollow" : "capture-v13-device-units";
+        var recipe = "capture-v15-label-spacing";
         if (selectedPsm == null) recipe += "-clean-step-1";
         var uuid = part.Parameters.GetValueOrDefault("JLC EDA 3D Model UUID");
         // The preview knows the model resource and transform before STEP bytes
@@ -232,6 +232,8 @@ internal sealed record CapturePlacement(int Pid, string Bin, string DirectoryPat
             if (!string.Equals(design, DesignFile(), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Capture 已切换工程，请重新放置。");
             var (open, verified) = await CaptureLibrary.AddPlacementAsync(Bin, scratch.FullName, target, xml, libraries.Separate, token);
+            name = CaptureLibrary.Name(verified);
+            target = libraries.Target(design,name);
             await startPlacement(target, name, resolved, !existing,
                 open ? Path.Combine(scratch.FullName, "result.olb") : null);
             // Capture has committed the OLB. Later appends must not be mistaken

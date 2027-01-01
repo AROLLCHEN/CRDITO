@@ -28,6 +28,80 @@ public class CaptureSymbolLayoutTests
         return new XElement("LibPart", view);
     }
 
+    private static XElement WithControls(bool extra)
+    {
+        var part=Unit(true);
+        part.AddFirst(XElement.Parse("<Defn CellName='AMP_C123'/>"));
+        var view=part.Element("NormalView")!;
+        var top=extra ? 20 : 10;
+        foreach (var node in view.Descendants("Defn"))
+        foreach (var attr in node.Attributes().Where(a=>a.Name.LocalName is "y1" or "y2" or "startY" or "hotptY"))
+            attr.Value=((int)attr+top).ToString();
+        var box=view.Element("SymbolBBox")!.Element("Defn")!;
+        box.SetAttributeValue("y1",0);
+        box.SetAttributeValue("y2",extra ? 70 : 50);
+        void Control(string name,int n,int y,int x,int end)
+        {
+            view.Add(XElement.Parse($"<Line><Defn x1='{x}' y1='{end}' x2='0' y2='{y}'/></Line>"));
+            view.Add(XElement.Parse($"<SymbolPinScalar><Defn name='{name}' position='{n}' startX='0' startY='{y}' hotptX='-20' hotptY='{y}' type='0' visible='1'/></SymbolPinScalar>"));
+        }
+        if(extra)
+        {
+            Control("NC#1",5,0,12,26);
+            Control("NC#5",6,10,6,23);
+            Control("DIS#",7,70,6,57);
+        }
+        else Control("DIS",5,0,6,13);
+        view.Add(XElement.Parse("<SymbolUserProp><Defn name='LCSC Part' val='C123'/></SymbolUserProp>"));
+        return new XElement("Package",XElement.Parse("<Defn name='AMP_C123' refdesPrefix='U' pcbFootprint='SOT'/>"),part);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExtraControlLeadsDoNotCollideWithInputsOrSupplies(bool extra)
+    {
+        var package=WithControls(extra);
+        var previous=new XElement(package);
+        Assert.True(CaptureSymbolLayout.Apply(package));
+        var labels=package.Descendants("CommentText").Elements("Defn").ToArray();
+        Assert.Equal(extra ? 8 : 6,labels.Length);
+        var pins=package.Descendants("SymbolPinScalar").Elements("Defn").ToArray();
+        Assert.Equal(previous.Descendants("SymbolPinScalar").Elements("Defn").Select(p=>p.Attribute("name")!.Value),
+            pins.Select(p=>p.Attribute("name")!.Value));
+        foreach(var a in labels)
+        foreach(var b in labels.Where(item=>item!=a))
+            Assert.True((int)a.Attribute("x2")!<(int)b.Attribute("x1")! || (int)b.Attribute("x2")!<(int)a.Attribute("x1")! ||
+                        (int)a.Attribute("y2")!<(int)b.Attribute("y1")! || (int)b.Attribute("y2")!<(int)a.Attribute("y1")!);
+        foreach(var p in pins)
+        {
+            Assert.Equal(0,(int)p.Attribute("hotptX")!%10);
+            Assert.Equal(0,(int)p.Attribute("hotptY")!%10);
+        }
+        var mismatch=new XElement(package);
+        mismatch.Descendants("SymbolPinScalar").First().Element("Defn")!.SetAttributeValue("type",7);
+        Assert.False(CaptureLibrary.TryLayoutRevision(previous,mismatch));
+        Assert.True(CaptureLibrary.TryLayoutRevision(previous,package));
+        Assert.Equal("AMP_C123",CaptureLibrary.Name(previous));
+        Assert.Equal("AMP_V2_C123",CaptureLibrary.Name(package));
+        Assert.Equal(CaptureLibrary.Name(package),(string?)package.Element("LibPart")!.Element("Defn")!.Attribute("CellName"));
+        Assert.False(CaptureLibrary.TryLayoutRevision(package,new XElement(package)));
+    }
+
+    [Fact]
+    public void CornerAndOpposingNamesOnlyExpandWhenClearanceIsInsufficient()
+    {
+        BlockLabelLayout.Lead[] pins=[new(0,10,false,"ANALOG_INPUT"),new(80,10,false,"DATA_OUT"),
+            new(10,0,true,"VREF"),new(10,60,true,"VREF_RETURN")];
+        var growth=BlockLabelLayout.Measure(80,60,pins);
+        Assert.True(growth.Width>0 && growth.Height>0);
+        Assert.True(growth.Left>0 || growth.Top>0);
+        Assert.Equal(0,growth.Width%10);
+        Assert.Equal(0,growth.Height%10);
+        Assert.Equal(default,BlockLabelLayout.Measure(200,120,
+            [new(0,60,false,"IN"),new(200,60,false,"OUT"),new(100,0,true,"+VS")]));
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(4)]

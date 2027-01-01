@@ -176,6 +176,8 @@ public static class DirectLibraryExporter
                 { [AmplifierProjection.LayoutParameter] = AmplifierProjection.LayoutName } };
             display = display with { ShowPinNames = false };
         }
+        else if (BlockLabelLayout.ForAltium(source,display.ShowPinNames) is { } fitted)
+            source = source with { Symbol=fitted };
         var sch = AltiumSourceProjection.LinkedSymbol(source, rows, name, pattern, linked, display);
         var library = new SchLibrary();
         library.Add(sch);

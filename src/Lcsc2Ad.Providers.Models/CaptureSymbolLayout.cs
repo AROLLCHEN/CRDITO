@@ -9,7 +9,7 @@ internal static class CaptureSymbolLayout
 {
     private static int At(XElement p, string attr) => (int)p.Attribute(attr)!;
     private static string Label(XElement p) => (string?)p.Attribute("name") ?? "";
-    private static int Span(string s) => s.Sum(ch => ch > 127 ? 10 : "MW@#".Contains(ch) ? 9 : 7);
+    internal static int Span(string s) => s.Sum(ch => ch > 127 ? 10 : "MW@#".Contains(ch) ? 9 : 7);
     private static int Grid(int n) => (n + 9) / 10 * 10;
 
     public static bool Apply(XElement package)
@@ -27,7 +27,7 @@ internal static class CaptureSymbolLayout
 
     internal static bool Amplifier(XElement view, XElement box, XElement[] pins)
     {
-        if (pins.Length > 5 || view.Elements().Any(e => e.Name.LocalName is
+        if (pins.Length > 12 || view.Elements().Any(e => e.Name.LocalName is
             "Rect" or "Arc" or "Ellipse" or "Polygon" or "Polyline")) return false;
         // Multi-section parts sometimes repeat their section letter inside the
         // triangle. Only move the verified cell suffix, never arbitrary artwork.
@@ -50,31 +50,63 @@ internal static class CaptureSymbolLayout
         int w = At(box, "x2"), h = At(box, "y2");
         if (At(box, "x1") != 0 || At(box, "y1") != 0 || w < 10 || h < 10) return false;
         var lines = view.Elements("Line").Elements("Defn").ToArray();
-        bool Edge(int x, int y, int u, int v) => lines.Any(l =>
-            (At(l, "x1"), At(l, "y1"), At(l, "x2"), At(l, "y2")) == (x, y, u, v) ||
-            (At(l, "x1"), At(l, "y1"), At(l, "x2"), At(l, "y2")) == (u, v, x, y));
-        if (!Edge(0, 0, 0, h) || !Edge(0, 0, w, h / 2) || !Edge(0, h, w, h / 2)) return false;
-        var inputs = pins.Where(p => At(p, "hotptX") < 0 && At(p, "startX") == 0)
-            .OrderBy(p => At(p, "startY")).ToArray();
-        var outputs = pins.Where(p => At(p, "hotptX") > w && At(p, "startX") == w).ToArray();
-        var top = pins.Where(p => At(p, "hotptY") < 0 && At(p, "startY") == 0).ToArray();
-        var bottom = pins.Where(p => At(p, "hotptY") > h && At(p, "startY") == h).ToArray();
-        if (inputs.Length != 2 || outputs.Length != 1 || top.Length > 1 || bottom.Length > 1 ||
-            pins.Length != 3 + top.Length + bottom.Length || At(inputs[0], "startY") == At(inputs[1], "startY"))
+        // An enable or NC lead can extend above/below the actual triangle.
+        // Recover the triangle from its three edges, independent of the box.
+        var spine = lines.Where(l => At(l,"x1")==0 && At(l,"x2")==0).ToArray();
+        if (spine.Length != 1) return false;
+        var y0 = Math.Min(At(spine[0],"y1"),At(spine[0],"y2"));
+        var y1 = Math.Max(At(spine[0],"y1"),At(spine[0],"y2"));
+        var tip = (y0 + y1) / 2;
+        if (y1-y0 < 20 || y0 < 0 || y1 > h) return false;
+        XElement? Edge(int start) => lines.FirstOrDefault(l =>
+            (At(l,"x1"),At(l,"y1"),At(l,"x2"),At(l,"y2")) == (0,start,w,tip) ||
+            (At(l,"x2"),At(l,"y2"),At(l,"x1"),At(l,"y1")) == (0,start,w,tip));
+        if (Edge(y0) is not { } upper || Edge(y1) is not { } lower) return false;
+        static int X(XElement p) => At(p,"startX");
+        static int Y(XElement p) => At(p,"startY");
+        var left = pins.Where(p => X(p)==0 && At(p,"hotptX")<0 && At(p,"hotptY")==Y(p)).OrderBy(Y).ToArray();
+        var right = pins.Where(p => X(p)==w && At(p,"hotptX")>w && At(p,"hotptY")==Y(p)).OrderBy(Y).ToArray();
+        var inputs = left.Where(p => Y(p)>y0 && Y(p)<y1).ToArray();
+        var outputs = right.Where(p => Y(p)==tip).ToArray();
+        var top = pins.Where(p => At(p,"hotptX")==X(p) && At(p,"hotptY")<Y(p) && Y(p)<tip).OrderBy(X).ToArray();
+        var bottom = pins.Where(p => At(p,"hotptX")==X(p) && At(p,"hotptY")>Y(p) && Y(p)>tip).OrderBy(X).ToArray();
+        if (inputs.Length!=2 || outputs.Length!=1 || Y(inputs[0])>=tip || Y(inputs[1])<=tip ||
+            top.Length>3 || bottom.Length>3 || left.Length+right.Length+top.Length+bottom.Length!=pins.Length)
             return false;
 
-        var signs = inputs.Select(p => At(p, "startY")).ToArray();
-        // Only replace the standard polarity strokes and mid-body rail stubs.
-        // Leave comparators with hysteresis or additional artwork intact.
-        bool Mark(XElement l, int y) => At(l, "x1") > 0 && At(l, "x2") > 0 &&
-            Math.Max(At(l, "x1"), At(l, "x2")) <= w / 3 &&
-            Math.Abs(At(l, "y1") - y) <= 4 && Math.Abs(At(l, "y2") - y) <= 4;
-        bool Stub(XElement l) => At(l, "x1") == w / 2 && At(l, "x2") == w / 2 &&
-            (Math.Min(At(l, "y1"), At(l, "y2")) == 0 && Math.Max(At(l, "y1"), At(l, "y2")) == h / 4 ||
-             Math.Max(At(l, "y1"), At(l, "y2")) == h && Math.Min(At(l, "y1"), At(l, "y2")) == h - h / 4);
-        var marks = signs.Select(y => lines.Where(l => Mark(l, y)).ToArray()).ToArray();
-        if (marks.Any(m => m.Length is < 1 or > 2) || marks.Sum(m => m.Length) != 3 ||
-            lines.Length != 6 + lines.Count(Stub)) return false;
+        // Only consume verified polarity marks and leads terminating on a slope.
+        // Unknown artwork (e.g. a comparator hysteresis curve) is left intact.
+        var used = new HashSet<XElement> { spine[0], upper, lower };
+        bool Mark(XElement l, int y) => At(l,"x1")>0 && At(l,"x2")>0 &&
+            Math.Max(At(l,"x1"),At(l,"x2"))<=w/3 &&
+            Math.Abs(At(l,"y1")-y)<=4 && Math.Abs(At(l,"y2")-y)<=4 &&
+            (At(l,"x1")==At(l,"x2") || At(l,"y1")==At(l,"y2"));
+        var marks = inputs.Select(p => lines.Where(l => Mark(l,Y(p))).ToArray()).ToArray();
+        if (marks.Sum(m=>m.Length)!=3 || marks.Any(m=>m.Count(l=>At(l,"y1")==At(l,"y2"))!=1))
+            return false;
+        foreach (var mark in marks.SelectMany(m=>m)) if (!used.Add(mark)) return false;
+        var auxiliary = left.Except(inputs).Concat(right.Except(outputs)).ToArray();
+        foreach (var pin in auxiliary.Concat(top).Concat(bottom))
+        {
+            bool OnSlope(int x,int y) => x>0 && x<w &&
+                Math.Abs((Y(pin)<tip ? y-y0 : y1-y)*w-x*(tip-y0)) <= w;
+            bool Joins(XElement l,int a,int b) =>
+                At(l,$"x{a}")==X(pin) && At(l,$"y{a}")==Y(pin) && OnSlope(At(l,$"x{b}"),At(l,$"y{b}"));
+            var lead = lines.FirstOrDefault(l=>!used.Contains(l) && (Joins(l,1,2) || Joins(l,2,1)));
+            if (lead!=null) used.Add(lead);
+            else if (!OnSlope(X(pin),Y(pin)) && !Label(pin).Split('#')[0].Trim().Equals("NC",StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        // Shared artwork can retain the two standard mid-body stubs on
+        // sections whose power pins only occur on the first section.
+        bool RailStub(XElement l)
+        {
+            if (At(l,"x1")!=w/2 || At(l,"x2")!=w/2) return false;
+            var a=Math.Min(At(l,"y1"),At(l,"y2"));
+            var b=Math.Max(At(l,"y1"),At(l,"y2"));
+            return a==y0 && b==y0+(y1-y0)/4 || b==y1 && a==y1-(y1-y0)/4;
+        }
+        if (lines.Any(l=>!used.Contains(l) && !RailStub(l))) return false;
         var plus = marks[0].Length == 2 ? 0 : 1;
         var names = view.Element("IsPinNamesVisible")?.Element("Defn");
         var show = (string?)names?.Attribute("val") == "1";
@@ -89,13 +121,30 @@ internal static class CaptureSymbolLayout
         var inputWidth = inputLabels.Max(Span);
         var outputWidth = Span(Label(outputs[0]));
         var railWidth = top.Concat(bottom).Select(p => Span(Label(p))).DefaultIfEmpty().Max();
-        // Reserve a clear lane between the input polarities and the output.
-        // Leave 8 units of whitespace on either side of the section letter.
         var gap = section == null ? 8 : Span(section) + 16;
         var width = show ? Grid(Math.Max(100, Math.Max(2 * (inputWidth + 14),
             Math.Max(14 + inputWidth + gap + outputWidth + 30, 2 * (railWidth + 10))))) : 60;
-        var height = show ? Math.Max(100, Grid(width / 3) * 2) : 60;
-        int mid = height / 2, rail = Grid(width * 2 / 5);
+        var lanes = new List<(XElement Pin, int Direction, int Rank, bool Left)>();
+        foreach (var group in auxiliary.GroupBy(p => (Left:X(p)==0, Direction:Y(p)<tip ? -1 : 1)))
+        {
+            int rank=0;
+            foreach(var p in group.OrderBy(p=>Math.Abs(Y(p)-tip)))
+                lanes.Add((p,group.Key.Direction,++rank,group.Key.Left));
+        }
+        // Each extra left control gets its own grid row. Reserve a clear
+        // wedge above and below the slope for supply labels and right NC pins.
+        var mid = Math.Max(show ? 50 : 30, Grid(width/3));
+        if (lanes.Count>0) mid=Math.Max(mid,30+20*lanes.Max(p=>p.Rank));
+        var railPitch = show ? Grid(railWidth+14) : 20;
+        var railCount = Math.Max(top.Length,bottom.Length);
+        if (railCount>1) width=Math.Max(width,Grid((railCount*railPitch+20)*3/2));
+        foreach(var lane in lanes)
+        {
+            var span = show ? Span(Label(lane.Pin))+10 : 8;
+            var room = lane.Left ? mid-10-20*lane.Rank-8 : mid-20*lane.Rank-8;
+            width=Math.Max(width,Grid((span*mid+room-1)/room));
+        }
+        int height=2*mid, rail=Grid(width*2/5);
         const int offset = 10;
         var art = new List<XElement>();
         void Line(int x, int y, int u, int v) => art.Add(new XElement("Line", new XElement("Defn",
@@ -107,6 +156,7 @@ internal static class CaptureSymbolLayout
             p.SetAttributeValue("startY", y);
             p.SetAttributeValue("hotptX", x + dx);
             p.SetAttributeValue("hotptY", y + dy);
+            p.Parent?.Element("IsLong")?.Element("Defn")?.SetAttributeValue("val", 1);
         }
         Line(0, 0, 0, height);
         Line(0, 0, width, mid);
@@ -127,15 +177,27 @@ internal static class CaptureSymbolLayout
             var center = show ? (14 + inputWidth + outputX) / 2 : width * 2 / 5;
             art.Add(Text(section, center - Span(section) / 2, mid - 5));
         }
-        var lead = (int)Math.Round((double)rail * mid / width);
-        void Supply(XElement p, int edge, int direction)
+        foreach (var lane in lanes)
         {
-            Pin(p, rail, edge, 0, 20 * direction);
-            Line(rail, edge, rail, edge - lead * direction);
-            if (show) art.Add(Text(Label(p), rail + 5, edge == 0 ? 4 : height - 14));
+            var p = lane.Pin;
+            var y = mid + lane.Direction * (lane.Left ? 10+20*lane.Rank : mid-20*lane.Rank);
+            Pin(p, lane.Left ? 0 : width, y, lane.Left ? -20 : 20, 0);
+            if (show) art.Add(Text(Label(p), lane.Left ? 5 : width-5-Span(Label(p)), y-5));
         }
-        if (top.Length > 0) Supply(top[0], 0, -1);
-        if (bottom.Length > 0) Supply(bottom[0], height, 1);
+        void Supply(XElement[] pinsOnEdge, int edge, int direction)
+        {
+            for (int i=0; i<pinsOnEdge.Length; i++)
+            {
+                var pin=pinsOnEdge[i];
+                var x=rail+i*railPitch;
+                var lead=(int)Math.Round((double)x*mid/width);
+                Pin(pin,x,edge,0,20*direction);
+                Line(x,edge,x,edge-lead*direction);
+                if (show) art.Add(Text(Label(pin),x+5,edge==0 ? 4 : height-14));
+            }
+        }
+        Supply(top,0,-1);
+        Supply(bottom,height,1);
         view.Elements("Line").Remove();
         comments.Remove();
         view.Element("SymbolPinScalar")!.AddBeforeSelf(art);
@@ -165,22 +227,40 @@ internal static class CaptureSymbolLayout
                 "Line" or "Arc" or "Polygon" or "Polyline" or "CommentText")) return false;
         var rect = view.Element("Rect")!.Element("Defn")!;
         var right = At(box, "x2");
-        if (At(box, "x1") != 0 || At(rect, "x1") != 0 || At(rect, "x2") != right ||
-            pins.Any(p => At(p, "hotptY") != At(p, "startY") ||
-                At(p, "startX") != 0 && At(p, "startX") != right)) return false;
-        var need = pins.GroupBy(p => At(p, "startY")).Max(row =>
-            row.GroupBy(p => At(p, "startX")).Sum(side => side.Max(p => Span(Label(p))) + 6) + 8);
-        int delta = Grid(need) - right;
-        if (delta <= 0) return false;
-        foreach (var p in pins.Where(p => At(p, "startX") == right))
+        var bottom = At(box, "y2");
+        if (At(box, "x1")!=0 || At(box,"y1")!=0 || At(rect,"x1")!=0 || At(rect,"x2")!=right ||
+            At(rect,"y1")!=0 || At(rect,"y2")!=bottom || pins.Any(p=>
+                (At(p,"hotptX")==At(p,"startX"))==(At(p,"hotptY")==At(p,"startY")))) return false;
+
+        var leads=pins.Select(p=>new BlockLabelLayout.Lead(At(p,"startX"),At(p,"startY"),
+            At(p,"hotptX")==At(p,"startX"),Label(p))).ToArray();
+        var growth=BlockLabelLayout.Measure(right,bottom,leads);
+        if (growth==default) return false;
+        for(int i=0; i<pins.Length; i++)
         {
-            p.SetAttributeValue("startX", right + delta);
-            p.SetAttributeValue("hotptX", At(p, "hotptX") + delta);
+            var pin=pins[i];
+            var lead=leads[i];
+            int dx=lead.Vertical ? growth.Left : lead.X==right ? growth.Width : 0;
+            int dy=lead.Vertical ? lead.Y==bottom ? growth.Height : 0 : growth.Top;
+            pin.SetAttributeValue("startX",lead.X+dx);
+            pin.SetAttributeValue("startY",lead.Y+dy);
+            pin.SetAttributeValue("hotptX",At(pin,"hotptX")+dx);
+            pin.SetAttributeValue("hotptY",At(pin,"hotptY")+dy);
         }
-        foreach (var e in view.Elements("Ellipse").Elements("Defn").Where(d => At(d, "x1") > right / 2))
-            foreach (var a in new[] { "x1", "x2" }) e.SetAttributeValue(a, At(e, a) + delta);
-        box.SetAttributeValue("x2", right + delta);
-        rect.SetAttributeValue("x2", right + delta);
+        foreach (var e in view.Elements("Ellipse").Elements("Defn"))
+        {
+            if (At(e,"x1")>right/2)
+                foreach (var a in new[] { "x1","x2" }) e.SetAttributeValue(a,At(e,a)+growth.Width);
+            if (At(e,"y1")>bottom/2)
+                foreach (var a in new[] { "y1","y2" }) e.SetAttributeValue(a,At(e,a)+growth.Height);
+        }
+        foreach (var prop in view.Elements("SymbolDisplayProp").Elements("Defn"))
+            if (At(prop,"locY")>=bottom) prop.SetAttributeValue("locY",At(prop,"locY")+growth.Height);
+        foreach(var edge in new[]{box,rect})
+        {
+            edge.SetAttributeValue("x2",right+growth.Width);
+            edge.SetAttributeValue("y2",bottom+growth.Height);
+        }
         return true;
     }
 }

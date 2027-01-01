@@ -456,6 +456,9 @@ public partial class MainWindow
             // Native libraries with positioned text already carry their labels.
             display = display with { ShowPinNames = false };
         }
+        else if (component != null && scene is { CaptureSections.Count:0 } &&
+                 BlockLabelLayout.ForAltium(component,display.ShowPinNames) is { } fitted)
+            scene = BlockLabelLayout.Preview(fitted,scene);
         if (scene != null && component == null && scene.Designator == null && display.ShowDesignator)
         {
             var bounds = CalculateAltiumReferenceBounds(scene, unit, CalculateAltiumSymbolBounds(scene, unit));

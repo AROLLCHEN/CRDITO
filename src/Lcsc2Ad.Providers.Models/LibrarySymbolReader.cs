@@ -98,7 +98,7 @@ internal sealed class LibrarySymbolReader
         foreach(var e in c.Ellipses.OfType<SchEllipse>())
             s._ellipses.Add(new(){Part=e.OwnerPartId,Center=Point(e.Center),RadiusX=e.RadiusX.ToRaw(),RadiusY=e.RadiusY.ToRaw(),ColorBgr=Ink,LineWidth=1});
         var positioned = c.Parameters.OfType<SchParameter>().Any(p =>
-            p.Name==AmplifierProjection.LayoutParameter && p.Value==AmplifierProjection.LayoutName);
+            p.Name==AmplifierProjection.LayoutParameter && p.Value is AmplifierProjection.LayoutName or "amp-layout-1");
         foreach(var label in c.Labels.OfType<SchLabel>().Where(l=>!l.IsHidden))
         {
             var location=Point(label.Location);
@@ -106,14 +106,18 @@ internal sealed class LibrarySymbolReader
             if (positioned) location = location with { Y=location.Y+AmplifierProjection.TextBaseline*100_000L };
             s._labels.Add(new(){Part=label.OwnerPartId,Location=location,Text=label.Text ?? "",ColorBgr=Ink});
         }
-        return s.Build(c.PartCount) with { HasPositionedPinLabels=positioned };
+        var identifier = c.Parameters.OfType<SchParameter>().FirstOrDefault(p=>p.Name=="Designator")?.Value ?? c.DesignatorPrefix;
+        return s.Build(c.PartCount) with
+        {
+            HasPositionedPinLabels=positioned,
+            Designator=string.IsNullOrWhiteSpace(identifier) ? null : new AltiumPreviewText { Text=identifier, ColorBgr=Ink }
+        };
     }
 
     public void CaptureUnit(XElement view,int unit, IEnumerable<XElement> numbers)
     {
         // Match the Capture Legacy palette on the schematic preview's light
         // canvas. Native libraries keep the theme-dependent color index 48.
-        var block = view.Element("Rect") != null;
         const int bodyBlue = 0xFF0000;
         const int pinRed = 0x0000FF;
         const int fieldNavy = 0x800000;
@@ -123,7 +127,7 @@ internal sealed class LibrarySymbolReader
             var prop=view.Elements("SymbolDisplayProp").Elements("Defn").FirstOrDefault(p=>(string?)p.Attribute("name")==name);
             var value=(string?)view.Element(element)?.Element("Defn")?.Attribute("name");
             if(prop==null || string.IsNullOrEmpty(value))return null;
-            return new AltiumPreviewText{Text=value.TrimEnd('?')+suffix,ColorBgr=block ? fieldNavy : Ink,
+            return new AltiumPreviewText{Text=value.TrimEnd('?')+suffix,ColorBgr=fieldNavy,
                 Location=new(Raw(prop,"locX"),-Raw(prop,"locY"))};
         }
         _sections[unit]=new(Field("Part Reference","Reference","?"),Field("Value","PartValue",""));
@@ -146,11 +150,11 @@ internal sealed class LibrarySymbolReader
                     var dy=-Raw(d,"hotptY")-y;
                     if (dx==0 && dy==0 && (string?)d.Attribute("visible")=="0") break;
                     _pins.Add(new(){Part=unit, Location=new(x,y), Length=Math.Max(Math.Abs(dx),Math.Abs(dy)),
-                        Orientation=(byte)(dx>0?0:dx<0?2:dy>0?1:3),ColorBgr=block ? pinRed : Ink,
+                        Orientation=(byte)(dx>0?0:dx<0?2:dy>0?1:3),ColorBgr=pinRed,
                         Name=(string?)d.Attribute("name") ?? "",Designator=string.Join("/",mapping[(string?)d.Attribute("position")]),
                         ShowName=showNames,ShowDesignator=showNumbers});
                     break;
-                case "Line": Line(unit,a,b);break;
+                case "Line": _lines.Add(new() { Part=unit, Points=[a,b], ColorBgr=bodyBlue, LineWidth=1 });break;
                 case "Rect":
                     var solid = (int?)d.Attribute("fillStyle") == 0;
                     _rects.Add(new() { Part=unit, Corner1=a, Corner2=b, ColorBgr=bodyBlue, LineWidth=1,
@@ -172,7 +176,7 @@ internal sealed class LibrarySymbolReader
                     }
                     break;
                 case "CommentText":
-                    _labels.Add(new(){Part=unit,Location=new(Raw(d,"locX"),-Raw(d,"locY")),Text=(string?)d.Attribute("name") ?? "",ColorBgr=Ink});
+                    _labels.Add(new(){Part=unit,Location=new(Raw(d,"locX"),-Raw(d,"locY")),Text=(string?)d.Attribute("name") ?? "",ColorBgr=fieldNavy});
                     break;
             }
         }

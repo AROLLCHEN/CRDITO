@@ -277,7 +277,7 @@ public sealed partial class MainViewModel
         var component = card.Symbol != null ? card :
             (await LocalPreviewAsync(card).WaitAsync(token))?.Component ?? card;
         var item = LibraryItem.Cached(component);
-        if (!CadenceMode || component.Symbol is not { Rectangles.Count: > 0 } || component.Footprint == null)
+        if (!CadenceMode || component.Symbol == null || component.Footprint == null)
             return item;
         var display = DisplayFor(item);
         var capture = await Task.Run(() => CadenceExporter.PreviewSymbol(component,display),token);

@@ -708,7 +708,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         };
         var revision = component.Symbol?.IsPassivePair() == true ? "terminal-passive-1|"
             : AmplifierProjection.TryLayout(component.PreviewScene?.Schematic, display.ShowPinNames) != null
-                ? "amp-layout-1|" : null;
+                ? AmplifierProjection.LayoutName + "|"
+                : BlockLabelLayout.ForAltium(component,display.ShowPinNames)!=null ? "block-spacing-1|" : null;
         if (component.ThreeDModel!=null) revision+="clean-step-1|";
         return component with { Parameters = parameters, ContentHash = revision != null
             ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(revision + component.ContentHash)))

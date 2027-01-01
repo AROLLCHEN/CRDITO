@@ -45,11 +45,7 @@ public partial class MainWindow
             if(key==null)return;
             try
             {
-                var item=await Task.Run(async ()=>{
-                    var file=await provider.GetFootprintSourceAsync(part.SourcePartId,part,token);
-                    var xml=await CadenceExporter.PreviewPackageAsync(part.SourcePartId,file,token,part);
-                    return CadenceExporter.PreviewSymbol(xml,part.SourcePartId,display);
-                },token);
+                var item=await Task.Run(()=>CadenceExporter.PreviewSymbol(part,display),token);
                 if(token.IsCancellationRequested)return;
                 _capturePreview=item.Schematic;
                 QueuePreviewRedrawAfterLayout();

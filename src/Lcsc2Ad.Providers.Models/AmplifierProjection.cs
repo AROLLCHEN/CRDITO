@@ -11,7 +11,7 @@ public static class AmplifierProjection
 {
     private const long Scale = 100_000;
     internal const string LayoutParameter = "CRDITO Symbol Layout";
-    internal const string LayoutName = "amp-layout-1";
+    public const string LayoutName = "amp-layout-2";
     internal const int TextBaseline = 8;
     private static readonly ConditionalWeakTable<AltiumSchematicPreviewScene, Plans> Cache = new();
     private sealed class Plans(AltiumSchematicPreviewScene scene)
@@ -23,7 +23,7 @@ public static class AmplifierProjection
     public static AltiumSchematicPreviewScene? TryLayout(AltiumSchematicPreviewScene? scene, bool showNames)
     {
         if (scene == null || scene.PartCount < 1 || scene.PartCount > 26 ||
-            scene.Pins.Count < 3 * scene.PartCount || scene.Pins.Count > 5 * scene.PartCount ||
+            scene.Pins.Count < 3 * scene.PartCount || scene.Pins.Count > 12 * scene.PartCount ||
             scene.Polylines.Count < 4 * scene.PartCount || scene.Rectangles.Count + scene.Arcs.Count + scene.Ellipses.Count != 0)
             return null;
         var plans = Cache.GetValue(scene, s => new Plans(s));
@@ -37,10 +37,10 @@ public static class AmplifierProjection
         {
             var pins = scene.Pins.Where(p=>p.Part == unit).ToArray();
             var lines = scene.Polylines.Where(l=>l.Part == unit).ToArray();
-            if (pins.Length is < 3 or > 5 || lines.Length is < 4 or > 8 || lines.Any(l=>l.Points.Count < 2)) return null;
-            var points = lines.SelectMany(l=>l.Points).ToArray();
+            if (pins.Length is < 3 or > 12 || lines.Length is < 4 or > 18 || lines.Any(l=>l.Points.Count < 2)) return null;
+            var points = lines.SelectMany(l=>l.Points).Concat(pins.Select(p=>p.Location)).ToArray();
             long left = points.Min(p=>p.X), top = points.Max(p=>p.Y);
-            if (points.Concat(pins.Select(p=>p.Location)).Any(p=>(p.X-left)%Scale!=0 || (top-p.Y)%Scale!=0)) return null;
+            if (points.Any(p=>(p.X-left)%Scale!=0 || (top-p.Y)%Scale!=0)) return null;
             int X(AltiumPreviewPoint p) => (int)((p.X-left)/Scale);
             int Y(AltiumPreviewPoint p) => (int)((top-p.Y)/Scale);
             int width = points.Max(X), height = points.Max(Y);
@@ -59,15 +59,6 @@ public static class AmplifierProjection
             foreach (var pin in pins)
             {
                 int x = X(pin.Location), y = Y(pin.Location);
-                // Some sources extend power pins all the way to the slope.
-                // Split that lead at the box edge as the Capture writer does.
-                if (pin.Orientation is 1 or 3)
-                {
-                    var edge = pin.Orientation == 1 ? 0 : height;
-                    if (x!=width/2 || y!=edge && Math.Abs(y-edge)!=height/4) return null;
-                    if (y!=edge) view.Add(Item("Line",("x1",x),("x2",x),("y1",edge),("y2",y)));
-                    y=edge;
-                }
                 var (dx,dy)=pin.Orientation switch {0=>(20,0),1=>(0,-20),2=>(-20,0),_=>(0,20)};
                 view.Add(Item("SymbolPinScalar",("name",pin.Name),("position",pin.Designator),
                     ("startX",x),("startY",y),("hotptX",x+dx),("hotptY",y+dy)));
@@ -108,6 +99,9 @@ public static class AmplifierProjection
         // The intermediate Capture view only provided geometry; its empty
         // section fields must not override AD's native designator and comment.
         return mapped with { Designator=scene.Designator, Comment=scene.Comment,
+            Pins=mapped.Pins.Select(p=>p with {ColorBgr=0}).ToArray(),
+            Polylines=mapped.Polylines.Select(p=>p with {ColorBgr=0x82381A}).ToArray(),
+            Labels=mapped.Labels.Select(p=>p with {ColorBgr=0x82381A}).ToArray(),
             CaptureSections=scene.CaptureSections, HasPositionedPinLabels=true };
     }
 

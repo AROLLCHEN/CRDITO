@@ -789,7 +789,7 @@ public static class AltiumLibraryExporter
     private static CoordPoint ToCoordPoint(SizeUm size) => new(Coord.FromMm(size.Width / 1000d), Coord.FromMm(size.Height / 1000d));
     private static PointUm Subtract(PointUm point, PointUm origin) => new(point.X - origin.X, point.Y - origin.Y);
 
-    private static PointUm PinInnerPoint(SymbolPin pin) => pin.Orientation switch
+    internal static PointUm PinInnerPoint(SymbolPin pin) => pin.Orientation switch
     {
         CorePinOrientation.Left => pin.ConnectionPoint with { X = pin.ConnectionPoint.X - pin.LengthUm },
         CorePinOrientation.Right => pin.ConnectionPoint with { X = pin.ConnectionPoint.X + pin.LengthUm },

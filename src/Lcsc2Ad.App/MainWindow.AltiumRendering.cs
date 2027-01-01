@@ -40,76 +40,52 @@ public partial class MainWindow
         AltiumSchematicDisplayOptions display)
     {
         var bounds = CalculateAltiumSymbolBounds(scene, unitIndex);
-        var map = CreateAltiumTransform(canvas, bounds, 72, new PreviewViewState());
         var pins = scene.Pins.Where(pin => BelongsToPart(pin.Part, unitIndex)).ToArray();
         var capture = scene.CaptureSections.GetValueOrDefault(unitIndex);
-        var captureBlock = capture != null && scene.Rectangles.Any(r => BelongsToPart(r.Part, unitIndex));
-        var showPinNames = display.ShowPinNames;
+        var showPinNames = display.ShowPinNames && !scene.HasPositionedPinLabels;
         var showPinNumbers = display.ShowPinNumbers;
         var showPinLabels = showPinNames || showPinNumbers;
 
-        // Fit the actual text for this page before laying out the geometry. Reserving a
-        // top band is important for short compact panes and parts with artwork above
-        // the main body (e.g. LED arrows). Never change the exported coordinates.
-        var comment = scene.Comment;
-        var commentText = display.NominalValue ??
-            (string.IsNullOrWhiteSpace(comment?.Text) || comment.Text == "*" ? componentName : comment.Text);
-        var fields = new List<FormattedText>(2);
-        var fieldSize = Math.Min(EnsureReadableSchematicFieldFontSize(DetermineAltiumSymbolLabelFontSize(map), textZoom),
-            Math.Clamp(canvas.ActualHeight * 0.07, 9, 22));
-        var available = Math.Max(1, canvas.ActualWidth - 12);
-        void AddField(string text, Brush brush)
-        {
-            var label = CreateAltiumFormattedText(text, brush, fieldSize);
-            if (label.WidthIncludingTrailingWhitespace > available)
-                label.SetFontSize(Math.Max(1, fieldSize * available / label.WidthIncludingTrailingWhitespace));
-            fields.Add(label);
-        }
-        if (display.ShowComment && !string.IsNullOrWhiteSpace(commentText))
-            AddField(commentText, comment == null ? Brushes.Navy : BrushFromBgr(comment.ColorBgr));
-        if (display.ShowDesignator && scene.Designator is { Text.Length: > 0 } designator)
-            AddField(SchematicUnitDesignator.ForCurrentUnit(designator.Text, unitIndex, scene.PartCount),
-                BrushFromBgr(designator.ColorBgr));
+        // Capture fields use upper-left anchors. AD places the designator above
+        // the symbol and the comment below it, both on the leftmost pin edge.
+        var positioned = new List<(string Text, AltiumPreviewPoint Origin, int Color)>();
         if (capture != null)
         {
-            var positioned = new List<(string Text, AltiumPreviewText Field)>();
             if (display.ShowDesignator && capture.Reference is {} reference)
-                positioned.Add((SchematicUnitDesignator.ForCurrentUnit(reference.Text,unitIndex,scene.PartCount),reference));
+                positioned.Add((SchematicUnitDesignator.ForCurrentUnit(reference.Text,unitIndex,scene.PartCount),
+                    reference.Location, reference.ColorBgr));
             if (display.ShowComment && capture.Value is {} value)
-                positioned.Add((value.Text,value));
-            var fit = new PreviewBounds();
-            fit.Include(new AltiumPreviewPoint(bounds.MinimumX,bounds.MinimumY));
-            fit.Include(new AltiumPreviewPoint(bounds.MaximumX,bounds.MaximumY));
-            foreach(var (text,field) in positioned)
-            {
-                fit.Include(field.Location);
-                fit.Include(new AltiumPreviewPoint(field.Location.X + text.Length*610000L,field.Location.Y-1000000L));
-            }
-            map = CreateAltiumTransform(canvas,fit.Finish(),72,new PreviewViewState());
-            foreach(var (text,field) in positioned)
-            {
-                var point=map(field.Location);
-                DrawAltiumText(drawing,text,BrushFromBgr(field.ColorBgr),DetermineAltiumSymbolLabelFontSize(map)*1.65,point.X,point.Y);
-            }
+                positioned.Add((value.Text,value.Location,value.ColorBgr));
         }
-        else if (fields.Count > 0)
+        else
         {
-            var reference = CalculateAltiumReferenceBounds(scene, unitIndex, bounds);
-            var gap = Math.Max(3, fieldSize * 0.25);
-            var height = fields.Sum(f => f.Height) + gap;
-            var header = height + 4;
-            map = CreateAltiumTransform(canvas, bounds, 72, new PreviewViewState(), header);
-            var anchor = map(new AltiumPreviewPoint(reference.MinimumX, bounds.MaximumY));
-            var x = Math.Max(4, Math.Min(anchor.X, canvas.ActualWidth - 6 - fields.Max(f => f.WidthIncludingTrailingWhitespace)));
-            var y = Math.Max(2, anchor.Y - height);
-            foreach (var field in fields)
-            {
-                DrawAltiumFormattedText(drawing, field, x, y);
-                y += field.Height;
-            }
+            if (display.ShowDesignator && scene.Designator is { Text.Length: > 0 } designator)
+                positioned.Add((SchematicUnitDesignator.ForCurrentUnit(designator.Text, unitIndex, scene.PartCount),
+                    new(bounds.MinimumX,bounds.MaximumY+1_400_000),designator.ColorBgr));
+            var comment=scene.Comment;
+            var text=display.NominalValue ?? (string.IsNullOrWhiteSpace(comment?.Text) || comment.Text=="*"
+                ? componentName : comment.Text);
+            if (display.ShowComment && !string.IsNullOrWhiteSpace(text))
+                positioned.Add((text,new(bounds.MinimumX,bounds.MinimumY-600_000),comment?.ColorBgr ?? 0x800000));
         }
+        var fit = new PreviewBounds();
+        fit.Include(new AltiumPreviewPoint(bounds.MinimumX,bounds.MinimumY));
+        fit.Include(new AltiumPreviewPoint(bounds.MaximumX,bounds.MaximumY));
+        foreach (var (text,origin,_) in positioned)
+        {
+            fit.Include(origin);
+            var width = SchematicText(text,Brushes.Black,90,capture!=null).WidthIncludingTrailingWhitespace;
+            fit.Include(new AltiumPreviewPoint(origin.X+(long)Math.Ceiling(width*10_000),origin.Y-1_100_000));
+        }
+        var margin=Math.Clamp(Math.Min(canvas.ActualWidth,canvas.ActualHeight)*0.075,10,42);
+        var map=CreateAltiumTransform(canvas,fit.Finish(),margin,new PreviewViewState());
         var schematicPixelsPerMillimeter = DetermineAltiumSchematicPixelsPerMillimeter(map);
-        var pinFontSize = DetermineAltiumSymbolLabelFontSize(map);
+        var pinFontSize = DetermineAltiumSymbolLabelFontSize(map,capture!=null);
+        foreach(var (text,origin,color) in positioned)
+        {
+            var point=map(origin);
+            DrawAltiumFormattedText(drawing,SchematicText(text,BrushFromBgr(color),pinFontSize,capture!=null),point.X,point.Y);
+        }
         var nameFontSize = pinFontSize;
         var numberFontSize = pinFontSize;
 
@@ -152,8 +128,8 @@ public partial class MainWindow
         foreach (var label in scene.Labels.Where(item => BelongsToPart(item.Part, unitIndex)))
         {
             var location = map(label.Location);
-            var labelSize = scene.HasPositionedPinLabels || capture != null ? pinFontSize * 1.65 : pinFontSize;
-            DrawAltiumText(drawing, label.Text, BrushFromBgr(label.ColorBgr), labelSize, location.X, location.Y, rotationDegrees: -90 * label.Orientation);
+            var font = SchematicText(label.Text,BrushFromBgr(label.ColorBgr),pinFontSize,capture!=null);
+            DrawAltiumFormattedText(drawing,font,location.X,location.Y,rotationDegrees: -90 * label.Orientation);
         }
 
         foreach (var pin in pins)
@@ -172,7 +148,7 @@ public partial class MainWindow
                     numberFontSize,
                     showPinNames && (capture == null || pin.ShowName),
                     showPinNumbers && (capture == null || pin.ShowDesignator),
-                    captureBlock);
+                    capture != null);
             }
         }
     }
@@ -490,6 +466,10 @@ public partial class MainWindow
         (long)Math.Round((first.X + second.X) / 2d),
         (long)Math.Round((first.Y + second.Y) / 2d));
 
+    private static FormattedText SchematicText(string text, Brush color, double size, bool capture) =>
+        capture ? new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            new Typeface("Arial"), size, color, 1) : CreateAltiumFormattedText(text, color, size);
+
     private static void DrawAltiumPinLabels(
         DrawingContext drawing,
         AltiumPreviewPin pin,
@@ -499,47 +479,37 @@ public partial class MainWindow
         double numberFontSize,
         bool showName,
         bool showNumber,
-        bool captureBlock)
+        bool capture)
     {
-        var numberBrush = captureBlock ? Brushes.Black : BrushFromBgr(pin.ColorBgr);
-        var nameBrush = captureBlock ? BrushFromBgr(0x804000) : BrushFromBgr(pin.ColorBgr);
+        var numberBrush = capture ? Brushes.Black : BrushFromBgr(pin.ColorBgr);
+        var nameBrush = capture ? BrushFromBgr(0x804000) : BrushFromBgr(pin.ColorBgr);
         var midpoint = new Point((root.X + connection.X) / 2, (root.Y + connection.Y) / 2);
         if (showNumber && !string.IsNullOrWhiteSpace(pin.Designator))
         {
-            var number = CreateAltiumFormattedText(pin.Designator, numberBrush, numberFontSize);
-            // Keep compound USB designators inside their pin lane without moving the electrical hotspot.
-            if (pin.Designator.Length > 3)
+            var number = SchematicText(pin.Designator, numberBrush, numberFontSize, capture);
+            // Center each number along its own lead. Vertical numbers are
+            // rotated like their pins, so the next column stays clear.
+            bool vertical = pin.Orientation is 1 or 3;
+            var room = (vertical ? Math.Abs(root.Y-connection.Y) : Math.Abs(root.X-connection.X))*0.9;
+            if (room>0 && number.WidthIncludingTrailingWhitespace>room)
             {
-                var room = pin.Orientation is 1 or 3 ? numberFontSize * 1.55 : Math.Abs(root.X-connection.X) * 0.9;
-                if (room > 0 && number.WidthIncludingTrailingWhitespace > room)
-                {
-                    numberFontSize *= Math.Max(0.55,room / number.WidthIncludingTrailingWhitespace);
-                    number = CreateAltiumFormattedText(pin.Designator,numberBrush,numberFontSize);
-                }
+                numberFontSize *= room / number.WidthIncludingTrailingWhitespace;
+                number = SchematicText(pin.Designator, numberBrush, numberFontSize, capture);
             }
-            var lineClearance = numberFontSize * 0.12;
-            var numberWidth = number.WidthIncludingTrailingWhitespace;
-            var numberX = midpoint.X - numberWidth / 2;
-            var frameClearance = Math.Max(numberFontSize * 0.10, 1.5);
-            if (pin.Orientation == 0)
-            {
-                numberX = Math.Max(numberX, root.X + frameClearance);
-            }
-            else if (pin.Orientation == 2)
-            {
-                numberX = Math.Min(numberX, root.X - frameClearance - numberWidth);
-            }
-            if (pin.Orientation is 1 or 3)
-                DrawAltiumFormattedText(drawing, number, midpoint.X + frameClearance, midpoint.Y - number.Height / 2);
+            var clearance = numberFontSize * 0.10;
+            var half = number.WidthIncludingTrailingWhitespace / 2;
+            if (vertical)
+                DrawAltiumFormattedText(drawing, number, midpoint.X - number.Height - clearance,
+                    midpoint.Y + half, rotationDegrees: -90);
             else
-                DrawAltiumFormattedText(drawing, number, numberX, midpoint.Y - number.Height - lineClearance);
+                DrawAltiumFormattedText(drawing, number, midpoint.X - half, midpoint.Y - number.Height - clearance);
         }
         if (!showName || string.IsNullOrWhiteSpace(pin.Name))
         {
             return;
         }
 
-        var name = CreateAltiumFormattedText(pin.Name, nameBrush, nameFontSize);
+        var name = SchematicText(pin.Name, nameBrush, nameFontSize, capture);
         var gap = nameFontSize * 0.35;
         switch (pin.Orientation)
         {
@@ -584,7 +554,7 @@ public partial class MainWindow
         return sides[sides.Length / 2] * scale * zoom >= 12;
     }
 
-    private static double DetermineAltiumSymbolLabelFontSize(Func<AltiumPreviewPoint, Point> map)
+    private static double DetermineAltiumSymbolLabelFontSize(Func<AltiumPreviewPoint, Point> map, bool capture=false)
     {
         // The generated SchLib uses FONTID=1 (Times New Roman, 10 pt) for
         // designator, comment, graphic labels and both pin fields.  Express
@@ -593,7 +563,7 @@ public partial class MainWindow
         var origin = map(new AltiumPreviewPoint(0, 0));
         var standardGrid = map(new AltiumPreviewPoint(0, 1_000_000));
         var standardGridPixels = Math.Abs(standardGrid.Y - origin.Y);
-        return Math.Max(0.5, standardGridPixels * 0.48);
+        return Math.Max(0.5, standardGridPixels * (capture ? 0.90 : 0.76));
     }
 
     private static double EnsureReadableSchematicFieldFontSize(double nominalSize, double textZoom) =>

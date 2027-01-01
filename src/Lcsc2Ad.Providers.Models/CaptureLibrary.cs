@@ -196,6 +196,29 @@ public static class CaptureLibrary
         return Path.Combine(dir, "result.olb");
     }
 
+    // A design can still reference the old geometry. Only offer a side-by-side
+    // revision if reflowing that exact package reproduces the incoming pin map.
+    internal static bool TryLayoutRevision(XElement previous, XElement incoming)
+    {
+        var name=Name(incoming);
+        static string? Id(XElement part) => part.Descendants("SymbolUserProp").Elements("Defn")
+            .FirstOrDefault(d=>(string?)d.Attribute("name")=="LCSC Part")?.Attribute("val")?.Value;
+        if (Id(incoming) is not { Length: > 1 } id || Id(previous)!=id || Name(previous)!=name ||
+            name.IndexOfAny(Path.GetInvalidFileNameChars())>=0 || name.EndsWith("_V2_"+id,StringComparison.OrdinalIgnoreCase) ||
+            !name.EndsWith("_"+id,StringComparison.OrdinalIgnoreCase)) return false;
+        var before=CapturePackageWriter.Library([new XElement(previous)]);
+        var after=CapturePackageWriter.Library([new XElement(incoming)]);
+        if (Signature(before).SequenceEqual(Signature(after))) return false;
+        if (!CaptureSymbolLayout.Apply(before.Root!.Element("Package")!) ||
+            !Signature(before).SequenceEqual(Signature(after))) return false;
+        var revision=name.Insert(name.Length-id.Length-1,"_V2");
+        var cells=incoming.Elements("LibPart").Elements("Defn").Select(d=>d.Attribute("CellName")).ToArray();
+        if (cells.Any(c=>c==null || !c.Value.StartsWith(name,StringComparison.Ordinal))) return false;
+        foreach(var cell in cells) cell!.Value=revision+cell.Value[name.Length..];
+        incoming.Element("Defn")!.SetAttributeValue("name",revision);
+        return true;
+    }
+
     // Stage and verify a native append. Rebuilding every part from XML can change other
     // symbols' device designators, so only copy the incoming package into a library copy.
     public static async Task<(bool Open, XElement Package)> AddPlacementAsync(string bin, string scratch, string target,
@@ -221,6 +244,17 @@ public static class CaptureLibrary
         var existing = await ReadAsync(bin, scratch, target, token);
         var prior = existing.Root!.Elements("Package")
             .SingleOrDefault(p => Name(p).Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (prior!=null && TryLayoutRevision(prior,part))
+        {
+            name=Name(part);
+            if (separate)
+            {
+                var path=Path.Combine(Path.GetDirectoryName(target)!,name+".olb");
+                var staging=Directory.CreateDirectory(Path.Combine(scratch,"layout")).FullName;
+                return await AddPlacementAsync(bin,staging,path,incoming,true,token);
+            }
+            prior=existing.Root.Elements("Package").SingleOrDefault(p=>Name(p).Equals(name,StringComparison.OrdinalIgnoreCase));
+        }
         if (prior != null)
         {
             var old = new XDocument(new XElement("Lib",new XElement(prior)));
